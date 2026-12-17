@@ -7,10 +7,13 @@ from airtap.models import AXNode, ExpectAssertion, MacroStep
 from airtap.os.executor import (
     _CARET_KEYS,  # pyright: ignore[reportPrivateUsage] -- the test checks the private keymaps agree
     _MAC_KEYCODES,  # pyright: ignore[reportPrivateUsage] -- same
+    AX_UNCHANGED,
     FRONT_CONFIRMED_PREFIX,
     expectation_to_verify,
+    keep_committed_step,
     moves_caret_only,
     scroll_point,
+    url_text_contains,
     with_confirmed_front_app,
 )
 
@@ -70,3 +73,19 @@ def test_scroll_lands_on_the_main_scroll_area_unless_the_plan_names_a_point() ->
     assert scroll_point(None, canvas) == (500, 350)
     assert scroll_point((12.4, 30.6), canvas) == (12, 31)
     assert scroll_point(None, None) is None
+
+
+def test_url_expectations_ignore_encoding_case_and_turkish_letters() -> None:
+    # A DuckDuckGo search for "İstanbul hava durumu" failed 'Istanbul' and re-planned (action eval, 2026-12-17).
+    assert url_text_contains("https://duckduckgo.com/?q=%C4%B0stanbul+hava+durumu", "Istanbul")
+    assert url_text_contains("https://duckduckgo.com/?q=%C4%B0stanbul+hava+durumu", "istanbul hava")
+    assert url_text_contains("https://tr.wikipedia.org/wiki/Mimar_Sinan", "Mimar Sinan")
+    assert url_text_contains("https://tr.wikipedia.org/wiki/S%C3%BCleymaniye_Camii", "Süleymaniye")
+    assert not url_text_contains("https://www.apple.com/tr/", "apple.com/tr/mac")
+
+
+def test_an_approved_commit_without_visible_change_is_not_repeated() -> None:
+    # The re-plan pressed "Gönder" a second time after the page showed no change (action eval, 2026-12-17).
+    assert keep_committed_step(2, AX_UNCHANGED)
+    assert not keep_committed_step(0, AX_UNCHANGED)
+    assert not keep_committed_step(2, "Expected URL containing 'mac'")

@@ -15,10 +15,12 @@ import platform
 import signal
 import subprocess
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote_plus
 
 from airtap.engine.imagegen import (
     GeminiImageClient,
@@ -49,6 +51,7 @@ from airtap.models import (
 )
 from airtap.os.host import host_processes
 from airtap.os.perception import AXInspector, _redact_value
+from airtap.os.safari import SAFARI_BUNDLE_ID, SafariUrlError, safari_front_url
 from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url, stops_host, yolo_guard
 
 if TYPE_CHECKING:
@@ -164,6 +167,31 @@ def expectation_to_verify(step: MacroStep, node: AXNode | None) -> ExpectAsserti
     if not focus_click and not moves_caret_only(step):
         return exp
     return exp.model_copy(update={"ax_changed": None})
+
+
+def _url_key(text: str) -> str:
+    decoded = unquote_plus(text).replace("_", " ")
+    return "".join(c for c in unicodedata.normalize("NFKD", decoded) if not unicodedata.combining(c)).casefold()
+
+
+def url_text_contains(haystack: str, needle: str) -> bool:
+    """Whether ``needle`` is in ``haystack``, ignoring percent-encoding, +/_ for spaces, case and accents.
+
+    "İstanbul hava durumu" arrives as q=%C4%B0stanbul+hava+durumu, so an expectation of 'Istanbul' failed
+    a search that worked and cost a 2-6 s re-plan (action eval, 2026-12-17)."""
+    return _url_key(needle) in _url_key(haystack)
+
+
+AX_UNCHANGED = "Expected UI state to change, AX hash unchanged"
+
+
+def keep_committed_step(eff_risk: int, drift_reason: str) -> bool:
+    """Whether an approved send/submit/delete step stands although the screen did not visibly change.
+
+    Treating it as drift made the re-plan press "Gönder" a second time: a double submit, and 3 s more
+    (action eval, 2026-12-17). Many pages commit without visible feedback, so the step is reported as
+    pressed without a visible change instead of being repeated."""
+    return eff_risk >= 2 and drift_reason == AX_UNCHANGED
 
 
 FRONT_CONFIRMED_PREFIX = "Front app is now "
@@ -966,7 +994,7 @@ class SpeculativeExecutor:
                 reason = f"Expected front_app '{exp.front_app}', got '{latest.front_app}'"
             elif exp.ax_changed and latest.ax_hash == before.ax_hash:
                 ok = False
-                reason = "Expected UI state to change, AX hash unchanged"
+                reason = AX_UNCHANGED
             elif exp.contains_text:
                 haystack = f"{latest.window_title} " + " ".join(f"{e.title} {e.value or ''}" for e in latest.elements)
                 if exp.contains_text.lower() not in haystack.lower():
@@ -975,14 +1003,20 @@ class SpeculativeExecutor:
             elif exp.url_contains:
                 now_m = time.monotonic()
                 if (now_m - last_cdp_check) >= 0.25:
-                    from airtap.os.cdp import get_chrome_active_url
+                    if latest.bundle_id == SAFARI_BUNDLE_ID:
+                        try:
+                            cached_cdp_url = await safari_front_url(1.0)
+                        except SafariUrlError as exc:
+                            return False, f"Cannot read Safari's URL to check '{exp.url_contains}': {exc}", latest
+                    else:
+                        from airtap.os.cdp import get_chrome_active_url
 
-                    cached_cdp_url = await get_chrome_active_url()
+                        cached_cdp_url = await get_chrome_active_url()
                     last_cdp_check = now_m
                 url_haystack = f"{cached_cdp_url or ''} {latest.window_title} " + " ".join(
                     (e.value or "") for e in latest.elements if e.role in ("AXTextField", "AXComboBox", "AXSearchField")
                 )
-                if exp.url_contains.lower() not in url_haystack.lower():
+                if not url_text_contains(url_haystack, exp.url_contains):
                     ok = False
                     reason = f"Expected URL containing '{exp.url_contains}'"
 
@@ -1169,6 +1203,9 @@ class SpeculativeExecutor:
             verify_step = step.model_copy(update={"expect": verify_expect})
             ok, drift_reason, snap = await self._verify_expect(verify_step, snap, abort_event, run_dry=run_dry)
             dur = int((time.perf_counter() - step_t0) * 1000)
+
+            if not ok and keep_committed_step(eff_risk, drift_reason):
+                ok, detail = True, f"{detail} (no visible change to confirm)"
 
             if not ok:
                 if on_step:
