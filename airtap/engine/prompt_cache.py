@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from airtap.engine.ui_select import PROMPT_ELEMENTS, prompt_view
 from airtap.models import DesktopSnapshot, PromptCachePartition, TouchPoint
 
 _STATIC_DSL_SPEC = {
@@ -268,7 +269,8 @@ class PromptCacheBuilder:
             parts.append("PREVIOUS_TURNS:\n" + "\n".join(turn_history[-8:]))
         if drift_context:
             parts.append(f"DELTA_REPLAN_REASON: {drift_context}")
-        parts.append("<UNTRUSTED_DESKTOP_UI>\n" + snapshot.compact_ax_text() + "\n</UNTRUSTED_DESKTOP_UI>")
+        view = prompt_view(snapshot, goal, PROMPT_ELEMENTS)
+        parts.append("<UNTRUSTED_DESKTOP_UI>\n" + view.compact_ax_text() + "\n</UNTRUSTED_DESKTOP_UI>")
 
         return PromptCachePartition(
             prefix_sha256=self._prefix_sha256,

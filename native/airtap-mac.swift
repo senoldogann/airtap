@@ -289,8 +289,6 @@ private let interactiveRoles: Set<String> = [
     "AXPopUpButton", "AXComboBox", "AXTab", "AXSlider", "AXRow", "AXCell"
 ]
 
-private let textInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXSecureTextField", "AXComboBox"]
-
 // Text-only roles: not listed as elements, but their text feeds "content_hash" so a step that only
 // changes page text (search results, a reply, a counter) still counts as a UI change.
 private let contentRoles: Set<String> = ["AXStaticText", "AXHeading"]
@@ -422,6 +420,8 @@ final class AXService {
         }
         let focusedWin = winEl as! AXUIElement
         AXUIElementSetMessagingTimeout(focusedWin, 0.15)
+        let winInfo = batchAttributes(focusedWin)
+        let winRect = CGRect(x: winInfo.x, y: winInfo.y, width: winInfo.w, height: winInfo.h)
         var wtRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(focusedWin, kAXTitleAttribute as CFString, &wtRef) == .success,
            let wt = wtRef as? String {
@@ -435,9 +435,11 @@ final class AXService {
         var queue: [(AXUIElement, Int)] = [(focusedWin, 0)]
         var qHead = 0
         var seen = 0
-        let deadline = Date().addingTimeInterval(0.18)
+        // Web pages nest their content deep: 340 visits reached only the browser's own buttons and the
+        // table of contents, never the links in the article (action eval, 2026-12-17).
+        let deadline = Date().addingTimeInterval(0.2)
 
-        while qHead < queue.count && elements.count < maxNodes && seen < 340 && Date() < deadline {
+        while qHead < queue.count && elements.count < maxNodes && seen < 2500 && Date() < deadline {
             let (el, depth) = queue[qHead]
             qHead += 1
             seen += 1
@@ -454,7 +456,8 @@ final class AXService {
                 let text = info.value ?? info.title
                 if !text.isEmpty { contentTexts.append(String(text.prefix(200))) }
             }
-            if interactiveRoles.contains(info.role), info.w > 4, info.h > 4 {
+            let onScreen = winRect.width <= 0 || winRect.intersects(CGRect(x: info.x, y: info.y, width: info.w, height: info.h))
+            if interactiveRoles.contains(info.role), info.w > 4, info.h > 4, onScreen {
                 let isTextInput = (info.role == "AXTextField" || info.role == "AXTextArea" || info.role == "AXSearchField" || info.role == "AXSecureTextField")
                 if !info.title.isEmpty || info.value != nil || isTextInput {
                     let cleanTitle = !info.title.isEmpty ? info.title : info.role.replacingOccurrences(of: "AX", with: "")
@@ -472,10 +475,14 @@ final class AXService {
                 }
             }
 
+            // Skip whole subtrees that lie outside the window (the rest of a long page): the walk then
+            // spends its time budget on what the user can see. Zero-size containers are still entered.
+            let hasFrame = info.w > 0 && info.h > 0
             var childrenRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+            if !hasFrame || onScreen,
+               AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
                let children = childrenRef as? [AXUIElement] {
-                for ch in children.prefix(48) {
+                for ch in children.prefix(200) {
                     queue.append((ch, depth + 1))
                 }
             }
@@ -553,28 +560,6 @@ final class AXService {
         let err = AXUIElementCopyElementAtPosition(appInfo.element, Float(x), Float(y), &hitRef)
         guard err == .success, let hitEl = hitRef else {
             return ["ok": false, "reason": "hit_test_empty"]
-        }
-
-        // A text input takes keyboard focus, not AXPress: a <textarea> has no press action, so the walk
-        // below pressed an ancestor and the typed text went nowhere (action eval, 2026-12-17).
-        if textInputRoles.contains(expectedRole) {
-            var node: AXUIElement? = hitEl
-            for _ in 0..<4 {
-                guard let el = node else { break }
-                let info = batchAttributes(el)
-                if info.role == expectedRole {
-                    let fErr = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                    if fErr == .success {
-                        return ["ok": true, "method": "AXFocused", "title": info.title, "role": info.role]
-                    }
-                    return ["ok": false, "reason": "focus_failed", "ax_error": fErr.rawValue]
-                }
-                var parentRef: CFTypeRef?
-                guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
-                      let p = parentRef else { break }
-                node = (p as! AXUIElement)
-            }
-            return ["ok": false, "reason": "text_input_not_at_point"]
         }
 
         let wantTitle = expectedTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1109,9 +1094,28 @@ func openHttpUrl(urlStr: String) -> [String: Any] {
           url.host != nil else {
         return ["ok": false, "reason": "blocked_url_scheme"]
     }
+    // Open in the browser the user is looking at, not the system default: in Safari, a search opened in
+    // Chrome looked like nothing happened (action eval, 2026-12-17).
+    if let front = NSWorkspace.shared.frontmostApplication,
+       let bundle = front.bundleIdentifier, browserBundleIds.contains(bundle),
+       let appURL = front.bundleURL {
+        let sem = DispatchSemaphore(value: 0)
+        var opened = false
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { app, error in
+            opened = app != nil && error == nil
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 3.0)
+        return ["ok": opened, "url": url.absoluteString, "browser": bundle]
+    }
     let ok = NSWorkspace.shared.open(url)
     return ["ok": ok, "url": url.absoluteString]
 }
+
+private let browserBundleIds: Set<String> = [
+    "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.beta",
+    "company.thebrowser.Browser", "com.microsoft.edgemac", "com.brave.Browser", "org.mozilla.firefox",
+]
 
 func runServeLoop() {
     let ax = AXService()
@@ -1144,7 +1148,7 @@ func runServeLoop() {
 
         case "ax_tree":
             let maxNodes = req["max_nodes"] as? Int ?? 40
-            res = ax.collectTree(maxNodes: max(1, min(maxNodes, 60)))
+            res = ax.collectTree(maxNodes: max(1, min(maxNodes, 200)))
 
         case "hit_test":
             let x = req["x"] as? Int ?? 0

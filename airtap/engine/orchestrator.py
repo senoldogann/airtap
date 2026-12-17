@@ -546,22 +546,9 @@ class AgentOrchestrator:
                         )
                         return {"status": "aborted"}
 
-                    if reflex.lane == "clarify_user" and not is_visual_goal:
-                        await _discard_plan_task(plan_task)
-                        msg = "İsteğini tam netleştiremedim — hangi uygulama veya buton üzerinde işlem yapayım?"
-                        await emit("assistant_say", {"text": msg, "audio_b64": None})
-                        await emit(
-                            "run_finished",
-                            {
-                                "plan_id": "",
-                                "status": "needs_clarification",
-                                "total_ms": int((time.perf_counter() - t0) * 1000),
-                                "total_cost_usd": round(total_cost, 6),
-                                "saved_routine": False,
-                            },
-                        )
-                        return {"status": "needs_clarification"}
-
+                    # "clarify_user" is not an exit: the reflex called "type this at the end of the
+                    # document" unclear and ended the run unplanned (action eval, 2026-12-17). The planner is
+                    # already running and asks the user itself with `say` when a goal really is unclear.
                     if reflex.is_fast_path and not is_visual_goal:
                         await _discard_plan_task(plan_task)
                         # The reflex chose an id from the snapshot it was shown.

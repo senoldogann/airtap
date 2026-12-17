@@ -575,7 +575,11 @@ class SpeculativeExecutor:
                 self._show_cursor("click", node_pt, [], 0, resolved_node.title or step.label or "", cur_snap)
                 if not run_dry:
                     pressed_bg = False
-                    if use_daemon and self.daemon is not None and resolved_node.role != "OCRText":
+                    # Text inputs get a real click, as a person would: AXPress hit an ancestor of a
+                    # <textarea>, and AXFocused focused Wikipedia's search box after the page had swapped
+                    # it for a new one, so the typed text went nowhere (action eval, 2026-12-17).
+                    direct = resolved_node.role not in ("OCRText", *EDITABLE_ROLES)
+                    if use_daemon and self.daemon is not None and direct:
                         await self._settle_after_hid()
                         res = await self.daemon.press_at(
                             resolved_node.cx,
