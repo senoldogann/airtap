@@ -48,7 +48,7 @@ from airtap.models import (
     RiskLevel,
 )
 from airtap.os.perception import AXInspector, _redact_value
-from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url
+from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url, yolo_guard
 
 if TYPE_CHECKING:
     from airtap.os.native_bridge import NativeDaemonClient
@@ -1028,7 +1028,11 @@ class SpeculativeExecutor:
                 unresolved_click=unresolved_click,
                 in_canvas=in_canvas,
             )
-            if eff_risk >= 2 and not (self.yolo_mode and not run_dry and not self.inspector.demo_mode):
+            guard_reason = yolo_guard(step, plan.steps[idx - 1] if idx > 0 else None, live_bundle_id)
+            if guard_reason is not None:
+                eff_risk, risk_reason = 2, guard_reason
+            yolo_skips = self.yolo_mode and not run_dry and not self.inspector.demo_mode
+            if eff_risk >= 2 and (guard_reason is not None or not yolo_skips):
                 real_title = (
                     resolved_node.title
                     if resolved_node

@@ -14,7 +14,7 @@ from airtap.engine.decision import DecisionGate
 from airtap.engine.orchestrator import AgentOrchestrator
 from airtap.engine.planner import MacroPlanner, PlannerError, RoutineCache
 from airtap.engine.prompt_cache import PromptCacheBuilder
-from airtap.models import AXNode, DesktopSnapshot, MacroPlan, MacroStep, TouchPoint
+from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep, TouchPoint
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.perception import AXInspector, ScreenCapture, _redact_value, make_ax_fingerprint
 from airtap.os.safety import evaluate_step_risk, is_safe_url
@@ -464,6 +464,35 @@ def test_server_auth_stop_endpoint_live_lock_and_websocket_flow(tmp_path: Path) 
             clicks = [c for c in cursor_events if c["kind"] == "click"]
             assert clicks, cursor_events
             assert (clicks[-1]["x"], clicks[-1]["y"]) == (444.0, 614.0)
+
+
+async def test_yolo_still_asks_before_select_all_and_delete() -> None:
+    # Live use 2026-12-17: "Ekrandaki resmi siler misin?" planned as cmd+a, Delete wiped the front
+    # document in YOLO. Denying the approval must leave the Delete unsent.
+    executor = SpeculativeExecutor(AXInspector(demo_mode=False), dry_run=False, yolo_mode=True)
+    requests: list[ApprovalRequest] = []
+
+    async def deny(req: ApprovalRequest) -> bool:
+        requests.append(req)
+        return False
+
+    plan = MacroPlan(
+        goal="Ekrandaki resmi siler misin?",
+        steps=[MacroStep(op="hotkey", keys=["cmd", "a"]), MacroStep(op="key", name="Delete")],
+    )
+    snap = DesktopSnapshot(front_app="Preview", screen_w=1440, screen_h=900)
+    sent: list[str] = []
+
+    async def record(step: MacroStep, *_args: object, **_kwargs: object) -> tuple[bool, str]:
+        sent.append(step.op)
+        return True, step.op
+
+    executor._run_single_step = record  # type: ignore[method-assign]  # record posted steps instead of sending HID events
+    res = await executor.execute_plan(plan, snap, reflex_risk=2, abort_event=asyncio.Event(), on_approval=deny)
+
+    assert sent == ["hotkey"]
+    assert [r.op for r in requests] == ["key"]
+    assert res.denied_by_user is True
 
 
 async def test_yolo_mode_skips_approvals_only_in_live_mode() -> None:

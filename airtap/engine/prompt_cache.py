@@ -77,7 +77,7 @@ _STATIC_DSL_SPEC = {
         },
         "say": {
             "fields": ["text"],
-            "note": "Short spoken/displayed status reply for the user's phone.",
+            "note": "Short spoken/displayed status reply for the user's phone. Also how to ask: when USER_GOAL deletes, removes or clears something and no single element in UNTRUSTED_DESKTOP_UI is clearly that thing, plan only one say asking which one. Never select-all + Delete to remove one item.",
         },
         "scroll": {
             "fields": ["dx", "dy", "x?", "y?", "space?"],

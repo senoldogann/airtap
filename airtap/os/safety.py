@@ -140,6 +140,27 @@ def keyword_check_applies(step: MacroStep) -> bool:
     return step.op in _MUTATING_OPS or step.op == "open_url"
 
 
+_DELETE_KEYS: frozenset[str] = frozenset({"delete", "backspace"})
+_SELECT_ALL: frozenset[str] = frozenset({"cmd", "a"})
+_FINDER_TRASH_HOTKEYS: frozenset[frozenset[str]] = frozenset({frozenset({"cmd", "delete"}), frozenset({"cmd", "backspace"})})
+_FINDER_BUNDLE = "com.apple.finder"
+
+
+def yolo_guard(step: MacroStep, previous: MacroStep | None, bundle_id: str) -> str | None:
+    """Why this step asks even in YOLO mode, or None.
+
+    YOLO skips approvals for what the user asked for. These steps destroy more than a spoken request
+    can name: "Ekrandaki resmi siler misin?" (delete the picture on screen) was planned as select-all +
+    Delete and wiped the front document in YOLO although the reflex rated the goal risk 2 / clarify
+    (live use, 2026-12-17)."""
+    previous_select_all = previous is not None and previous.op == "hotkey" and _normalize_hotkey_set(previous.keys) == _SELECT_ALL
+    if step.op == "key" and (step.name or "").strip().lower() in _DELETE_KEYS and previous_select_all:
+        return "Select-all followed by Delete erases everything in the front window"
+    if step.op == "hotkey" and _normalize_hotkey_set(step.keys) in _FINDER_TRASH_HOTKEYS and bundle_id.strip().lower() == _FINDER_BUNDLE:
+        return "Moves the selected Finder items to the Trash"
+    return None
+
+
 def evaluate_step_risk(
     step: MacroStep,
     *,
