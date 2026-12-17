@@ -125,8 +125,8 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002) in the display's real pixels up to
   `stream_h264_max_width` (2560; the phone's portrait zoom fits the height, about 2.4x): one `stream-h264`
   daemon process per client, every access unit decoded in order (never drop one; a frame VideoToolbox itself drops in
-  real time is skipped, never fatal), a client that falls
-  behind is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s; a clean minute
+  real time is skipped, never fatal), a client whose oldest unacknowledged frame is older than 1.5 s
+  (4 s before its first ack) is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s; a clean minute
   doubles it back). The process's kind-2 JPEGs keep the planner's
   frame cache fresh. The demo refuses it (4415) and the page streams JPEG; the iOS app and desktop page
   stay on JPEG.
