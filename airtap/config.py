@@ -109,6 +109,8 @@ class AirtapConfig(BaseModel):
     # Up to the Mac's logical width (1710 on a 15" Air): a still screen reaches the phone 1:1.
     stream_max_width: int = 1920
     stream_quality: int = 72
+    # H.264 live view (decision 0002): a still screen costs almost nothing, so this caps motion only.
+    stream_h264_bitrate: int = 5_000_000
 
     # Pairing security
     pair_token: str = Field(default_factory=lambda: secrets.token_urlsafe(18))

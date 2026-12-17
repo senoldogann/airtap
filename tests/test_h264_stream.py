@@ -1,0 +1,213 @@
+"""H.264 live view (decision 0002): packet format, backpressure, codec negotiation, and the real encoder."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import platform
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import WebSocketDisconnect
+from fastapi.testclient import TestClient
+
+from airtap.config import AirtapConfig
+from airtap.os.native_bridge import H264Packet, H264PacketKind, NativeH264Stream, has_native_binary, parse_h264_packet
+from airtap.server.app import AirtapRuntime, create_app
+from airtap.server.h264_stream import (
+    CLOSE_BEHIND,
+    CLOSE_STREAM_ENDED,
+    CLOSE_UNSUPPORTED,
+    H264Client,
+    ws_message,
+)
+
+KEY = H264Packet(H264PacketKind.KEY, b"\x00\x00\x00\x01\x67sps")
+DELTA = H264Packet(H264PacketKind.DELTA, b"\x00\x00\x00\x01\x41p")
+JPEG = H264Packet(H264PacketKind.CACHE_JPEG, b"\xff\xd8jpeg")
+
+
+class _ScriptedSource:
+    """Plays a fixed packet list, then ends (or waits forever when `then_wait`)."""
+
+    def __init__(self, packets: list[H264Packet], then_wait: bool) -> None:
+        self._packets = list(packets)
+        self._then_wait = then_wait
+        self.stopped = False
+
+    async def start(self) -> None:
+        return None
+
+    async def read_packet(self) -> H264Packet | None:
+        if self._packets:
+            await asyncio.sleep(0)
+            return self._packets.pop(0)
+        if self._then_wait:
+            await asyncio.Event().wait()
+        return None
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+class _PhoneWS:
+    """Records what the server sends; `incoming` feeds what the phone says."""
+
+    def __init__(self) -> None:
+        self.sent: list[bytes] = []
+        self.incoming: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def send_bytes(self, data: bytes) -> None:
+        self.sent.append(data)
+
+    async def send_text(self, data: str) -> None:
+        self.sent.append(data.encode())
+
+    async def receive_text(self) -> str:
+        msg = await self.incoming.get()
+        if msg is None:
+            raise WebSocketDisconnect(code=1000)
+        return msg
+
+
+class _AckingPhoneWS(_PhoneWS):
+    """Acks every frame once it arrives, as the phone does after decoding it."""
+
+    async def send_bytes(self, data: bytes) -> None:
+        await super().send_bytes(data)
+        self.incoming.put_nowait("ack")
+
+
+def test_packet_kinds_parse_and_unknown_kind_fails() -> None:
+    assert parse_h264_packet(b"\x01abc") == H264Packet(H264PacketKind.KEY, b"abc")
+    assert parse_h264_packet(b"\x02") == H264Packet(H264PacketKind.CACHE_JPEG, b"")
+    with pytest.raises(ValueError):
+        parse_h264_packet(b"\x07abc")
+    with pytest.raises(ValueError):
+        parse_h264_packet(b"")
+    assert ws_message(KEY) == b"\x01" + KEY.payload
+    with pytest.raises(ValueError):
+        ws_message(JPEG)
+
+
+async def test_client_that_never_acks_is_closed_after_the_limit() -> None:
+    ws = _PhoneWS()
+    cached: list[bytes] = []
+    source = _ScriptedSource([KEY, JPEG] + [DELTA] * 20, then_wait=True)
+    code = await H264Client(ws, source, 8, cached.append).run()  # type: ignore[arg-type]  # duck-typed websocket fake
+    assert code == CLOSE_BEHIND
+    assert len(ws.sent) == 8
+    assert ws.sent[0][0] == H264PacketKind.KEY
+    assert cached == [JPEG.payload]  # the cache JPEG feeds the planner, never the phone
+    assert source.stopped
+
+
+async def test_acking_client_gets_every_frame_until_the_stream_ends() -> None:
+    ws = _AckingPhoneWS()
+    source = _ScriptedSource([KEY] + [DELTA] * 20, then_wait=False)
+    code = await H264Client(ws, source, 8, lambda _jpeg: None).run()  # type: ignore[arg-type]  # duck-typed websocket fake
+    assert code == CLOSE_STREAM_ENDED
+    assert len(ws.sent) == 21
+
+
+async def test_client_leaving_stops_the_encoder() -> None:
+    ws = _PhoneWS()
+    ws.incoming.put_nowait("ping")
+    ws.incoming.put_nowait(None)
+    source = _ScriptedSource([KEY], then_wait=True)
+    code = await H264Client(ws, source, 8, lambda _jpeg: None).run()  # type: ignore[arg-type]  # duck-typed websocket fake
+    assert code is None
+    assert b"pong" in ws.sent
+    assert source.stopped
+
+
+def test_demo_server_refuses_h264_and_keeps_jpeg(tmp_path: Path) -> None:
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    app = create_app(AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8942"))
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws/stream?token={cfg.pair_token}&codec=h264") as ws:
+            msg = ws.receive()
+            assert msg["type"] == "websocket.close"
+            assert msg["code"] == CLOSE_UNSUPPORTED
+        with client.websocket_connect(f"/ws/stream?token={cfg.pair_token}&codec=vp9") as ws:
+            assert ws.receive()["code"] == CLOSE_UNSUPPORTED
+        with client.websocket_connect(f"/ws/stream?token={cfg.pair_token}&codec=jpeg") as ws:
+            assert ws.receive_bytes()[:2] in (b"\xff\xd8", b"RI")  # JPEG or WebP
+
+
+def _nal_types(annex_b: bytes) -> list[int]:
+    types: list[int] = []
+    i = 0
+    while i + 4 < len(annex_b):
+        if annex_b[i : i + 4] == b"\x00\x00\x00\x01":
+            types.append(annex_b[i + 4] & 0x1F)
+            i += 4
+        else:
+            i += 1
+    return types
+
+
+@pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS daemon")
+async def test_real_encoder_starts_on_a_keyframe_and_feeds_the_cache() -> None:
+    """Reads the real screen (read-only) through `airtap-mac stream-h264`; needs Screen Recording rights."""
+    stream = NativeH264Stream(fps=30, max_width=1280, bitrate=4_000_000)
+    await stream.start()
+    try:
+        first_video: H264Packet | None = None
+        got_jpeg = False
+        async with asyncio.timeout(5):
+            while first_video is None or not got_jpeg:
+                packet = await stream.read_packet()
+                assert packet is not None, "stream-h264 ended early (Screen Recording permission?)"
+                if packet.kind is H264PacketKind.CACHE_JPEG:
+                    assert packet.payload[:2] == b"\xff\xd8"
+                    got_jpeg = True
+                elif first_video is None:
+                    first_video = packet
+        assert first_video.kind is H264PacketKind.KEY
+        assert _nal_types(first_video.payload)[:3] == [7, 8, 5]  # SPS, PPS, IDR slice
+    finally:
+        await stream.stop()
+
+
+@pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS daemon")
+async def test_h264_survives_another_capture_process_exiting() -> None:
+    """Another airtap-mac capture exiting stops this one's ScreenCaptureKit stream ("application
+    connection interrupted"); the daemon restarts its capture and the same encoder carries on."""
+    stream = NativeH264Stream(fps=24, max_width=1280, bitrate=4_000_000)
+    await stream.start()
+    arrivals: list[float] = []
+
+    async def read_video() -> None:
+        while (packet := await stream.read_packet()) is not None:
+            if packet.kind is not H264PacketKind.CACHE_JPEG:
+                arrivals.append(time.monotonic())
+
+    reader = asyncio.create_task(read_video())
+    try:
+        await asyncio.sleep(1.0)
+        assert arrivals, "stream-h264 sent nothing"
+        other = await asyncio.create_subprocess_exec(
+            str(Path(__file__).resolve().parents[1] / "airtap" / "bin" / "airtap-mac"),
+            "stream",
+            "24",
+            "1280",
+            "72",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.sleep(1.5)
+        other.terminate()
+        await other.wait()
+        exited = time.monotonic()
+        await asyncio.sleep(3.0)
+        assert not reader.done(), "stream-h264 ended when the other capture exited"
+        # A restarted capture delivers a fresh frame plus the still-screen refinements (7 at least).
+        assert len([t for t in arrivals if t > exited + 0.5]) >= 5
+    finally:
+        reader.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reader
+        await stream.stop()

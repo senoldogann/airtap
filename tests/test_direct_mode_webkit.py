@@ -1,4 +1,5 @@
-"""End to end in Safari's engine: what the phone's direct mode sends for taps, drags, swipes and keys.
+"""End to end in Safari's engine: what the phone's direct mode sends for taps, drags, swipes and keys,
+and how its live view negotiates and decodes the H.264 stream (decision 0002).
 
 Runs headless WebKit (iPhone emulation) against a dry-run demo server and records the control
 socket frames the page sends; nothing reaches the real screen. It needs the WebKit build:
@@ -9,11 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
+import struct
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -195,4 +199,74 @@ def test_trackpad_mode_moves_the_pointer_then_clicks_and_drags_where_it_is(serve
         page.wait_for_timeout(200)
         phases = [m["payload"]["phase"] for m in frames[i:] if m["type"] == "pointer_direct"]
         assert phases[0] == "press" and phases[-1] == "release" and "drag" in phases
+        browser.close()
+
+
+_FIXTURE = Path(__file__).parent / "fixtures" / "h264_testsrc.bin"
+
+
+def _fixture_messages() -> list[bytes]:
+    """The fixture's packets as websocket messages: `[u8 kind][Annex B]` (length prefix dropped)."""
+    data = _FIXTURE.read_bytes()
+    out: list[bytes] = []
+    i = 0
+    while i < len(data):
+        (n,) = struct.unpack(">I", data[i : i + 4])
+        out.append(data[i + 4 : i + 4 + n])
+        i += 4 + n
+    return out
+
+
+def test_phone_decodes_the_h264_stream_and_acks_every_frame(server_url: str) -> None:
+    """A mocked `/ws/stream?codec=h264` plays 12 synthetic frames; the page must decode and ack all of them."""
+    from playwright.sync_api import WebSocketRoute, sync_playwright
+
+    messages = _fixture_messages()
+    acks: list[str] = []
+
+    def serve(ws: WebSocketRoute) -> None:
+        ws.on_message(lambda m: acks.append(m) if isinstance(m, str) and m == "ack" else None)
+        for msg in messages:
+            ws.send(msg)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.route_web_socket(re.compile(r".*/ws/stream\?.*codec=h264.*"), serve)
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        deadline = time.monotonic() + 10.0
+        while len(acks) < len(messages) and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert len(acks) == len(messages)
+        # Sized by the display size, not the 16-px-padded coded size (260 rows, not 272).
+        size = page.evaluate("(() => { const c = document.querySelector('canvas'); return [c.width, c.height] })()")
+        assert size == [400, 260]
+        # testsrc2 is colourful: a decoded frame is not a black canvas.
+        rgb = page.evaluate(
+            "(() => { const c = document.querySelector('canvas');"
+            " return Array.from(c.getContext('2d').getImageData(100, 100, 1, 1).data.slice(0, 3)) })()"
+        )
+        assert sum(rgb) > 60
+        browser.close()
+
+
+def test_demo_server_refuses_h264_and_the_phone_streams_jpeg(server_url: str) -> None:
+    """The demo shows a rendered screen and refuses video (4415): the page reconnects without a codec."""
+    from playwright.sync_api import WebSocket, sync_playwright
+
+    stream_urls: list[str] = []
+
+    def on_ws(ws: WebSocket) -> None:
+        if "/ws/stream" in ws.url:
+            stream_urls.append(ws.url)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.on("websocket", on_ws)
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        assert "codec=h264" in stream_urls[0]
+        assert all("codec=" not in u for u in stream_urls[1:]) and len(stream_urls) >= 2
         browser.close()

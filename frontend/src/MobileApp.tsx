@@ -613,7 +613,9 @@ export function MobileApp() {
                 <div className="flex min-w-0 items-center gap-2">
                   <span className={`size-2 shrink-0 rounded-full ${air.connected ? 'bg-[#30d158]' : 'bg-[#ff453a]'}`} />
                   <span className="truncate text-[15px] font-semibold">{air.hello.hostname}</span>
-                  <span className="shrink-0 text-[13px] tabular-nums opacity-55">{air.fps} fps</span>
+                  <span className="shrink-0 text-[13px] tabular-nums opacity-55">
+                    {air.fps} fps · {air.streamCodec === 'h264' ? 'H.264' : 'JPEG'}
+                  </span>
                 </div>
                 <button type="button" aria-label="Kapat" onClick={() => setSettingsOpen(false)} className="icon-button">
                   <HugeiconsIcon icon={Cancel01Icon} className="size-[18px]" />

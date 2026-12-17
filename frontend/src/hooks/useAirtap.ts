@@ -1,4 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  CLOSE_BEHIND,
+  CLOSE_REPLACED,
+  CLOSE_UNSUPPORTED,
+  H264Decoder,
+  type StreamCodec,
+  canDecodeH264,
+} from '../lib/h264'
 
 declare global {
   interface Window {
@@ -177,6 +185,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [lastRunMs, setLastRunMs] = useState<number | null>(null)
   const [fps, setFps] = useState(0)
   const [hasFrame, setHasFrame] = useState(false)
+  const [streamCodec, setStreamCodec] = useState<StreamCodec>('jpeg')
   const [steps, setSteps] = useState<StepItem[]>([])
   const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
   // Where the Mac's pointer was when the phone last asked (trackpad mode starts from it).
@@ -195,6 +204,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const ctrlWSRef = useRef<WebSocket | null>(null)
   const streamWSRef = useRef<WebSocket | null>(null)
   const pendingBlobRef = useRef<Blob | null>(null)
+  // Chosen once per page: H.264 when the phone decodes it (decision 0002), else JPEG.
+  const codecRef = useRef<StreamCodec | null>(null)
+  const decoderFailsRef = useRef(0)
   const drainingRef = useRef(false)
   const frameWindowRef = useRef(0)
   const fpsTickRef = useRef(performance.now())
@@ -618,6 +630,58 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     let lastStreamMs = performance.now()
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
 
+    const countFrame = () => {
+      frameWindowRef.current += 1
+      const now = performance.now()
+      if (now - fpsTickRef.current >= 1000) {
+        setFps(Math.round((frameWindowRef.current * 1000) / (now - fpsTickRef.current)))
+        frameWindowRef.current = 0
+        fpsTickRef.current = now
+      }
+    }
+
+    const ackFrame = (ws: WebSocket) => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      try {
+        ws.send('ack')
+      } catch {
+        // the socket is closing; onclose reconnects
+      }
+    }
+
+    // H.264: draw each decoded frame as soon as it exists (no rAF gate: every frame must be decoded in
+    // order), then ack it to the socket that carried it.
+    const drawVideoFrame = (frame: VideoFrame, ws: WebSocket) => {
+      const canvas = canvasRef.current
+      if (canvas && !closed) {
+        // displayWidth, not codedWidth: the coded size is padded to 16 px and would shift touch mapping.
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth
+          canvas.height = frame.displayHeight
+        }
+        const c = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        c?.drawImage(frame, 0, 0, frame.displayWidth, frame.displayHeight)
+        setHasFrame(true)
+      }
+      frame.close()
+      decoderFailsRef.current = 0
+      ackFrame(ws)
+      countFrame()
+    }
+
+    // A decoder error ends this connection; the next one starts on a keyframe. Three in a row without a
+    // decoded frame switch this page to JPEG and say so.
+    const onDecoderError = (err: Error, ws: WebSocket) => {
+      console.warn('H.264 decode failed', err)
+      decoderFailsRef.current += 1
+      if (decoderFailsRef.current >= 3) {
+        codecRef.current = 'jpeg'
+        setStreamCodec('jpeg')
+        showRibbon('Video çözülemedi; JPEG akışına geçildi')
+      }
+      ws.close()
+    }
+
     const drainCanvas = async () => {
       if (drainingRef.current) return
       drainingRef.current = true
@@ -642,24 +706,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
 
           // Ack AFTER drawImage for true render-paced backpressure
           const sws = streamWSRef.current
-          if (sws && sws.readyState === WebSocket.OPEN) {
-            try {
-              sws.send('ack')
-            } catch {
-              // ignore
-            }
-          }
-
+          if (sws) ackFrame(sws)
           bmp.close()
-
-          frameWindowRef.current += 1
-          const now = performance.now()
-          if (now - fpsTickRef.current >= 1000) {
-            const measured = Math.round((frameWindowRef.current * 1000) / (now - fpsTickRef.current))
-            setFps(measured)
-            frameWindowRef.current = 0
-            fpsTickRef.current = now
-          }
+          countFrame()
         }
       } catch {
         // ignore decode error
@@ -683,8 +732,17 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
         }
         streamWSRef.current = null
       }
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/stream?token=${encodeURIComponent(token)}`)
-      ws.binaryType = 'blob'
+      const codec = codecRef.current ?? 'jpeg'
+      const query = codec === 'h264' ? '&codec=h264' : ''
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/stream?token=${encodeURIComponent(token)}${query}`)
+      ws.binaryType = codec === 'h264' ? 'arraybuffer' : 'blob'
+      const decoder =
+        codec === 'h264'
+          ? new H264Decoder(
+              (frame) => drawVideoFrame(frame, ws),
+              (err) => onDecoderError(err, ws),
+            )
+          : null
       streamWSRef.current = ws
       lastStreamMs = performance.now()
 
@@ -695,13 +753,29 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       ws.onmessage = (ev) => {
         lastStreamMs = performance.now()
         if (typeof ev.data === 'string') return // pong
+        if (decoder) {
+          try {
+            decoder.push(ev.data as ArrayBuffer)
+          } catch (err) {
+            onDecoderError(err instanceof Error ? err : new Error(String(err)), ws)
+          }
+          return
+        }
         pendingBlobRef.current = ev.data as Blob
         void drainCanvas()
       }
       ws.onclose = (ev) => {
+        decoder?.close()
         if (streamWSRef.current === ws) streamWSRef.current = null
         setFps(0)
         if (ev.code === 4401 || ev.code === 4403) return
+        // Another page took the video stream; coming back to this one reconnects (onResume).
+        if (ev.code === CLOSE_REPLACED) return
+        if (ev.code === CLOSE_UNSUPPORTED) {
+          codecRef.current = 'jpeg'
+          setStreamCodec('jpeg')
+        }
+        if (ev.code === CLOSE_UNSUPPORTED || ev.code === CLOSE_BEHIND) retryMs = 0
         if (!closed) {
           if (retryTimer) window.clearTimeout(retryTimer)
           retryTimer = window.setTimeout(() => connectStream(false), retryMs)
@@ -710,7 +784,22 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       }
     }
 
-    connectStream(false)
+    const begin = async () => {
+      if (codecRef.current === null) {
+        let h264 = false
+        if (options.mode === 'mobile') {
+          try {
+            h264 = await canDecodeH264()
+          } catch (err) {
+            console.warn('H.264 capability check failed', err)
+          }
+        }
+        codecRef.current = h264 ? 'h264' : 'jpeg'
+        setStreamCodec(codecRef.current)
+      }
+      connectStream(false)
+    }
+    void begin()
 
     const streamWatchdog = window.setInterval(() => {
       const ws = streamWSRef.current
@@ -748,7 +837,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       streamWSRef.current = null
       pendingBlobRef.current = null
     }
-  }, [options.enableStream, token])
+  }, [options.enableStream, options.mode, token, showRibbon])
 
   const sendCommand = useCallback(
     (goal: string, source: 'text' | 'voice' | 'touch' = 'text', touchOverride?: TouchTarget | null) => {
@@ -1036,6 +1125,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     totalCost,
     lastRunMs,
     fps,
+    streamCodec,
     hasFrame,
     steps,
     pinnedTouch,

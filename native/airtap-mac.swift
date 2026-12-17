@@ -18,6 +18,7 @@ import CoreImage
 import CoreMedia
 import ScreenCaptureKit
 import Vision
+import VideoToolbox
 
 // Ignore SIGPIPE so closed pipes never abort the daemon unexpectedly
 signal(SIGPIPE, SIG_IGN)
@@ -46,6 +47,39 @@ func mainDisplay(from content: SCShareableContent) -> SCDisplay? {
     return content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first
 }
 
+/// Restarts a live capture that ScreenCaptureKit stopped. When one airtap-mac capture process exits, a
+/// capture running in another one stops with "the application connection was interrupted" (measured
+/// 2026-12-17, even when the exiting process stops its capture first): the phone's H.264 stream ended
+/// whenever the desktop's JPEG stream did, and the reverse. Retried with a growing delay; `attempt` counts
+/// failures since the last delivered frame, and after five the process exits so the server sees it end.
+func restartCapture(
+    filter: SCContentFilter,
+    config: SCStreamConfiguration,
+    owner: SCStreamOutput & SCStreamDelegate,
+    queue: DispatchQueue,
+    attempt: Int,
+    started: @escaping (SCStream) -> Void
+) {
+    guard attempt <= 5 else {
+        fputs("{\"error\":\"capture did not restart after 5 attempts\"}\n", stderr)
+        exit(1)
+    }
+    queue.asyncAfter(deadline: .now() + 0.15 * Double(attempt)) {
+        Task {
+            do {
+                let capture = SCStream(filter: filter, configuration: config, delegate: owner)
+                try capture.addStreamOutput(owner, type: .screen, sampleHandlerQueue: queue)
+                try await capture.startCapture()
+                started(capture)
+            } catch {
+                fputs("{\"warning\":\"capture restart \(attempt) failed: \(error.localizedDescription)\"}\n", stderr)
+                restartCapture(filter: filter, config: config, owner: owner, queue: queue, attempt: attempt + 1, started: started)
+            }
+        }
+    }
+}
+
+
 private let secretValueRegex = try? NSRegularExpression(
     pattern: "(AIza[0-9A-Za-z\\-_]{20,}|sk-[A-Za-z0-9\\-_]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\\s+[A-Za-z0-9\\-_.]{16,})"
 )
@@ -70,6 +104,10 @@ func redactValue(role: String, raw: String?) -> String? {
 
 final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private var stream: SCStream?
+    private var captureFilter: SCContentFilter?
+    private var captureConfig: SCStreamConfiguration?
+    private var restartAttempt = 0
+    private let captureQueue = DispatchQueue(label: "ai.airtap.sck.stream", qos: .userInteractive)
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let maxWidth: Int
     private let quality: CGFloat
@@ -121,10 +159,11 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             cfg.showsCursor = true
             cfg.queueDepth = 5
 
+            captureFilter = filter
+            captureConfig = cfg
             let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
             self.stream = scStream
-            let q = DispatchQueue(label: "ai.airtap.sck.stream", qos: .userInteractive)
-            try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
+            try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
             try await scStream.startCapture()
 
             // Idle heartbeat: re-emit last encoded JPEG every 2s when static so tunnel & UI never look frozen
@@ -234,6 +273,7 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid, let pb = sampleBuffer.imageBuffer else { return }
+        restartAttempt = 0
 
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
            let info = attachments.first {
@@ -299,8 +339,234 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        fputs("{\"error\":\"\(error.localizedDescription)\"}\n", stderr)
-        exit(1)
+        fputs("{\"warning\":\"capture stopped, restarting: \(error.localizedDescription)\"}\n", stderr)
+        captureQueue.async { [self] in
+            guard let filter = captureFilter, let cfg = captureConfig else { exit(1) }
+            restartAttempt += 1
+            restartCapture(filter: filter, config: cfg, owner: self, queue: captureQueue, attempt: restartAttempt) { [weak self] s in
+                self?.stream = s
+            }
+        }
+    }
+}
+
+// MARK: - 1b. Low-latency H.264 live stream (decision 0002)
+
+/// ScreenCaptureKit frames -> VideoToolbox low-latency H.264 (no frame reordering, Constrained High) ->
+/// stdout packets `[u32 BE length of the rest][u8 kind][payload]`:
+///   kind 0 = delta access unit, 1 = keyframe access unit (SPS and PPS first), both Annex B;
+///   kind 2 = a JPEG of the current screen for the server's frame cache (the planner's vision), at most
+///            every `cacheInterval` while the screen moves and once when it settles; never sent to a phone.
+/// One process serves one client: its first frame is a keyframe, and a client that falls behind is
+/// disconnected and reconnects to a new process. After motion stops the last frame is encoded a few more
+/// times, so the low-latency rate control can sharpen text that the moving frames left soft.
+final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private var stream: SCStream?
+    private var session: VTCompressionSession?
+    private var refineTimer: DispatchSourceTimer?
+    private var captureFilter: SCContentFilter?
+    private var captureConfig: SCStreamConfiguration?
+    private let fps: Int
+    private let maxWidth: Int
+    private let bitrate: Int
+    private let encodeQueue = DispatchQueue(label: "ai.airtap.h264", qos: .userInteractive)
+    private let writeLock = NSLock()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let refineFrames = 6
+    private static let cacheInterval: TimeInterval = 0.4
+    private static let cacheWidth: CGFloat = 1024
+    // Only touched on encodeQueue.
+    private var lastFrame: CVPixelBuffer?
+    private var lastFrameTime: Date = .distantPast
+    private var lastCacheTime: Date = .distantPast
+    private var refineLeft = 0
+    private var started = false
+    private var restartAttempt = 0
+
+    init(fps: Int, maxWidth: Int, bitrate: Int) {
+        self.fps = max(1, min(fps, 60))
+        self.maxWidth = max(480, min(maxWidth, 3840))
+        self.bitrate = max(300_000, min(bitrate, 40_000_000))
+    }
+
+    func start() async {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = mainDisplay(from: content) else {
+                fputs("{\"error\":\"no_display\"}\n", stderr)
+                exit(1)
+            }
+            let cfg = SCStreamConfiguration()
+            let scale = min(1.0, Double(maxWidth) / Double(max(1, display.width)))
+            cfg.width = max(2, Int(Double(display.width) * scale) & ~1)
+            cfg.height = max(2, Int(Double(display.height) * scale) & ~1)
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+            // The encoder's own format: no BGRA -> YUV conversion per frame.
+            cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            cfg.showsCursor = true
+            cfg.queueDepth = 5
+            try makeSession(width: Int32(cfg.width), height: Int32(cfg.height))
+
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            captureFilter = filter
+            captureConfig = cfg
+            let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
+            self.stream = scStream
+            try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: encodeQueue)
+            try await scStream.startCapture()
+
+            let timer = DispatchSource.makeTimerSource(queue: encodeQueue)
+            let tick = 1.0 / Double(fps)
+            timer.schedule(deadline: .now() + tick, repeating: tick)
+            timer.setEventHandler { [weak self] in self?.refineStill() }
+            refineTimer = timer
+            timer.resume()
+        } catch {
+            fputs("{\"error\":\"\(error.localizedDescription)\"}\n", stderr)
+            exit(1)
+        }
+    }
+
+    private func makeSession(width: Int32, height: Int32) throws {
+        let spec: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true]
+        var created: VTCompressionSession?
+        let st = VTCompressionSessionCreate(
+            allocator: nil, width: width, height: height, codecType: kCMVideoCodecType_H264,
+            encoderSpecification: spec as CFDictionary, imageBufferAttributes: nil,
+            compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &created)
+        guard st == noErr, let s = created else {
+            throw NSError(domain: "airtap.h264", code: Int(st),
+                          userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed: \(st)"])
+        }
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedHigh_AutoLevel)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitrate))
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: fps))
+        VTCompressionSessionPrepareToEncodeFrames(s)
+        session = s
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sb.isValid, let pb = sb.imageBuffer else { return }
+        if let att = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+           let raw = att[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
+            return
+        }
+        let now = Date()
+        restartAttempt = 0
+        lastFrame = pb
+        lastFrameTime = now
+        refineLeft = Self.refineFrames
+        encode(pb)
+        if now.timeIntervalSince(lastCacheTime) >= Self.cacheInterval {
+            emitCacheJpeg(pb, now: now)
+        }
+    }
+
+    /// The encoder session lives on, so the phone's decoder continues without a reconnect or keyframe.
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        fputs("{\"warning\":\"capture stopped, restarting: \(error.localizedDescription)\"}\n", stderr)
+        encodeQueue.async { [self] in
+            guard let filter = captureFilter, let cfg = captureConfig else { exit(1) }
+            restartAttempt += 1
+            restartCapture(filter: filter, config: cfg, owner: self, queue: encodeQueue, attempt: restartAttempt) { [weak self] s in
+                self?.stream = s
+            }
+        }
+    }
+
+    /// Runs every frame interval on encodeQueue: once the screen stopped changing, re-encode its last frame.
+    private func refineStill() {
+        guard refineLeft > 0, let pb = lastFrame,
+              Date().timeIntervalSince(lastFrameTime) > 1.5 / Double(fps) else { return }
+        refineLeft -= 1
+        encode(pb)
+        if refineLeft == 0 {
+            emitCacheJpeg(pb, now: Date())
+        }
+    }
+
+    private func encode(_ pb: CVPixelBuffer) {
+        guard let session else { return }
+        let props: CFDictionary? = started ? nil : ([kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary)
+        started = true
+        let pts = CMClockGetTime(CMClockGetHostTimeClock())
+        let st = VTCompressionSessionEncodeFrame(session, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
+                                                 frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, out in
+            guard let self else { return }
+            guard status == noErr, let out else {
+                fputs("{\"error\":\"h264 encode failed: \(status)\"}\n", stderr)
+                exit(1)
+            }
+            self.emitAccessUnit(out)
+        }
+        if st != noErr {
+            fputs("{\"error\":\"h264 encode submit failed: \(st)\"}\n", stderr)
+            exit(1)
+        }
+    }
+
+    private func emitCacheJpeg(_ pb: CVPixelBuffer, now: Date) {
+        lastCacheTime = now
+        var image = CIImage(cvPixelBuffer: pb)
+        if image.extent.width > Self.cacheWidth {
+            let s = Self.cacheWidth / image.extent.width
+            image = image.transformed(by: CGAffineTransform(scaleX: s, y: s))
+        }
+        let opts: [CIImageRepresentationOption: Any] = [
+            CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.64,
+        ]
+        guard let jpeg = ciContext.jpegRepresentation(of: image, colorSpace: colorSpace, options: opts) else { return }
+        writePacket(kind: 2, payload: jpeg)
+    }
+
+    private func emitAccessUnit(_ sb: CMSampleBuffer) {
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]]
+        let key = !((attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
+        var au = Data()
+        let startCode: [UInt8] = [0, 0, 0, 1]
+        if key, let fmt = sb.formatDescription {
+            for i in 0..<2 {
+                var ptr: UnsafePointer<UInt8>?
+                var size = 0
+                if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: i, parameterSetPointerOut: &ptr,
+                                                                      parameterSetSizeOut: &size, parameterSetCountOut: nil,
+                                                                      nalUnitHeaderLengthOut: nil) == noErr, let ptr {
+                    au.append(contentsOf: startCode)
+                    au.append(ptr, count: size)
+                }
+            }
+        }
+        guard let bb = sb.dataBuffer else { return }
+        var total = 0
+        var raw: UnsafeMutablePointer<CChar>?
+        guard CMBlockBufferGetDataPointer(bb, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &raw) == noErr,
+              let raw else { return }
+        raw.withMemoryRebound(to: UInt8.self, capacity: total) { p in
+            var off = 0
+            // AVCC: 4-byte big-endian NAL lengths -> Annex B start codes.
+            while off + 4 <= total {
+                let n = (Int(p[off]) << 24) | (Int(p[off + 1]) << 16) | (Int(p[off + 2]) << 8) | Int(p[off + 3])
+                guard n > 0, off + 4 + n <= total else { break }
+                au.append(contentsOf: startCode)
+                au.append(p + off + 4, count: n)
+                off += 4 + n
+            }
+        }
+        writePacket(kind: key ? 1 : 0, payload: au)
+    }
+
+    private func writePacket(kind: UInt8, payload: Data) {
+        var lenBE = UInt32(payload.count + 1).bigEndian
+        var packet = Data(capacity: 5 + payload.count)
+        withUnsafeBytes(of: &lenBE) { packet.append(contentsOf: $0) }
+        packet.append(kind)
+        packet.append(payload)
+        writeLock.lock()
+        FileHandle.standardOutput.write(packet)
+        writeLock.unlock()
     }
 }
 
@@ -1587,6 +1853,18 @@ case "serve":
     // `frontmostApplication` stays current. It also drains the main queue like `dispatchMain()` did.
     RunLoop.main.run()
 
+case "stream-h264":
+    // Decision 0002: low-latency H.264 for clients that decode it with WebCodecs.
+    guard args.count > 4, let fps = Int(args[2]), let maxW = Int(args[3]), let bitrate = Int(args[4]) else {
+        fputs("Usage: airtap-mac stream-h264 <fps> <maxWidth> <bitrate>\n", stderr)
+        exit(2)
+    }
+    let h264 = H264StreamRunner(fps: fps, maxWidth: maxW, bitrate: bitrate)
+    Task {
+        await h264.start()
+    }
+    dispatchMain()
+
 case "stream":
     let fps = args.count > 2 ? (Int(args[2]) ?? 12) : 12
     let maxW = args.count > 3 ? (Int(args[3]) ?? 1280) : 1280
@@ -1598,6 +1876,6 @@ case "stream":
     dispatchMain()
 
 default:
-    fputs("Usage: airtap-mac [info | serve | ocr [--accurate] | ax-press <title> [role] | watch-esc | stream [fps] [maxW] [quality]]\n", stderr)
+    fputs("Usage: airtap-mac [info | serve | ocr [--accurate] | ax-press <title> [role] | watch-esc | stream [fps] [maxW] [quality] | stream-h264 <fps> <maxW> <bitrate>]\n", stderr)
     exit(2)
 }

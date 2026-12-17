@@ -16,6 +16,8 @@ import platform
 import struct
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
@@ -419,6 +421,101 @@ class NativeScreenStream:
                 self._proc.kill()
                 with contextlib.suppress(Exception):
                     await self._proc.wait()
+        self._proc = None
+
+
+class H264PacketKind(IntEnum):
+    """The kind byte that starts every packet of `airtap-mac stream-h264` (decision 0002)."""
+
+    DELTA = 0
+    KEY = 1
+    CACHE_JPEG = 2
+
+
+@dataclass(frozen=True)
+class H264Packet:
+    """One packet of the H.264 stream: an Annex B access unit, or a JPEG for the server's frame cache."""
+
+    kind: H264PacketKind
+    payload: bytes
+
+
+def parse_h264_packet(body: bytes) -> H264Packet:
+    """Split a packet body (everything after its length prefix) into its kind and payload."""
+    if not body:
+        raise ValueError("empty H.264 stream packet")
+    return H264Packet(kind=H264PacketKind(body[0]), payload=body[1:])
+
+
+class NativeH264Stream:
+    """One `airtap-mac stream-h264` process: a low-latency H.264 screen stream for a single client.
+
+    The first access unit is a keyframe; the stream never needs another one, because a client that falls
+    behind is disconnected and gets a new process.
+    """
+
+    def __init__(self, fps: int, max_width: int, bitrate: int) -> None:
+        self.fps = fps
+        self.max_width = max_width
+        self.bitrate = bitrate
+        self._proc: asyncio.subprocess.Process | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+
+    async def _drain_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr is not None
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                return
+            msg = line.decode("utf-8", errors="replace").strip()
+            if msg:
+                logger.warning("airtap-mac stream-h264 stderr", extra={"line": msg})
+
+    async def start(self) -> None:
+        if not has_native_binary():
+            raise FileNotFoundError(f"Native binary missing at {NATIVE_BIN}")
+        self._proc = await asyncio.create_subprocess_exec(
+            str(NATIVE_BIN),
+            "stream-h264",
+            str(self.fps),
+            str(self.max_width),
+            str(self.bitrate),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=8 << 20,
+        )
+        self._stderr_task = asyncio.create_task(self._drain_stderr(self._proc))
+
+    async def read_packet(self) -> H264Packet | None:
+        """The next packet, or None when the process ended."""
+        if self._proc is None or self._proc.stdout is None:
+            raise RuntimeError("NativeH264Stream.read_packet before start")
+        try:
+            hdr = await self._proc.stdout.readexactly(4)
+        except asyncio.IncompleteReadError:
+            return None
+        (length,) = struct.unpack(">I", hdr)
+        if length < 1 or length > 16 * 1024 * 1024:
+            raise ValueError(f"stream-h264 packet length out of range: {length}")
+        try:
+            body = await self._proc.stdout.readexactly(length)
+        except asyncio.IncompleteReadError:
+            return None
+        return parse_h264_packet(body)
+
+    async def stop(self) -> None:
+        if self._stderr_task:
+            self._stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._stderr_task
+            self._stderr_task = None
+        if self._proc and self._proc.returncode is None:
+            self._proc.terminate()
+            try:
+                await asyncio.wait_for(self._proc.wait(), timeout=2.0)
+            except TimeoutError:
+                self._proc.kill()
+                await self._proc.wait()
         self._proc = None
 
 
