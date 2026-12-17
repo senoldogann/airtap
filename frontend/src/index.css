@@ -251,6 +251,18 @@ body,
   scrollbar-width: none;
 }
 
+/* Sticky modifiers: armed for the next key, or locked (underlined) until tapped again. */
+.key-mod.is-armed,
+.key-mod.is-locked {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.key-mod.is-locked {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .key-bar::-webkit-scrollbar {
   display: none;
 }

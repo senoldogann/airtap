@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react'
+import { type Sample, addSample, releaseVelocity, startFling, threeFingerShortcut } from '@/lib/motion'
 import { type ZoomAnchor, pointOnCanvas } from '@/lib/zoom'
 
 /**
@@ -8,7 +9,9 @@ import { type ZoomAnchor, pointOnCanvas } from '@/lib/zoom'
  * tap = click (quick repeat taps = double / triple click at the first tap's point),
  * hold = the button stays down (a long press); moving while held drags,
  * one-finger swipe = scroll (content follows the finger),
- * two-finger tap = right click, pinch = zoom, two-finger move = pan the zoomed view.
+ * two-finger tap = right click, pinch = zoom, two-finger move = pan the zoomed view,
+ * a flicked swipe keeps scrolling and slows down, three-finger swipe = Mission Control / App Exposé /
+ * the next Space (see threeFingerShortcut).
  */
 
 const LONG_PRESS_MS = 380
@@ -23,7 +26,7 @@ export type MouseButton = 'left' | 'right'
 export type FingerMark = { xNorm: number; yNorm: number; kind: 'tap' | 'hold' | 'menu'; id: number }
 
 type Gesture = {
-  kind: 'pending' | 'hold' | 'swipe' | 'two'
+  kind: 'pending' | 'hold' | 'swipe' | 'two' | 'three'
   startX: number
   startY: number
   lastX: number
@@ -31,6 +34,7 @@ type Gesture = {
   startT: number
   timer: number | null
   moved: boolean
+  samples: Sample[]
   // u, v: the canvas point under the fingers when the pinch began; it stays under them.
   pinch: { dist: number; scale: number; cx: number; cy: number; u: number; v: number } | null
 }
@@ -43,6 +47,7 @@ type Options = {
   zoomAt: (scale: number, anchor: ZoomAnchor) => void
   sendPointer: (phase: PointerPhase, xNorm: number, yNorm: number, button: MouseButton, clickState: number) => void
   sendScroll: (xNorm: number, yNorm: number, dxNorm: number, dyNorm: number) => void
+  sendKeys: (keys: string[]) => void
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
@@ -58,6 +63,7 @@ export function useDirectGestures(options: Options) {
   const lastTap = useRef({ t: 0, x: 0, y: 0, state: 0, xNorm: 0, yNorm: 0 })
   const frame = useRef({ raf: 0, drag: null as { x: number; y: number } | null, sx: 0, sy: 0, sdx: 0, sdy: 0 })
   const [mark, setMark] = useState<FingerMark | null>(null)
+  const stopFling = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!mark || mark.kind === 'hold') return
@@ -70,6 +76,7 @@ export function useDirectGestures(options: Options) {
       const g = gesture.current
       if (g?.timer) window.clearTimeout(g.timer)
       if (frame.current.raf) cancelAnimationFrame(frame.current.raf)
+      stopFling.current?.()
     },
     [],
   )
@@ -149,6 +156,11 @@ export function useDirectGestures(options: Options) {
     setMark({ xNorm: p.x, yNorm: p.y, kind: 'menu', id: performance.now() })
   }
 
+  const centroid = () => {
+    const pts = Array.from(pointers.current.values())
+    return { x: pts.reduce((a, p) => a + p.x, 0) / pts.length, y: pts.reduce((a, p) => a + p.y, 0) / pts.length }
+  }
+
   const twoFingers = () => {
     const [a, b] = Array.from(pointers.current.values())
     return { dist: Math.hypot(b.x - a.x, b.y - a.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }
@@ -158,6 +170,9 @@ export function useDirectGestures(options: Options) {
     if ((e.target as HTMLElement).closest('[data-touch-controls]')) return
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
+    // A new touch stops a running fling, as on any touch screen.
+    stopFling.current?.()
+    stopFling.current = null
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     const count = pointers.current.size
     if (count === 1) {
@@ -170,11 +185,22 @@ export function useDirectGestures(options: Options) {
         startT: performance.now(),
         timer: window.setTimeout(beginHold, LONG_PRESS_MS),
         moved: false,
+        samples: [],
         pinch: null,
       }
       return
     }
     const g = gesture.current
+    if (count === 3 && g && g.kind !== 'hold') {
+      clearTimer(g)
+      const c = centroid()
+      g.kind = 'three'
+      g.startX = c.x
+      g.startY = c.y
+      g.lastX = c.x
+      g.lastY = c.y
+      return
+    }
     if (count === 2 && g && g.kind !== 'hold') {
       clearTimer(g)
       if (g.kind === 'swipe') flushNow()
@@ -195,6 +221,14 @@ export function useDirectGestures(options: Options) {
     const g = gesture.current
     if (!g) return
 
+    if (g.kind === 'three') {
+      if (pointers.current.size === 3) {
+        const c = centroid()
+        g.lastX = c.x
+        g.lastY = c.y
+      }
+      return
+    }
     if (g.kind === 'two') {
       if (pointers.current.size !== 2 || !g.pinch) return
       const t = twoFingers()
@@ -222,6 +256,7 @@ export function useDirectGestures(options: Options) {
         f.sy = p.y
         f.sdx += (e.clientX - g.lastX) / p.w
         f.sdy += (e.clientY - g.lastY) / p.h
+        g.samples = addSample(g.samples, { t: performance.now(), dx: e.clientX - g.lastX, dy: e.clientY - g.lastY })
         schedule()
       }
     } else if (g.kind === 'hold') {
@@ -242,7 +277,10 @@ export function useDirectGestures(options: Options) {
     if (!g || pointers.current.size > 0) return
     gesture.current = null
     clearTimer(g)
-    if (g.kind === 'two') {
+    if (g.kind === 'three') {
+      const keys = threeFingerShortcut(g.lastX - g.startX, g.lastY - g.startY)
+      if (keys) opts.current.sendKeys(keys)
+    } else if (g.kind === 'two') {
       if (!g.moved && g.pinch && performance.now() - g.startT < TWO_FINGER_TAP_MS) rightClick(g.pinch.cx, g.pinch.cy)
     } else if (g.kind === 'pending') {
       tap(e.clientX, e.clientY)
@@ -250,7 +288,23 @@ export function useDirectGestures(options: Options) {
       endHold(g, e.clientX, e.clientY)
     } else {
       flushNow()
+      if (g.kind === 'swipe') fling(g, e.clientX, e.clientY)
     }
+  }
+
+  // A flicked swipe keeps scrolling where it ended, slowing down.
+  const fling = (g: Gesture, clientX: number, clientY: number) => {
+    const v = releaseVelocity(g.samples, performance.now())
+    const p = norm(clientX, clientY)
+    if (!v || !p) return
+    stopFling.current = startFling(v, (dx, dy) => {
+      const f = frame.current
+      f.sx = p.x
+      f.sy = p.y
+      f.sdx += dx / p.w
+      f.sdy += dy / p.h
+      schedule()
+    })
   }
 
   // The OS took the touch away (a system gesture, a call): never leave the Mac's button held.

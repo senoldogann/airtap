@@ -55,9 +55,12 @@ class DirectText(BaseModel):
 
 
 class DirectKeys(BaseModel):
-    """One key or one combination, in the daemon's key names (e.g. ["delete"], ["cmd", "c"])."""
+    """One key or one combination, in the daemon's key names (e.g. ["delete"], ["cmd", "c"]).
 
-    keys: list[str] = Field(min_length=1, max_length=4)
+    Up to all four modifiers and a key: the phone's sticky ⌃⌥⇧⌘ can all be armed at once.
+    """
+
+    keys: list[str] = Field(min_length=1, max_length=5)
 
 
 DirectEvent = DirectPointer | DirectScroll | DirectText | DirectKeys

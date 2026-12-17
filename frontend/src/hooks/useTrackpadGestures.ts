@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react'
+import { type Sample, addSample, releaseVelocity, startFling, threeFingerShortcut } from '@/lib/motion'
 import { type ZoomAnchor, pointOnCanvas } from '@/lib/zoom'
 import type { MouseButton, PointerPhase } from './useDirectGestures'
 
@@ -9,7 +10,8 @@ import type { MouseButton, PointerPhase } from './useDirectGestures'
  *
  * one finger moves the pointer (faster swipes move it further), tap = click where the pointer is
  * (quick repeat taps = double / triple click), hold then move = drag, two-finger tap = right click,
- * two-finger move = scroll, pinch = zoom. The pointer is drawn on the phone at once; the Mac follows.
+ * two-finger move = scroll (a flick keeps scrolling), pinch = zoom, three-finger swipe = Mission Control /
+ * App Exposé / the next Space. The pointer is drawn on the phone at once; the Mac follows.
  */
 
 const LONG_PRESS_MS = 380
@@ -21,7 +23,7 @@ const PINCH_START_PX = 24
 export type PointerSpot = { x: number; y: number }
 
 type Gesture = {
-  kind: 'pending' | 'move' | 'hold' | 'two' | 'pinch'
+  kind: 'pending' | 'move' | 'hold' | 'two' | 'pinch' | 'three'
   lastX: number
   lastY: number
   startX: number
@@ -29,6 +31,7 @@ type Gesture = {
   startT: number
   timer: number | null
   moved: boolean
+  samples: Sample[]
   pinch: { dist: number; scale: number; cx: number; cy: number; u: number; v: number } | null
 }
 
@@ -39,6 +42,7 @@ type Options = {
   start: PointerSpot
   sendPointer: (phase: PointerPhase, xNorm: number, yNorm: number, button: MouseButton, clickState: number) => void
   sendScroll: (xNorm: number, yNorm: number, dxNorm: number, dyNorm: number) => void
+  sendKeys: (keys: string[]) => void
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
@@ -61,6 +65,7 @@ export function useTrackpadGestures(options: Options) {
   const [holding, setHolding] = useState(false)
   const lastTap = useRef({ t: 0, state: 0 })
   const frame = useRef({ raf: 0, phase: null as PointerPhase | null, sdx: 0, sdy: 0 })
+  const stopFling = useRef<(() => void) | null>(null)
 
   // The Mac reported where its pointer really is (on entering trackpad mode): start from there.
   useEffect(() => {
@@ -72,6 +77,7 @@ export function useTrackpadGestures(options: Options) {
     () => () => {
       if (gesture.current?.timer) window.clearTimeout(gesture.current.timer)
       if (frame.current.raf) cancelAnimationFrame(frame.current.raf)
+      stopFling.current?.()
     },
     [],
   )
@@ -143,6 +149,11 @@ export function useTrackpadGestures(options: Options) {
     opts.current.sendPointer('release', c.x, c.y, button, state)
   }
 
+  const centroid = () => {
+    const pts = Array.from(pointers.current.values())
+    return { x: pts.reduce((a, p) => a + p.x, 0) / pts.length, y: pts.reduce((a, p) => a + p.y, 0) / pts.length }
+  }
+
   const twoFingers = () => {
     const [a, b] = Array.from(pointers.current.values())
     return { dist: Math.hypot(b.x - a.x, b.y - a.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }
@@ -152,6 +163,8 @@ export function useTrackpadGestures(options: Options) {
     if ((e.target as HTMLElement).closest('[data-touch-controls]')) return
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
+    stopFling.current?.()
+    stopFling.current = null
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     const count = pointers.current.size
     if (count === 1) {
@@ -164,11 +177,24 @@ export function useTrackpadGestures(options: Options) {
         startT: performance.now(),
         timer: window.setTimeout(beginHold, LONG_PRESS_MS),
         moved: false,
+        samples: [],
         pinch: null,
       }
       return
     }
     const g = gesture.current
+    if (count === 3 && g && g.kind !== 'hold') {
+      if (g.timer) window.clearTimeout(g.timer)
+      g.timer = null
+      flushNow()
+      const c = centroid()
+      g.kind = 'three'
+      g.startX = c.x
+      g.startY = c.y
+      g.lastX = c.x
+      g.lastY = c.y
+      return
+    }
     if (count === 2 && g && g.kind !== 'hold') {
       if (g.timer) window.clearTimeout(g.timer)
       g.timer = null
@@ -191,6 +217,14 @@ export function useTrackpadGestures(options: Options) {
     const g = gesture.current
     if (!g || !prev) return
 
+    if (g.kind === 'three') {
+      if (pointers.current.size === 3) {
+        const c = centroid()
+        g.lastX = c.x
+        g.lastY = c.y
+      }
+      return
+    }
     if ((g.kind === 'two' || g.kind === 'pinch') && g.pinch && pointers.current.size === 2) {
       const t = twoFingers()
       if (g.kind === 'two' && Math.abs(t.dist - g.pinch.dist) > PINCH_START_PX) g.kind = 'pinch'
@@ -205,6 +239,7 @@ export function useTrackpadGestures(options: Options) {
           g.moved = true
           frame.current.sdx += dx / r.width
           frame.current.sdy += dy / r.height
+          g.samples = addSample(g.samples, { t: performance.now(), dx, dy })
           schedule()
         }
       }
@@ -229,9 +264,16 @@ export function useTrackpadGestures(options: Options) {
     if (!g || pointers.current.size > 0) return
     gesture.current = null
     if (g.timer) window.clearTimeout(g.timer)
-    if (g.kind === 'two') {
-      if (!g.moved && performance.now() - g.startT < TWO_FINGER_TAP_MS) click('right')
-      else flushNow()
+    if (g.kind === 'three') {
+      const keys = threeFingerShortcut(g.lastX - g.startX, g.lastY - g.startY)
+      if (keys) opts.current.sendKeys(keys)
+    } else if (g.kind === 'two') {
+      if (!g.moved && performance.now() - g.startT < TWO_FINGER_TAP_MS) {
+        click('right')
+      } else {
+        flushNow()
+        fling(g)
+      }
     } else if (g.kind === 'pending') {
       click('left')
     } else if (g.kind === 'hold') {
@@ -239,6 +281,18 @@ export function useTrackpadGestures(options: Options) {
     } else {
       flushNow()
     }
+  }
+
+  // A flicked two-finger scroll keeps going under the pointer, slowing down.
+  const fling = (g: Gesture) => {
+    const v = releaseVelocity(g.samples, performance.now())
+    const r = rect()
+    if (!v || !r) return
+    stopFling.current = startFling(v, (dx, dy) => {
+      frame.current.sdx += dx / r.width
+      frame.current.sdy += dy / r.height
+      schedule()
+    })
   }
 
   // The OS took the touch away: never leave the Mac's button held.

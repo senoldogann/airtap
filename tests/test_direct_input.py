@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from airtap.config import AirtapConfig
 from airtap.os.native_bridge import NativeDaemonClient, has_native_binary
@@ -124,3 +125,9 @@ def test_trackpad_start_reads_the_real_pointer_inside_the_view() -> None:
 
     x, y = asyncio.run(run())
     assert 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0
+
+
+def test_keys_take_all_four_sticky_modifiers_and_a_key() -> None:
+    assert DirectKeys(keys=["ctrl", "alt", "shift", "cmd", "t"]).keys[-1] == "t"
+    with pytest.raises(ValidationError):
+        DirectKeys(keys=["ctrl", "alt", "shift", "cmd", "fn", "t"])
