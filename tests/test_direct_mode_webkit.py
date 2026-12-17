@@ -366,3 +366,73 @@ def test_rotating_the_phone_keeps_the_last_h264_picture(server_url: str) -> None
         assert state[:2] == [400, 260]
         assert sum(state[2:]) > 60
         browser.close()
+
+
+_PINCH_JS = """async ([x0, y0, gap0, x1, y1, gap1]) => {
+    // Two synthetic fingers on the live view: down `gap0` apart around (x0, y0), then moved in 8 steps
+    // to `gap1` apart around (x1, y1), then lifted.
+    const el = document.querySelector('.direct-surface')
+    const fire = (type, id, x, y) => el.dispatchEvent(new PointerEvent(type, {
+        pointerId: id, pointerType: 'touch', isPrimary: id === 11, clientX: x, clientY: y, bubbles: true, cancelable: true }))
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r()))
+    fire('pointerdown', 11, x0 - gap0 / 2, y0)
+    fire('pointerdown', 12, x0 + gap0 / 2, y0)
+    for (let i = 1; i <= 8; i++) {
+        const k = i / 8, x = x0 + (x1 - x0) * k, y = y0 + (y1 - y0) * k, gap = gap0 + (gap1 - gap0) * k
+        fire('pointermove', 11, x - gap / 2, y)
+        fire('pointermove', 12, x + gap / 2, y)
+        await frame()
+    }
+    fire('pointerup', 11, x1 - gap1 / 2, y1)
+    fire('pointerup', 12, x1 + gap1 / 2, y1)
+    await frame()
+}"""
+
+_CANVAS_POINT_JS = """([clientX, clientY]) => {
+    const c = document.querySelector('canvas').getBoundingClientRect()
+    return { u: (clientX - c.left) / c.width, v: (clientY - c.top) / c.height, width: c.width }
+}"""
+
+
+def test_pinch_zooms_about_the_fingers_up_to_ten_times_and_the_button_zooms_into_the_last_tap(server_url: str) -> None:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
+        # Synthetic pointers are not active pointers, so capturing them throws NotFoundError; real touches can.
+        page.add_init_script("Element.prototype.setPointerCapture = function () {}")
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_timeout(500)
+
+        # The button zooms into the spot last tapped and puts it in the middle of the view.
+        c = page.locator("canvas").bounding_box()
+        assert c is not None
+        page.touchscreen.tap(c["x"] + c["width"] * 0.65, c["y"] + c["height"] * 0.5)
+        page.wait_for_timeout(500)  # past the double-tap window
+        page.get_by_label("Yakınlaştır").click()
+        page.wait_for_timeout(300)
+        s = page.locator(".stage").bounding_box()
+        assert s is not None
+        mid = page.evaluate(_CANVAS_POINT_JS, [s["x"] + s["width"] / 2, s["y"] + s["height"] / 2])
+        assert abs(mid["u"] - 0.65) < 0.01, mid
+
+        # A pinch keeps the screen point that was under the fingers under them, while they also move.
+        x0, y0 = s["x"] + s["width"] * 0.4, s["y"] + s["height"] * 0.5
+        before = page.evaluate(_CANVAS_POINT_JS, [x0, y0])
+        x1, y1 = x0 + 30, y0 + 10
+        page.evaluate(_PINCH_JS, [x0, y0, 80, x1, y1, 160])
+        page.wait_for_timeout(200)
+        after = page.evaluate(_CANVAS_POINT_JS, [x1, y1])
+        assert after["width"] > before["width"] * 1.8, (before, after)
+        assert abs(after["u"] - before["u"]) < 0.005 and abs(after["v"] - before["v"]) < 0.01, (before, after)
+
+        # It goes up to 10x the phone's width, no further.
+        for _ in range(4):
+            page.evaluate(_PINCH_JS, [x0, y0, 40, x0, y0, 240])
+        width = page.evaluate("document.querySelector('canvas').getBoundingClientRect().width")
+        vw = page.evaluate("window.innerWidth")
+        assert abs(width - 10 * vw) < 2, (width, vw)
+        browser.close()
