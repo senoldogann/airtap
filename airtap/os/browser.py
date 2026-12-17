@@ -80,3 +80,156 @@ async def set_front_url(bundle_id: str, url: str, timeout_s: float) -> None:
     if script is None:
         raise BrowserUrlError(f"{bundle_id or 'the front app'} is not Safari or Google Chrome")
     await _osascript(script, [url], timeout_s)
+
+
+def normalize_host(url_or_host: str) -> str:
+    """Extract a normalized lowercase host without leading 'www.' or port."""
+    raw = url_or_host.strip().lower()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def host_matches(tab_url: str, target_host: str) -> bool:
+    """True when tab_url's host equals target_host or is a subdomain of it (never suffix lookalikes)."""
+    tab_host = normalize_host(tab_url)
+    wanted = normalize_host(target_host)
+    if not tab_host or not wanted:
+        return False
+    return tab_host == wanted or tab_host.endswith(f".{wanted}")
+
+
+# Tab listing & host-matched focus/close (idea from github.com/kenveroworks/benson, MIT).
+# Host matching happens in Python via host_matches() so lookalike hosts and query strings never false-match.
+_LIST_TABS_SCRIPT: dict[str, str] = {
+    SAFARI_BUNDLE_ID: (
+        'tell application "Safari"\n'
+        '  set out to ""\n'
+        "  repeat with wi from 1 to count of windows\n"
+        "    set w to window wi\n"
+        "    repeat with ti from 1 to count of tabs of w\n"
+        "      set u to URL of tab ti of w\n"
+        "      if u is not missing value then\n"
+        '        set out to out & wi & "\\t" & ti & "\\t" & u & "\\n"\n'
+        "      end if\n"
+        "    end repeat\n"
+        "  end repeat\n"
+        "  return out\n"
+        "end tell"
+    ),
+    CHROME_BUNDLE_ID: (
+        'tell application "Google Chrome"\n'
+        '  set out to ""\n'
+        "  repeat with wi from 1 to count of windows\n"
+        "    set w to window wi\n"
+        "    repeat with ti from 1 to count of tabs of w\n"
+        "      set u to URL of tab ti of w\n"
+        "      if u is not missing value then\n"
+        '        set out to out & wi & "\\t" & ti & "\\t" & u & "\\n"\n'
+        "      end if\n"
+        "    end repeat\n"
+        "  end repeat\n"
+        "  return out\n"
+        "end tell"
+    ),
+}
+
+_ACTIVATE_TAB_SCRIPT: dict[str, str] = {
+    SAFARI_BUNDLE_ID: (
+        "on run argv\n"
+        "set wi to (item 1 of argv) as integer\n"
+        "set ti to (item 2 of argv) as integer\n"
+        'tell application "Safari"\n'
+        "  set w to window wi\n"
+        "  set current tab of w to tab ti of w\n"
+        "  set index of w to 1\n"
+        "  activate\n"
+        "end tell\n"
+        "end run"
+    ),
+    CHROME_BUNDLE_ID: (
+        "on run argv\n"
+        "set wi to (item 1 of argv) as integer\n"
+        "set ti to (item 2 of argv) as integer\n"
+        'tell application "Google Chrome"\n'
+        "  set w to window wi\n"
+        "  set active tab index of w to ti\n"
+        "  set index of w to 1\n"
+        "  activate\n"
+        "end tell\n"
+        "end run"
+    ),
+}
+
+_CLOSE_INDEXED_TAB_SCRIPT: dict[str, str] = {
+    SAFARI_BUNDLE_ID: (
+        "on run argv\n"
+        "set wi to (item 1 of argv) as integer\n"
+        "set ti to (item 2 of argv) as integer\n"
+        'tell application "Safari"\n'
+        "  close tab ti of window wi\n"
+        "end tell\n"
+        "end run"
+    ),
+    CHROME_BUNDLE_ID: (
+        "on run argv\n"
+        "set wi to (item 1 of argv) as integer\n"
+        "set ti to (item 2 of argv) as integer\n"
+        'tell application "Google Chrome"\n'
+        "  close tab ti of window wi\n"
+        "end tell\n"
+        "end run"
+    ),
+}
+
+
+def parse_tab_listing(raw: str) -> list[tuple[int, int, str]]:
+    """Parse ``window_idx\\ttab_idx\\turl`` lines emitted by _LIST_TABS_SCRIPT."""
+    tabs: list[tuple[int, int, str]] = []
+    for line in raw.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        if parts[0].isdigit() and parts[1].isdigit():
+            tabs.append((int(parts[0]), int(parts[1]), parts[2].strip()))
+    return tabs
+
+
+def find_tab_by_host(tabs: list[tuple[int, int, str]], host: str) -> tuple[int, int, str] | None:
+    """Return the first ``(window_idx, tab_idx, url)`` whose host strictly matches ``host``."""
+    for entry in tabs:
+        if host_matches(entry[2], host):
+            return entry
+    return None
+
+
+async def focus_tab_by_host(bundle_id: str, host: str, timeout_s: float) -> bool:
+    """Activate an existing tab in Safari or Chrome whose host strictly matches ``host``."""
+    list_script = _LIST_TABS_SCRIPT.get(bundle_id)
+    act_script = _ACTIVATE_TAB_SCRIPT.get(bundle_id)
+    if list_script is None or act_script is None or not normalize_host(host):
+        return False
+    raw = await _osascript(list_script, [], timeout_s)
+    match = find_tab_by_host(parse_tab_listing(raw), host)
+    if match is None:
+        return False
+    await _osascript(act_script, [str(match[0]), str(match[1])], timeout_s)
+    return True
+
+
+async def close_tab_by_host(bundle_id: str, host: str, timeout_s: float) -> bool:
+    """Close the first open tab in Safari or Chrome whose host strictly matches ``host``."""
+    list_script = _LIST_TABS_SCRIPT.get(bundle_id)
+    close_script = _CLOSE_INDEXED_TAB_SCRIPT.get(bundle_id)
+    if list_script is None or close_script is None or not normalize_host(host):
+        return False
+    raw = await _osascript(list_script, [], timeout_s)
+    match = find_tab_by_host(parse_tab_listing(raw), host)
+    if match is None:
+        return False
+    await _osascript(close_script, [str(match[0]), str(match[1])], timeout_s)
+    return True

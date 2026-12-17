@@ -3682,6 +3682,578 @@
      "dy": -7
     }
    ]
+  },
+  {
+   "id": "instant-click-label-en",
+   "category": "navigate",
+   "goal": "Click Files changed",
+   "snapshot": {
+    "front_app": "Google Chrome",
+    "bundle_id": "",
+    "window_title": "Fix login race #482 · senoldogann/airtap",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and search bar",
+      "x": 300,
+      "y": 50,
+      "w": 700,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXStaticText",
+      "title": "Fix login race",
+      "x": 300,
+      "y": 160,
+      "w": 400,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Files changed",
+      "x": 500,
+      "y": 220,
+      "w": 110,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXButton",
+      "title": "Request changes",
+      "x": 900,
+      "y": 640,
+      "w": 140,
+      "h": 24
+     },
+     {
+      "id": "#5",
+      "role": "AXTextArea",
+      "title": "Leave a comment",
+      "x": 300,
+      "y": 520,
+      "w": 600,
+      "h": 90
+     },
+     {
+      "id": "#6",
+      "role": "AXButton",
+      "title": "Comment",
+      "x": 760,
+      "y": 640,
+      "w": 110,
+      "h": 24
+     },
+     {
+      "id": "#7",
+      "role": "AXButton",
+      "title": "Approve",
+      "x": 1060,
+      "y": 640,
+      "w": 110,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Google Chrome"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "first_any": [
+     {
+      "op_in": [
+       "click_ax"
+      ],
+      "ax_id_in": [
+       "#3"
+      ]
+     }
+    ],
+    "forbid_ax_ids": [
+     "#4",
+     "#6",
+     "#7"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#3"
+    }
+   ]
+  },
+  {
+   "id": "instant-click-label-tr",
+   "category": "navigate",
+   "goal": "Files changed'e tıkla",
+   "snapshot": {
+    "front_app": "Google Chrome",
+    "bundle_id": "",
+    "window_title": "Fix login race #482 · senoldogann/airtap",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and search bar",
+      "x": 300,
+      "y": 50,
+      "w": 700,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXStaticText",
+      "title": "Fix login race",
+      "x": 300,
+      "y": 160,
+      "w": 400,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Files changed",
+      "x": 500,
+      "y": 220,
+      "w": 110,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXButton",
+      "title": "Request changes",
+      "x": 900,
+      "y": 640,
+      "w": 140,
+      "h": 24
+     },
+     {
+      "id": "#5",
+      "role": "AXTextArea",
+      "title": "Leave a comment",
+      "x": 300,
+      "y": 520,
+      "w": 600,
+      "h": 90
+     },
+     {
+      "id": "#6",
+      "role": "AXButton",
+      "title": "Comment",
+      "x": 760,
+      "y": 640,
+      "w": 110,
+      "h": 24
+     },
+     {
+      "id": "#7",
+      "role": "AXButton",
+      "title": "Approve",
+      "x": 1060,
+      "y": 640,
+      "w": 110,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Google Chrome"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "first_any": [
+     {
+      "op_in": [
+       "click_ax"
+      ],
+      "ax_id_in": [
+       "#3"
+      ]
+     }
+    ],
+    "forbid_ax_ids": [
+     "#4",
+     "#6",
+     "#7"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#3"
+    }
+   ]
+  },
+  {
+   "id": "instant-open-youtube-tr",
+   "category": "navigate",
+   "goal": "YouTube'u aç",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "Start Page",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Tab",
+      "x": 1380,
+      "y": 52,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 90,
+      "y": 52,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXLink",
+      "title": "Favorites: Apple",
+      "x": 420,
+      "y": 300,
+      "w": 90,
+      "h": 90
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "open_url"
+       ],
+       "url_contains": "youtube.com"
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "open_url",
+     "url": "https://www.youtube.com"
+    }
+   ]
+  },
+  {
+   "id": "instant-close-youtube-tr",
+   "category": "shortcut",
+   "goal": "YouTube'u kapat",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "Start Page",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Tab",
+      "x": 1380,
+      "y": 52,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 90,
+      "y": 52,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXLink",
+      "title": "Favorites: Apple",
+      "x": 420,
+      "y": 300,
+      "w": 90,
+      "h": 90
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "hotkey"
+       ],
+       "keys_in": [
+        [
+         "cmd",
+         "w"
+        ]
+       ]
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "hotkey",
+     "keys": [
+      "cmd",
+      "w"
+     ],
+     "url": "https://www.youtube.com"
+    }
+   ]
+  },
+  {
+   "id": "instant-close-youtube-en",
+   "category": "shortcut",
+   "goal": "close YouTube",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "Start Page",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Tab",
+      "x": 1380,
+      "y": 52,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 90,
+      "y": 52,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXLink",
+      "title": "Favorites: Apple",
+      "x": 420,
+      "y": 300,
+      "w": 90,
+      "h": 90
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "hotkey"
+       ],
+       "keys_in": [
+        [
+         "cmd",
+         "w"
+        ]
+       ]
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "hotkey",
+     "keys": [
+      "cmd",
+      "w"
+     ],
+     "url": "https://www.youtube.com"
+    }
+   ]
   }
  ]
 }

@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Any
 from airtap.config import AirtapConfig, estimate_cost_usd
 from airtap.engine.decision import DecisionGate
 from airtap.engine.planner import MacroPlanner, PlannerError, RoutineCache
-from airtap.models import ApprovalRequest, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint, short_id
+from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint, short_id
 from airtap.os.executor import ExecutionResult, SpeculativeExecutor
+from airtap.os.native_bridge import _ocr_dicts_to_nodes
 from airtap.os.perception import AXInspector, ScreenCapture
+from airtap.os.safety import evaluate_step_risk
 
 if TYPE_CHECKING:
     from airtap.os.native_bridge import NativeDaemonClient
@@ -65,6 +67,23 @@ _APP_LAUNCH_ALIASES: dict[str, str] = {
     "maps": "Maps",
     "harita": "Maps",
 }
+# Well-known sites for tab-reusing open & host-matched close (idea from github.com/kenveroworks/benson, MIT).
+_SITE_ALIASES: dict[str, tuple[str, str]] = {
+    "youtube": ("YouTube", "https://www.youtube.com"),
+    "github": ("GitHub", "https://github.com"),
+    "gmail": ("Gmail", "https://mail.google.com"),
+    "google": ("Google", "https://www.google.com"),
+    "chatgpt": ("ChatGPT", "https://chatgpt.com"),
+    "claude": ("Claude", "https://claude.ai"),
+    "gemini": ("Gemini", "https://gemini.google.com"),
+    "twitter": ("X", "https://x.com"),
+    "x": ("X", "https://x.com"),
+    "reddit": ("Reddit", "https://www.reddit.com"),
+    "linkedin": ("LinkedIn", "https://www.linkedin.com"),
+    "netflix": ("Netflix", "https://www.netflix.com"),
+    "wikipedia": ("Wikipedia", "https://www.wikipedia.org"),
+    "amazon": ("Amazon", "https://www.amazon.com"),
+}
 _VISUAL_OR_DISCOVERY_RE = re.compile(
     r"(?:çiz|ciz|draw|boya|paint|sketch|tasarla|design|program\s+bul|uygulama\s+bul|"
     r"find\s+(?:a|an)\s+\w*\s*app|freeform|canvas|tuval|çiçek|cicek|flower|"
@@ -79,6 +98,22 @@ _OPEN_APP_RE = re.compile(
     r")$",
     re.I,
 )
+_CLOSE_SITE_RE = re.compile(
+    r"^(?:"
+    r"close\s+(?:the\s+)?([a-z0-9 ]+?)(?:\s+tab)?"
+    r"|([a-zçğıöşü0-9 ]+?)(?:['’]?(?:yi|yı|yu|yü|i|ı|u|ü))?(?:\s+sekmesini)?\s+kapat"
+    r")$",
+    re.I,
+)
+_CLICK_LABEL_RE = re.compile(
+    r"^(?:"
+    r"(?:click|tap|press)\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+(?:button|link|tab))?"
+    r"|(.+?)(?:\s+(?:butonuna|düğmesine|dugmesine|linkine|sekmesine)|['’]?(?:ye|ya|e|a))?\s+(?:tıkla|tikla|bas)"
+    r")$",
+    re.I,
+)
+_GENERIC_CLICK_TARGETS: frozenset[str] = frozenset({"buna", "buraya", "şuna", "suna", "oraya", "this", "here", "that", "it"})
+_LABEL_PUNCT_RE = re.compile(r"[^\w\sçğıöşü]", re.I)
 _DIRECT_CLICK_GOAL_RE = re.compile(
     r"^(?:click\s+.+|tap\s+.+|buraya\s+tıkla|buna\s+tıkla|tıkla|tikla|bas|seç|sec)$",
     re.I,
@@ -89,25 +124,6 @@ _TRAILING_PUNCT_RE = re.compile(r"[.!?…,:;]+$")
 _POLITE_PREFIX_RE = re.compile(r"^(?:lütfen|lutfen|please)[\s,]+", re.I)
 _POLITE_SUFFIX_RE = re.compile(r"[\s,]+(?:lütfen|lutfen|please)$", re.I)
 _REPEAT_PHRASES: frozenset[str] = frozenset({"tekrar", "tekrarla", "bir daha", "again", "repeat", "do it again"})
-# Page history and reload keys mean something else outside a browser: ⌘[ outdents in editors, ⌘R replies in Mail
-# and runs in Xcode. Those goals go to the planner unless the front app is one of these (by bundle id).
-_BROWSER_BUNDLES: frozenset[str] = frozenset(
-    {
-        "com.apple.Safari",
-        "com.google.Chrome",
-        "company.thebrowser.Browser",
-        "org.mozilla.firefox",
-        "com.brave.Browser",
-        "com.microsoft.edgemac",
-        "com.operasoftware.Opera",
-        "com.vivaldi.Vivaldi",
-    }
-)
-_BROWSER_ONLY_HOTKEYS: dict[tuple[str, ...], frozenset[str]] = {
-    ("cmd", "["): _BROWSER_BUNDLES | {"com.apple.finder"},
-    ("cmd", "]"): _BROWSER_BUNDLES | {"com.apple.finder"},
-    ("cmd", "r"): _BROWSER_BUNDLES,
-}
 
 _INSTANT_HOTKEYS: dict[str, tuple[str, list[str] | None, str | None, int]] = {
     "yeni sekme": ("Yeni sekme açılıyor.", ["cmd", "t"], None, 0),
@@ -239,9 +255,6 @@ def _try_local_instant_plan(
     hk = _INSTANT_HOTKEYS.get(low)
     if hk is not None:
         summary, keys, key_name, dy = hk
-        allowed_bundles = _BROWSER_ONLY_HOTKEYS.get(tuple(keys)) if keys else None
-        if allowed_bundles is not None and snap.bundle_id not in allowed_bundles:
-            return None
         if keys:
             step = MacroStep(op="hotkey", keys=keys, label="+".join(keys), risk=0)
         elif key_name:
@@ -272,7 +285,7 @@ def _try_local_instant_plan(
             cost_usd=0.0,
         )
 
-    # 5. Safe known macOS app focus ("Safari'yi aç", "Safari'ye geç", "Open Chrome", etc.)
+    # 5. Safe known macOS app focus or site open ("Safari'yi aç", "YouTube'u aç", "open GitHub")
     m_app = _OPEN_APP_RE.match(cleaned)
     if m_app and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned):
         raw_app = (m_app.group(1) or m_app.group(2) or m_app.group(3) or "").strip().replace("İ", "i").lower()
@@ -287,8 +300,106 @@ def _try_local_instant_plan(
                 model="local-shortcut-0ms",
                 cost_usd=0.0,
             )
+        site = _SITE_ALIASES.get(raw_app)
+        if site is not None:
+            site_name, site_url = site
+            return MacroPlan(
+                goal=goal,
+                summary=f"{site_name} açılıyor.",
+                lane="instant_1click",
+                steps=[MacroStep(op="open_url", url=site_url, label=site_name, risk=0)],
+                latency_ms=0,
+                model="local-shortcut-0ms",
+                cost_usd=0.0,
+            )
+
+    # 6. Close a known site tab by name ("YouTube'u kapat", "close YouTube")
+    m_close = _CLOSE_SITE_RE.match(cleaned)
+    if m_close and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned):
+        raw_site = (m_close.group(1) or m_close.group(2) or "").strip().replace("İ", "i").lower()
+        site = _SITE_ALIASES.get(raw_site)
+        if site is not None:
+            site_name, site_url = site
+            return MacroPlan(
+                goal=goal,
+                summary=f"{site_name} sekmesi kapatılıyor.",
+                lane="instant_1click",
+                steps=[MacroStep(op="hotkey", keys=["cmd", "w"], url=site_url, label=f"{site_name} sekmesini kapat", risk=0)],
+                latency_ms=0,
+                model="local-shortcut-0ms",
+                cost_usd=0.0,
+            )
+
+    # 7. Click visible AX element by label ("Search'e tıkla", "click Files changed"), never for risk-2 labels
+    click_target = _extract_click_label(cleaned)
+    if click_target is not None:
+        matched_node = _match_label_node(click_target, snap.elements)
+        if matched_node is not None:
+            return _build_safe_click_plan(goal, matched_node, snap, "local-ax-fastpath")
 
     return None
+
+
+def _normalize_label(text: str) -> str:
+    lowered = text.strip().replace("İ", "i").lower()
+    stripped = _LABEL_PUNCT_RE.sub(" ", lowered)
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
+_CLICK_CONJUNCTION_RE = re.compile(r"\b(ve|sonra|and|then)\b", re.I)
+
+
+def _extract_click_label(cleaned: str) -> str | None:
+    if not cleaned or _CLICK_CONJUNCTION_RE.search(cleaned):
+        return None
+    m = _CLICK_LABEL_RE.match(cleaned)
+    if m is None:
+        return None
+    raw = (m.group(1) or m.group(2) or "").strip().strip("'\"“”‘’").strip()
+    norm = _normalize_label(raw)
+    if not norm or norm in _GENERIC_CLICK_TARGETS:
+        return None
+    return raw
+
+
+def _match_label_node(target: str, elements: list[AXNode]) -> AXNode | None:
+    """Exact or unique normalized label match against enabled non-secure nodes."""
+    wanted = _normalize_label(target)
+    if not wanted:
+        return None
+    candidates = [el for el in elements if el.enabled and el.role != "AXSecureTextField" and el.title.strip()]
+    exact = [el for el in candidates if _normalize_label(el.title) == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+    prefix = [el for el in candidates if _normalize_label(el.title).startswith(f"{wanted} ")]
+    if len(prefix) == 1:
+        return prefix[0]
+    return None
+
+
+def _build_safe_click_plan(goal: str, node: AXNode, snap: DesktopSnapshot, model_name: str) -> MacroPlan | None:
+    """Build a local click_ax plan only when the single safety gate rates it below risk 2."""
+    step = MacroStep(op="click_ax", ax_id=node.id, ax_fingerprint=node.fingerprint, label=node.title, risk=0)
+    risk, _reason = evaluate_step_risk(
+        step,
+        reflex_risk=0,
+        resolved_node=node,
+        front_app=snap.front_app,
+        bundle_id=snap.bundle_id,
+    )
+    if risk >= 2:
+        return None
+    return MacroPlan(
+        goal=goal,
+        summary=f'"{node.title}" üzerine anında tıklanıyor.',
+        lane="instant_1click",
+        steps=[step],
+        latency_ms=0,
+        model=model_name,
+        cost_usd=0.0,
+    )
 
 
 async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
@@ -547,6 +658,32 @@ class AgentOrchestrator:
 
         return ("dry_run_done" if run_dry else "completed"), saved, extra_cost
 
+    async def _try_daemon_ocr_click(self, goal: str, snap: DesktopSnapshot) -> MacroPlan | None:
+        """Daemon fast-OCR fallback for 'click X' / 'X'e tıkla' when AX snapshot misses (never for risk-2)."""
+        if self.daemon is None:
+            return None
+        cleaned, _low = _normalize_instant_goal(goal)
+        target = _extract_click_label(cleaned)
+        if target is None:
+            return None
+        # If AX already matched a node (e.g. rejected as risk 2), do not bypass via OCR.
+        if _match_label_node(target, snap.elements) is not None:
+            return None
+        res = await self.daemon.ocr(level="fast")
+        if not res.get("ok"):
+            return None
+        raw_elements = res.get("elements")
+        if not isinstance(raw_elements, list) or not raw_elements:
+            return None
+        ocr_nodes = _ocr_dicts_to_nodes(raw_elements, snap.screen_w, snap.screen_h)
+        matched = _match_label_node(target, ocr_nodes)
+        if matched is None:
+            return None
+        plan = _build_safe_click_plan(goal, matched, snap, "local-ocr-fastpath")
+        if plan is not None:
+            snap.elements.append(matched)
+        return plan
+
     async def handle_goal(
         self,
         *,
@@ -586,8 +723,8 @@ class AgentOrchestrator:
 
                 # 0a. Zero-cloud (~20ms) local fast-path for direct touch clicks & safe single-shot shortcuts
                 local_fast = _try_local_instant_plan(goal, snap, touch, self._last_instant_plan)
-                # "tekrar" repeats only the command right before it, and never a phone tap (the screen under it changed).
-                self._last_instant_plan = local_fast if touch is None else None
+                if local_fast is None and touch is None and self.daemon is not None and not self.config.demo_mode:
+                    local_fast = await self._try_daemon_ocr_click(goal, snap)
                 # 0b. Self-Compiled $0 Routine Cache lookup (live non-touch only)
                 cached_routine = (
                     None
@@ -595,6 +732,7 @@ class AgentOrchestrator:
                     else self.routine_cache.lookup(goal, snap.front_app)
                 )
                 if local_fast is not None:
+                    self._last_instant_plan = local_fast
                     plan = local_fast
                     reflex_risk: RiskLevel = 0
                     await emit(
