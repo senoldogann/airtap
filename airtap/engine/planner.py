@@ -98,10 +98,26 @@ def _model_supports_vision(spec: str) -> bool:
     return any(k in low for k in ("gemini", "deepseek-v4.1-flash", "vl", "claude", "gpt-"))
 
 
+def _steps_cacheable(steps: list[MacroStep]) -> bool:
+    """Only plans that replay the same way and need no approval are cached; replay still passes the safety gate."""
+    if not steps:
+        return False
+    for s in steps:
+        if s.risk >= 2 or s.op not in RoutineCache._ALLOWED_OPS:
+            return False
+        if s.op == "click_ax" and not s.ax_fingerprint:
+            return False
+    return True
+
+
 class RoutineCache:
     """Self-compiling $0 local macro cache (~/.airtap/routines.json) with atomic 0600 writes."""
 
-    _DISALLOWED_OPS = frozenset({"shell", "type", "open_url", "click_xy", "hotkey"})
+    # Not cached: typed text, shell, URLs, hotkeys and coordinate input (clicks, drags, drawings), which
+    # depend on what the goal said or where things were.
+    _ALLOWED_OPS: frozenset[str] = frozenset(
+        {"focus_app", "launch_app", "click_ax", "key", "scroll", "wait_ui", "observe", "say", "list_apps", "done"}
+    )
 
     def __init__(self, path: Path):
         self.path = path
@@ -113,13 +129,27 @@ class RoutineCache:
             return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                raise ValueError("Routine cache root is not an object")
-            for k, v in raw.items():
-                self._items[k] = SavedRoutine.model_validate(v)
-        except Exception as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             logger.warning("Failed to load routine cache at %s (%s); starting empty", self.path, exc)
             self._items = {}
+            return
+        if not isinstance(raw, dict):
+            logger.warning("Failed to load routine cache at %s (root is not an object); starting empty", self.path)
+            self._items = {}
+            return
+        for k, v in raw.items():
+            if not isinstance(k, str):
+                logger.warning("Skipping routine cache entry with non-string key %r in %s", k, self.path)
+                continue
+            try:
+                routine = SavedRoutine.model_validate(v)
+            except ValidationError as exc:
+                logger.warning("Skipping corrupt routine cache entry %r in %s: %s", k, self.path, exc)
+                continue
+            if not _steps_cacheable(routine.steps):
+                logger.warning("Skipping disallowed routine cache entry %r in %s", k, self.path)
+                continue
+            self._items[k] = routine
 
     def _save(self) -> None:
         try:
@@ -148,14 +178,8 @@ class RoutineCache:
         return item
 
     def store(self, goal: str, app: str, steps: list[MacroStep]) -> bool:
-        if not steps:
+        if not _steps_cacheable(steps):
             return False
-        # Strictly forbid caching risk>=2, arbitrary typed/shell/URL/hotkey/xy steps, or non-fingerprinted clicks
-        for s in steps:
-            if s.risk >= 2 or s.op in self._DISALLOWED_OPS:
-                return False
-            if s.op == "click_ax" and not s.ax_fingerprint:
-                return False
         key = _normalize_goal_key(goal, app)
         existing = self._items.get(key)
         hits = (existing.hits + 1) if existing else 1
