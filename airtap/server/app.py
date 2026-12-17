@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import secrets
 import shutil
 import socket
@@ -88,6 +89,25 @@ class VoiceUtterance:
     chunks: asyncio.Queue[str | None]
     audio_ms: float
     abandoned: bool
+
+
+_VOICE_APPROVE_PHRASES: frozenset[str] = frozenset({"evet", "onayla", "onaylıyorum", "onayliyorum", "yes", "approve", "confirm"})
+_VOICE_REJECT_PHRASES: frozenset[str] = frozenset({"hayır", "hayir", "reddet", "no", "deny", "reject"})
+_VOICE_CANCEL_PHRASES: frozenset[str] = frozenset(
+    {"dur", "durdur", "iptal", "iptal et", "vazgeç", "vazgec", "boşver", "bosver", "stop", "cancel", "never mind", "nevermind", "hold on"}
+)
+
+
+def classify_voice_control(text: str) -> str:
+    """Classify a short voice utterance as 'approve', 'reject', 'cancel', or 'none'."""
+    cleaned = re.sub(r"[.!?…,:;]+$", "", re.sub(r"\s+", " ", text.strip())).strip().replace("İ", "i").lower()
+    if cleaned in _VOICE_APPROVE_PHRASES:
+        return "approve"
+    if cleaned in _VOICE_REJECT_PHRASES:
+        return "reject"
+    if cleaned in _VOICE_CANCEL_PHRASES:
+        return "cancel"
+    return "none"
 
 
 class AirtapRuntime:
@@ -447,7 +467,8 @@ class AirtapRuntime:
             return
         utterance = VoiceUtterance(owner=ws, chunks=asyncio.Queue(), audio_ms=0.0, abandoned=False)
         self._utterance = utterance
-        # Starts the (lazy) session connect now, while the user is still holding the button.
+        # Starts the (lazy) session connect and AX snapshot pre-warm now, while the user is still holding the button.
+        self._spawn_bg(self.orchestrator.prewarm_snapshot())
         self._spawn_bg(self._run_utterance(self.transcriber, utterance))
 
     async def voice_chunk(self, ws: WebSocket, pcm_b64: str) -> None:
@@ -502,6 +523,17 @@ class AirtapRuntime:
             )
             return
         await self.broadcast("user_heard", {"text": text, "final": True})
+        ctrl = classify_voice_control(text)
+        if self._pending_approvals and ctrl in ("approve", "reject", "cancel"):
+            pending_id = next(reversed(self._pending_approvals))
+            approved = ctrl == "approve"
+            self.resolve_approval(pending_id, approved)
+            await self.broadcast("assistant_say", {"text": "Onaylandı." if approved else "Reddedildi.", "audio_b64": None})
+            return
+        if ctrl == "cancel":
+            self.trigger_stop()
+            await self.broadcast("assistant_say", {"text": "Durduruldu.", "audio_b64": None})
+            return
         self._overlay_note = f"Running: {text[:72]}"
         if not self.launch_command(text, self._get_fresh_touch(utterance.owner)):
             await self.tell(utterance.owner, "assistant_say", {"text": _BUSY_TEXT, "audio_b64": None})
