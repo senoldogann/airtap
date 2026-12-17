@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from airtap.config import AirtapConfig
 from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep
-from airtap.os.executor import LocalExecutor, approval_screenshot_for_snapshot
+from airtap.os.executor import SpeculativeExecutor, approval_screenshot_for_snapshot
 from airtap.os.native_bridge import NativeDaemonClient
 from airtap.os.perception import AXInspector
 from airtap.server.app import AirtapRuntime, create_app
@@ -114,7 +115,7 @@ class _StubDaemon:
 @pytest.mark.asyncio
 async def test_executor_captures_daemon_screenshot_when_snapshot_has_no_frame() -> None:
     daemon = _StubDaemon({"ok": True, "b64": "ZGFlbW9uLXNob3Q=", "mime": "image/jpeg"}, None)
-    executor = LocalExecutor(
+    executor = SpeculativeExecutor(
         AXInspector(demo_mode=False),
         dry_run=False,
         yolo_mode=False,
@@ -139,7 +140,7 @@ async def test_executor_captures_daemon_screenshot_when_snapshot_has_no_frame() 
 @pytest.mark.asyncio
 async def test_executor_never_captures_screenshot_when_secure_field_present() -> None:
     daemon = _StubDaemon({"ok": True, "b64": "c2hvdWxkLW5vdC1sZWFr", "mime": "image/jpeg"}, None)
-    executor = LocalExecutor(
+    executor = SpeculativeExecutor(
         AXInspector(demo_mode=False),
         dry_run=False,
         yolo_mode=False,
@@ -167,7 +168,7 @@ async def test_executor_never_captures_screenshot_when_secure_field_present() ->
 @pytest.mark.asyncio
 async def test_executor_handles_daemon_screenshot_error_without_crashing() -> None:
     daemon = _StubDaemon(None, RuntimeError("daemon screenshot timeout"))
-    executor = LocalExecutor(
+    executor = SpeculativeExecutor(
         AXInspector(demo_mode=False),
         dry_run=False,
         yolo_mode=False,
@@ -188,9 +189,10 @@ async def test_executor_handles_daemon_screenshot_error_without_crashing() -> No
     assert captured[0].screenshot_b64 is None
 
 
-def test_post_api_approvals_auth_approve_deny_and_404() -> None:
-    cfg = AirtapConfig(demo_mode=True, dry_run=True, enable_native_daemon=False, enable_hud=False)
-    runtime = AirtapRuntime(cfg)
+def test_post_api_approvals_auth_approve_deny_and_404(tmp_path: Path) -> None:
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    runtime = AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8765")
     app = create_app(runtime)
 
     with TestClient(app) as client:
