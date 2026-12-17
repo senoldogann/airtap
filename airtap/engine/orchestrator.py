@@ -89,6 +89,25 @@ _TRAILING_PUNCT_RE = re.compile(r"[.!?…,:;]+$")
 _POLITE_PREFIX_RE = re.compile(r"^(?:lütfen|lutfen|please)[\s,]+", re.I)
 _POLITE_SUFFIX_RE = re.compile(r"[\s,]+(?:lütfen|lutfen|please)$", re.I)
 _REPEAT_PHRASES: frozenset[str] = frozenset({"tekrar", "tekrarla", "bir daha", "again", "repeat", "do it again"})
+# Page history and reload keys mean something else outside a browser: ⌘[ outdents in editors, ⌘R replies in Mail
+# and runs in Xcode. Those goals go to the planner unless the front app is one of these (by bundle id).
+_BROWSER_BUNDLES: frozenset[str] = frozenset(
+    {
+        "com.apple.Safari",
+        "com.google.Chrome",
+        "company.thebrowser.Browser",
+        "org.mozilla.firefox",
+        "com.brave.Browser",
+        "com.microsoft.edgemac",
+        "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi",
+    }
+)
+_BROWSER_ONLY_HOTKEYS: dict[tuple[str, ...], frozenset[str]] = {
+    ("cmd", "["): _BROWSER_BUNDLES | {"com.apple.finder"},
+    ("cmd", "]"): _BROWSER_BUNDLES | {"com.apple.finder"},
+    ("cmd", "r"): _BROWSER_BUNDLES,
+}
 
 _INSTANT_HOTKEYS: dict[str, tuple[str, list[str] | None, str | None, int]] = {
     "yeni sekme": ("Yeni sekme açılıyor.", ["cmd", "t"], None, 0),
@@ -220,6 +239,9 @@ def _try_local_instant_plan(
     hk = _INSTANT_HOTKEYS.get(low)
     if hk is not None:
         summary, keys, key_name, dy = hk
+        allowed_bundles = _BROWSER_ONLY_HOTKEYS.get(tuple(keys)) if keys else None
+        if allowed_bundles is not None and snap.bundle_id not in allowed_bundles:
+            return None
         if keys:
             step = MacroStep(op="hotkey", keys=keys, label="+".join(keys), risk=0)
         elif key_name:
@@ -564,6 +586,8 @@ class AgentOrchestrator:
 
                 # 0a. Zero-cloud (~20ms) local fast-path for direct touch clicks & safe single-shot shortcuts
                 local_fast = _try_local_instant_plan(goal, snap, touch, self._last_instant_plan)
+                # "tekrar" repeats only the command right before it, and never a phone tap (the screen under it changed).
+                self._last_instant_plan = local_fast if touch is None else None
                 # 0b. Self-Compiled $0 Routine Cache lookup (live non-touch only)
                 cached_routine = (
                     None
@@ -571,7 +595,6 @@ class AgentOrchestrator:
                     else self.routine_cache.lookup(goal, snap.front_app)
                 )
                 if local_fast is not None:
-                    self._last_instant_plan = local_fast
                     plan = local_fast
                     reflex_risk: RiskLevel = 0
                     await emit(

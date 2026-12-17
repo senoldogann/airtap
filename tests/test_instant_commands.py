@@ -12,13 +12,17 @@ from airtap.config import AirtapConfig
 from airtap.engine.decision import DecisionGate
 from airtap.engine.orchestrator import AgentOrchestrator, _try_local_instant_plan
 from airtap.engine.planner import MacroPlanner, RoutineCache
-from airtap.models import ApprovalRequest, DesktopSnapshot, MacroPlan, MacroStep
+from airtap.models import ApprovalRequest, DesktopSnapshot, MacroPlan, MacroStep, TouchPoint
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.perception import AXInspector, ScreenCapture
 
 
 def _make_snap() -> DesktopSnapshot:
-    return DesktopSnapshot(front_app="Safari", window_title="Start Page", screen_w=1440, screen_h=900)
+    return DesktopSnapshot(front_app="Safari", bundle_id="com.apple.Safari", window_title="Start Page", screen_w=1440, screen_h=900)
+
+
+def _snap_of(front_app: str, bundle_id: str) -> DesktopSnapshot:
+    return DesktopSnapshot(front_app=front_app, bundle_id=bundle_id, window_title="", screen_w=1440, screen_h=900)
 
 
 def _percentile_ms(values: list[float], pct: float) -> float:
@@ -110,6 +114,28 @@ def test_instant_negative_phrases_return_none(phrase: str) -> None:
     assert plan is None, f"Expected None for {phrase!r}, got {plan}"
 
 
+@pytest.mark.parametrize(
+    ("phrase", "front_app", "bundle_id"),
+    [
+        ("geri", "Visual Studio Code", "com.microsoft.VSCode"),
+        ("go back", "Xcode", "com.apple.dt.Xcode"),
+        ("ileri", "Notes", "com.apple.Notes"),
+        ("yenile", "Mail", "com.apple.mail"),
+        ("refresh", "Xcode", "com.apple.dt.Xcode"),
+        ("yenile", "Finder", "com.apple.finder"),
+    ],
+)
+def test_browser_keys_go_to_the_planner_outside_a_browser(phrase: str, front_app: str, bundle_id: str) -> None:
+    """⌘[ outdents in editors, ⌘R replies in Mail and runs in Xcode: never sent blind outside a browser."""
+    assert _try_local_instant_plan(phrase, _snap_of(front_app, bundle_id), None, None) is None
+
+
+def test_back_stays_instant_in_finder() -> None:
+    plan = _try_local_instant_plan("geri", _snap_of("Finder", "com.apple.finder"), None, None)
+    assert plan is not None
+    assert plan.steps[0].keys == ["cmd", "["]
+
+
 @pytest.mark.parametrize("repeat_phrase", ["tekrar", "tekrar!", "tekrarla lütfen", "bir daha", "again", "Again, please.", "repeat"])
 def test_repeat_replays_last_instant_plan_with_fresh_ids(repeat_phrase: str) -> None:
     previous = _try_local_instant_plan("aşağı kaydır", _make_snap(), None, None)
@@ -197,3 +223,40 @@ async def test_instant_commands_reach_first_executor_step_under_150ms(tmp_path: 
         assert _percentile_ms(samples, 95) < 150.0, f"{phrase!r} p95 exceeded 150 ms: {_percentile_ms(samples, 95):.2f} ms"
         assert isinstance(orch._last_instant_plan, MacroPlan)
         assert all(isinstance(step, MacroStep) for step in orch._last_instant_plan.steps)
+
+
+async def test_repeat_never_replays_across_a_planner_run_or_a_phone_tap(tmp_path: Path) -> None:
+    """A repeat after a planned command or a phone tap must not replay an older scroll or the stale tap."""
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    inspector = AXInspector(demo_mode=True)
+    orch = AgentOrchestrator(
+        cfg,
+        ScreenCapture(demo_mode=True),
+        inspector,
+        DecisionGate(demo_mode=True),
+        MacroPlanner(cfg),
+        SpeculativeExecutor(inspector, dry_run=True, step_pacing_ms=0),
+        RoutineCache(tmp_path / "r.json"),
+    )
+
+    async def approve(_req: ApprovalRequest) -> bool:
+        return True
+
+    async def models_for(goal: str, touch: TouchPoint | None) -> list[str]:
+        models: list[str] = []
+
+        async def emit(event_type: str, payload: dict[str, object]) -> None:
+            model = payload.get("model")
+            if event_type == "telemetry" and isinstance(model, str):
+                models.append(model)
+
+        await orch.handle_goal(goal=goal, touch=touch, emit=emit, request_approval=approve)
+        return models
+
+    assert await models_for("aşağı kaydır", None) == ["local-shortcut-0ms"]
+    assert "demo" in await models_for("README.md aç", None)
+    assert "local-repeat-0ms" not in await models_for("tekrar", None)
+
+    assert await models_for("", TouchPoint(x_norm=0.5, y_norm=0.5, screen_x=700, screen_y=450)) == ["local-touch-fastpath"]
+    assert "local-repeat-0ms" not in await models_for("tekrar", None)
