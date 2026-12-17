@@ -55,6 +55,7 @@ simple; take the harder path only when the simple one is measurably not good eno
 
 ### C. Phone cockpit nobody else has
 9. **Approve from the lock screen** with the step's screenshot (notification / Live Activity).
+   *(Durum: yanıt yolu var, push yok — kilitli iPhone'a istek APNs olmadan ulaşmıyor.)*
    Exit: risky step approved from a locked phone in < 5 s.
 10. **Point and speak in one gesture** ("delete this" while touching). Exit: 5 touch+voice eval
     tasks pass from the phone.
