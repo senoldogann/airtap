@@ -184,10 +184,20 @@ def _normalize_instant_goal(goal: str) -> tuple[str, str]:
 
 
 _PIVOT_RE = re.compile(
-    r"^.+?(?:[,;]\s*|\s+)(?:dur\s+hayır|dur\s+yok|hayır\s+bekle|yok\s+boşver|boşver|hayır|yok|"
+    r"^(.+?)(?:[,;]\s*|\s+)(?:dur\s+hayır|dur\s+yok|hayır\s+bekle|yok\s+boşver|boşver|hayır|yok|"
     r"no\s+wait|wait\s+no|actually|never\s+mind|i\s+mean)\b[\s,:-]+(.+)$",
     re.I,
 )
+# "hayır" / "yok" / "actually" are also ordinary words inside a goal ("Mesaja hayır yaz ve gönder",
+# "Notlar'a yaz: hayır bugün yok"), so the words before them must be a whole command on their own:
+# a Turkish clause ending in its verb, or an English one starting with it. Text to type never pivots.
+_PIVOT_HEAD_TR_RE = re.compile(
+    r"\b(?:aç|ac|kapat|git|geç|gec|başlat|baslat|oynat|göster|goster|bul|ara)$",
+    re.I,
+)
+_PIVOT_HEAD_EN_RE = re.compile(r"^(?:open|close|go|launch|start|play|switch|show|find|search|quit)\b", re.I)
+# An opening quote (a Turkish suffix apostrophe as in "Safari'yi" is not one): quoted text is typed, never parsed.
+_PIVOT_QUOTE_RE = re.compile(r"[\"“”‘]|(?:^|\s)'")
 _PIVOT_TAIL_RE = re.compile(r"[\s,]+(?:instead|yerine)$", re.I)
 
 _MATH_PREFIX_RE = re.compile(
@@ -221,7 +231,12 @@ def extract_mid_sentence_pivot(goal: str) -> str:
     match = _PIVOT_RE.match(text)
     if match is None:
         return goal
-    revised = _PIVOT_TAIL_RE.sub("", match.group(1).strip()).strip()
+    head = match.group(1).strip()
+    if _PIVOT_QUOTE_RE.search(text):
+        return goal
+    if not (_PIVOT_HEAD_TR_RE.search(head) or _PIVOT_HEAD_EN_RE.match(head)):
+        return goal
+    revised = _PIVOT_TAIL_RE.sub("", match.group(2).strip()).strip()
     return revised if revised else goal
 
 
