@@ -12,6 +12,7 @@ Official Dec 2026 Decisions API (`POST /v1beta/decisions`) contract:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -20,8 +21,10 @@ from typing import Any
 import httpx
 
 from airtap.config import GEMINI_DECISION_MODEL
+from airtap.engine.prompt_cache import touch_line, touched_label_line, untrusted_ui_block
 from airtap.engine.ui_select import PROMPT_ELEMENTS, prompt_view
 from airtap.models import CheckpointDecision, DesktopSnapshot, LaneType, ReflexDecision, RiskLevel, TouchPoint
+from airtap.redact import redact_secrets
 
 logger = logging.getLogger("airtap.decision")
 
@@ -273,12 +276,9 @@ class DecisionGate:
         snapshot = prompt_view(snapshot, goal, PROMPT_ELEMENTS)
         target_criteria = instant_target_criteria(snapshot)
 
-        touch_desc = (
-            f"TouchPoint: screen=({touch.screen_x},{touch.screen_y}) ax={touch.resolved_ax_id} label={touch.resolved_label}"
-            if touch
-            else "TouchPoint: none"
-        )
-        input_text = f"Goal: {goal}\n{touch_desc}\n\n<UNTRUSTED_DESKTOP_UI>\n{snapshot.compact_ax_text()}\n</UNTRUSTED_DESKTOP_UI>"
+        touch_desc = touch_line(touch) if touch else "PHONE_TOUCH: none"
+        fenced = [touched_label_line(touch)] if touch else []
+        input_text = f"Goal: {goal}\n{touch_desc}\n\n{untrusted_ui_block([*fenced, snapshot.compact_ax_text()])}"
 
         questions = {
             "lane": {
@@ -376,9 +376,14 @@ class DecisionGate:
         t0 = time.perf_counter()
         input_text = (
             f"Goal: {goal}\n"
-            f"Execution Summary: {execution_summary}\n"
-            f"Before App: {before.front_app} ({before.window_title}) | AX hash: {before.ax_hash}\n"
-            f"<UNTRUSTED_DESKTOP_UI>\n{prompt_view(after, goal, PROMPT_ELEMENTS).compact_ax_text()}\n</UNTRUSTED_DESKTOP_UI>"
+            f"Execution Summary: {redact_secrets(execution_summary)}\n"
+            f"Before App: {before.front_app} | AX hash: {before.ax_hash}\n"
+            + untrusted_ui_block(
+                [
+                    f"BEFORE_WINDOW: {json.dumps(before.window_title, ensure_ascii=False)}",
+                    prompt_view(after, goal, PROMPT_ELEMENTS).compact_ax_text(),
+                ]
+            )
         )
         questions = {
             "goal_done": {

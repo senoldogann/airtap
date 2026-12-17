@@ -1135,13 +1135,14 @@ class SpeculativeExecutor:
         planner frame shows the screen before the plan ran, so neither decides: fresh AX snapshots taken
         just before and just after the capture do, and a secure field in either drops the picture. The
         approval itself never waits on the picture: a failed capture is logged and the request goes out
-        without one.
+        without one. An empty AX snapshot proves nothing (the walk failed or the app exposes nothing), so it
+        drops the picture too.
         """
         if self.daemon is None:
             return None, _JPEG
         size = (snap.screen_w, snap.screen_h)
         before = await self.inspector.snapshot_async(size, daemon=self.daemon, allow_ocr=False)
-        if _has_secure_text_field(before):
+        if not before.elements or _has_secure_text_field(before):
             return None, _JPEG
         try:
             shot = await self.daemon.screenshot(max_width=640, quality=55)
@@ -1153,7 +1154,7 @@ class SpeculativeExecutor:
             logger.warning("Approval screenshot capture failed", extra={"error": str(shot.get("error"))})
             return None, _JPEG
         after = await self.inspector.snapshot_async(size, daemon=self.daemon, allow_ocr=False)
-        if _has_secure_text_field(after):
+        if not after.elements or _has_secure_text_field(after):
             return None, _JPEG
         raw_mime = shot.get("mime")
         return raw_b64, raw_mime if isinstance(raw_mime, str) and raw_mime else _JPEG
