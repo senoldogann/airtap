@@ -24,6 +24,7 @@ from airtap.eval.plan_eval import PlanRunRecord, PlanTaskSuite, load_suite, run_
 from airtap.os.native_bridge import has_native_binary, run_native_info
 from airtap.os.perception import check_macos_permissions
 from airtap.server.app import AirtapRuntime, create_app
+from airtap.server.logfile import attach_server_log
 from airtap.server.tunnel import QuickTunnel, render_terminal_qr
 
 app = typer.Typer(help="Airtap — Control your computer from your phone by voice & touch.", no_args_is_help=True)
@@ -131,6 +132,9 @@ def _launch(cfg: AirtapConfig, open_desktop: bool, *, requested_live: bool = Fal
             console.print("[yellow]Native HUD binary not built yet — run `make hud` first.[/yellow]")
     elif open_desktop:
         _open_browser_when_ready(runtime.desktop_url, cfg.port)
+
+    log_path = attach_server_log(cfg.data_dir / "logs")
+    console.print(f"[dim]Log:[/dim] {log_path}")
 
     try:
         uvicorn.run(

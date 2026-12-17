@@ -163,6 +163,9 @@ All messages over `/ws/control` use a typed envelope:
 - `approval_response`: `{"approval_id": "str", "approved": bool}`
 - `stop`: `{"reason": "user_stop"}` (also available via `POST /api/stop?token=...`)
 - `set_mode`: `{"dry_run": bool, "fps": int}`
+- `set_planner`: `{"choice": str}`, one of the ids in `hello.planner_choices`. Every following
+  planning call uses that model; the server answers with `planner_changed` to all clients, or
+  `assistant_say` to the sender when this Mac does not offer the id.
 - `voice_start`: `{}`. Mic button pressed: opens one push-to-talk utterance owned by this
   connection. A second connection pressing while one is recording gets `voice_state` error.
 - `audio_chunk`: `{"pcm_b64": "str", "sample_rate": 16000}`. 16 kHz 16-bit mono PCM, ~40 ms per
@@ -173,7 +176,11 @@ All messages over `/ws/control` use a typed envelope:
   See docs/decisions/0001-voice-push-to-talk-transcribe.md.
 
 ### Server → Client Events
-- `hello`: `{"hostname", "pairing_url", "screen_w", "screen_h", "esc_armed", "pending_approvals", "dry_run", "allow_live_mode", "planner_model", "decider_model", "live_voice_available", "demo_mode"}`
+- `hello`: `{"hostname", "pairing_url", "screen_w", "screen_h", "esc_armed", "pending_approvals", "dry_run", "allow_live_mode", "planner_model", "smart_planner_model", "planner_choice", "planner_choices", "decider_model", "live_voice_available", "demo_mode"}`.
+  `planner_choices`: `[{"id", "label", "detail"}]`, the planners this Mac can run
+  (`airtap/engine/planner_choices.py`); `planner_choice` is the running one's id, or null for a
+  planner pinned with `--planner`.
+- `planner_changed`: `{"planner_choice", "planner_model", "smart_planner_model"}`, after `set_planner`.
 - `run_accepted`: `{"goal": str}` (instant acknowledgment before snapshot/reflex)
 - `touch_resolved`: `{"x_norm", "y_norm", "ax_id", "label", "role"}`
 - `telemetry`: `{"phase": "reflex|plan|exec|checkpoint|cache|live", "latency_ms": int, "cache_hit_pct": float, "model": str, "cost_usd": float}`
