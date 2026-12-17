@@ -53,21 +53,30 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm exec --yes --package=pnpm@10.32.0 -- pnpm install --frozen-lockfile
+
+      # `pnpm build` is `vite build`, which strips types without checking them.
+      - name: Typecheck frontend
+        working-directory: frontend
+        run: npm exec --yes --package=pnpm@10.32.0 -- pnpm exec tsc -b --noEmit
+
       - name: Build phone and desktop UI
         working-directory: frontend
-        run: |
-          npm exec --yes --package=pnpm@10.32.0 -- pnpm install --frozen-lockfile
-          npm exec --yes --package=pnpm@10.32.0 -- pnpm build
+        run: npm exec --yes --package=pnpm@10.32.0 -- pnpm build
 
-      # The JPEG test uses synthetic images and a demo server, never a real desktop.
-      # Hardware-dependent H.264 playback remains in the Mac WebKit suite.
+      # These tests drive a demo server with synthetic frames, never a real desktop. The three H.264
+      # playback tests need a hardware decoder and stay in the Mac WebKit suite.
       - name: Install WebKit
         run: .venv/bin/playwright install --with-deps webkit
 
-      - name: Phone stream status regression
+      - name: Phone WebKit e2e (no H.264)
         env:
           AIRTAP_E2E: "1"
-        run: .venv/bin/pytest -q tests/test_direct_mode_webkit.py -k stream_status_jpeg_disconnect_and_recovery
+        run: >-
+          .venv/bin/pytest -q tests/test_direct_mode_webkit.py
+          -k "not (test_phone_decodes_the_h264_stream_and_acks_every_frame or test_phone_marks_retained_picture_after_stream_disconnect or test_rotating_the_phone_keeps_the_last_h264_picture)"
 
   swift:
     name: swift
