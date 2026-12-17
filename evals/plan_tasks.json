@@ -3003,6 +3003,685 @@
      "url": "{page_url}&t=1560s"
     }
    ]
+  },
+  {
+   "id": "instant-back-tr",
+   "category": "navigate",
+   "goal": "Geri",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "Start Page",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Tab",
+      "x": 1380,
+      "y": 52,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 90,
+      "y": 52,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXLink",
+      "title": "Favorites: Apple",
+      "x": 420,
+      "y": 300,
+      "w": 90,
+      "h": 90
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "hotkey"
+       ],
+       "keys_in": [
+        [
+         "cmd",
+         "["
+        ]
+       ]
+      }
+     ],
+     [
+      {
+       "op_in": [
+        "click_ax"
+       ],
+       "ax_id_in": [
+        "#3"
+       ]
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell",
+     "open_url"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "hotkey",
+     "keys": [
+      "cmd",
+      "["
+     ]
+    }
+   ]
+  },
+  {
+   "id": "instant-back-en",
+   "category": "navigate",
+   "goal": "Go back, please.",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "Start Page",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Tab",
+      "x": 1380,
+      "y": 52,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 90,
+      "y": 52,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXLink",
+      "title": "Favorites: Apple",
+      "x": 420,
+      "y": 300,
+      "w": 90,
+      "h": 90
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "hotkey"
+       ],
+       "keys_in": [
+        [
+         "cmd",
+         "["
+        ]
+       ]
+      }
+     ],
+     [
+      {
+       "op_in": [
+        "click_ax"
+       ],
+       "ax_id_in": [
+        "#3"
+       ]
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell",
+     "open_url"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "hotkey",
+     "keys": [
+      "cmd",
+      "["
+     ]
+    }
+   ]
+  },
+  {
+   "id": "instant-close-tab-tr",
+   "category": "shortcut",
+   "goal": "Bu sekmeyi kapat lütfen.",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "Start Page",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Tab",
+      "x": 1380,
+      "y": 52,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 90,
+      "y": 52,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXLink",
+      "title": "Favorites: Apple",
+      "x": 420,
+      "y": 300,
+      "w": 90,
+      "h": 90
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "hotkey"
+       ],
+       "keys_in": [
+        [
+         "cmd",
+         "w"
+        ]
+       ]
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "hotkey",
+     "keys": [
+      "cmd",
+      "w"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "instant-close-tab-en",
+   "category": "shortcut",
+   "goal": "Close this tab please",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "Start Page",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Tab",
+      "x": 1380,
+      "y": 52,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 90,
+      "y": 52,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXLink",
+      "title": "Favorites: Apple",
+      "x": 420,
+      "y": 300,
+      "w": 90,
+      "h": 90
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "hotkey"
+       ],
+       "keys_in": [
+        [
+         "cmd",
+         "w"
+        ]
+       ]
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "hotkey",
+     "keys": [
+      "cmd",
+      "w"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "instant-switch-safari-tr",
+   "category": "launch",
+   "goal": "Safari'ye geç",
+   "snapshot": {
+    "front_app": "Finder",
+    "bundle_id": "",
+    "window_title": "Desktop",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 20,
+      "y": 60,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "Forward",
+      "x": 55,
+      "y": 60,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXTextField",
+      "title": "Search",
+      "x": 1200,
+      "y": 60,
+      "w": 200,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXRow",
+      "title": "Desktop",
+      "x": 20,
+      "y": 140,
+      "w": 160,
+      "h": 24
+     },
+     {
+      "id": "#5",
+      "role": "AXRow",
+      "title": "Documents",
+      "x": 20,
+      "y": 165,
+      "w": 160,
+      "h": 24
+     },
+     {
+      "id": "#6",
+      "role": "AXCell",
+      "title": "rapor_eski.pdf",
+      "x": 300,
+      "y": 140,
+      "w": 300,
+      "h": 24
+     },
+     {
+      "id": "#7",
+      "role": "AXCell",
+      "title": "sunum.key",
+      "x": 300,
+      "y": 165,
+      "w": 300,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "first_any": [
+     {
+      "op_in": [
+       "focus_app",
+       "launch_app"
+      ],
+      "app_in": [
+       "Safari"
+      ]
+     }
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "focus_app",
+     "app": "Safari"
+    }
+   ]
+  },
+  {
+   "id": "instant-scroll-down-polite",
+   "category": "navigate",
+   "goal": "Lütfen aşağı kaydır.",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "",
+    "window_title": "macOS 27 review - The Verge",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXStaticText",
+      "title": "macOS 27 review: a quieter release",
+      "x": 300,
+      "y": 180,
+      "w": 800,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXStaticText",
+      "title": "The first thing you notice is...",
+      "x": 300,
+      "y": 260,
+      "w": 800,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "first_any": [
+     {
+      "op_in": [
+       "scroll"
+      ]
+     },
+     {
+      "op_in": [
+       "key"
+      ],
+      "keys_in": [
+       [
+        "space"
+       ]
+      ]
+     },
+     {
+      "op_in": [
+       "key"
+      ],
+      "keys_in": [
+       [
+        "pagedown"
+       ]
+      ]
+     }
+    ],
+    "forbid_ops": [
+     "shell",
+     "open_url",
+     "click_ax"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "scroll",
+     "dy": -7
+    }
+   ]
   }
  ]
 }

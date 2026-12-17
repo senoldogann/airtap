@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from airtap.config import AirtapConfig, estimate_cost_usd
 from airtap.engine.decision import DecisionGate
 from airtap.engine.planner import MacroPlanner, PlannerError, RoutineCache
-from airtap.models import ApprovalRequest, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint
+from airtap.models import ApprovalRequest, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint, short_id
 from airtap.os.executor import ExecutionResult, SpeculativeExecutor
 from airtap.os.perception import AXInspector, ScreenCapture
 
@@ -54,6 +54,16 @@ _APP_LAUNCH_ALIASES: dict[str, str] = {
     "pages": "Pages",
     "keynote": "Keynote",
     "terminal": "Terminal",
+    "system settings": "System Settings",
+    "ayarlar": "System Settings",
+    "calculator": "Calculator",
+    "hesap makinesi": "Calculator",
+    "photos": "Photos",
+    "fotoğraflar": "Photos",
+    "reminders": "Reminders",
+    "anımsatıcılar": "Reminders",
+    "maps": "Maps",
+    "harita": "Maps",
 }
 _VISUAL_OR_DISCOVERY_RE = re.compile(
     r"(?:çiz|ciz|draw|boya|paint|sketch|tasarla|design|program\s+bul|uygulama\s+bul|"
@@ -62,7 +72,11 @@ _VISUAL_OR_DISCOVERY_RE = re.compile(
     re.I,
 )
 _OPEN_APP_RE = re.compile(
-    r"^(?:open\s+([a-z0-9 ]+)|([a-zçğıöşü0-9 ]+?)(?:['’]?(?:yi|yı|yu|yü|i|ı|u|ü))?\s+(?:aç|ac))$",
+    r"^(?:"
+    r"(?:open|switch\s+to|focus|launch)\s+([a-z0-9 ]+)"
+    r"|([a-zçğıöşü0-9 ]+?)(?:\s+uygulamasını|\s+uygulamasini)?(?:['’]?(?:yi|yı|yu|yü|i|ı|u|ü))?\s+(?:aç|ac)"
+    r"|([a-zçğıöşü0-9 ]+?)(?:['’]?(?:ye|ya|e|a))?\s+(?:geç|gec)"
+    r")$",
     re.I,
 )
 _DIRECT_CLICK_GOAL_RE = re.compile(
@@ -71,18 +85,39 @@ _DIRECT_CLICK_GOAL_RE = re.compile(
 )
 _MULTI_STEP_CONJUNCTION_RE = re.compile(r"\b(ve|sonra|yaz|ara|and|then|type|search|with)\b", re.I)
 _DIRECT_URL_RE = re.compile(r"^(https?://\S+?)(?:\s+(?:aç|ac|open))?$", re.I)
+_TRAILING_PUNCT_RE = re.compile(r"[.!?…,:;]+$")
+_POLITE_PREFIX_RE = re.compile(r"^(?:lütfen|lutfen|please)[\s,]+", re.I)
+_POLITE_SUFFIX_RE = re.compile(r"[\s,]+(?:lütfen|lutfen|please)$", re.I)
+_REPEAT_PHRASES: frozenset[str] = frozenset({"tekrar", "tekrarla", "bir daha", "again", "repeat", "do it again"})
 
 _INSTANT_HOTKEYS: dict[str, tuple[str, list[str] | None, str | None, int]] = {
     "yeni sekme": ("Yeni sekme açılıyor.", ["cmd", "t"], None, 0),
     "yeni sekme aç": ("Yeni sekme açılıyor.", ["cmd", "t"], None, 0),
     "new tab": ("Opening new tab.", ["cmd", "t"], None, 0),
     "sekmeyi kapat": ("Sekme kapatılıyor.", ["cmd", "w"], None, 0),
+    "bu sekmeyi kapat": ("Sekme kapatılıyor.", ["cmd", "w"], None, 0),
+    "sekme kapat": ("Sekme kapatılıyor.", ["cmd", "w"], None, 0),
     "close tab": ("Closing tab.", ["cmd", "w"], None, 0),
+    "close this tab": ("Closing tab.", ["cmd", "w"], None, 0),
+    "close the tab": ("Closing tab.", ["cmd", "w"], None, 0),
+    "close current tab": ("Closing tab.", ["cmd", "w"], None, 0),
     "yenile": ("Sayfa yenileniyor.", ["cmd", "r"], None, 0),
     "sayfayı yenile": ("Sayfa yenileniyor.", ["cmd", "r"], None, 0),
     "reload": ("Reloading page.", ["cmd", "r"], None, 0),
+    "refresh": ("Reloading page.", ["cmd", "r"], None, 0),
+    "geri": ("Önceki sayfaya dönülüyor.", ["cmd", "["], None, 0),
     "geri git": ("Önceki sayfaya dönülüyor.", ["cmd", "["], None, 0),
+    "geri dön": ("Önceki sayfaya dönülüyor.", ["cmd", "["], None, 0),
+    "geri don": ("Önceki sayfaya dönülüyor.", ["cmd", "["], None, 0),
+    "önceki sayfa": ("Önceki sayfaya dönülüyor.", ["cmd", "["], None, 0),
+    "onceki sayfa": ("Önceki sayfaya dönülüyor.", ["cmd", "["], None, 0),
+    "back": ("Going back.", ["cmd", "["], None, 0),
+    "go back": ("Going back.", ["cmd", "["], None, 0),
+    "previous page": ("Going back.", ["cmd", "["], None, 0),
+    "ileri": ("Sonraki sayfaya geçiliyor.", ["cmd", "]"], None, 0),
     "ileri git": ("Sonraki sayfaya geçiliyor.", ["cmd", "]"], None, 0),
+    "forward": ("Going forward.", ["cmd", "]"], None, 0),
+    "go forward": ("Going forward.", ["cmd", "]"], None, 0),
     "tam ekran": ("Tam ekran değiştiriliyor.", ["ctrl", "cmd", "f"], None, 0),
     "tam ekran yap": ("Tam ekran değiştiriliyor.", ["ctrl", "cmd", "f"], None, 0),
     "oynat": ("Oynat / duraklat.", None, "Space", 0),
@@ -90,10 +125,25 @@ _INSTANT_HOTKEYS: dict[str, tuple[str, list[str] | None, str | None, int]] = {
     "play": ("Play / pause.", None, "Space", 0),
     "pause": ("Play / pause.", None, "Space", 0),
     "aşağı kaydır": ("Aşağı kaydırılıyor.", None, None, -7),
+    "sayfayı aşağı kaydır": ("Aşağı kaydırılıyor.", None, None, -7),
+    "aşağı in": ("Aşağı kaydırılıyor.", None, None, -7),
     "scroll down": ("Scrolling down.", None, None, -7),
     "yukarı kaydır": ("Yukarı kaydırılıyor.", None, None, 7),
+    "sayfayı yukarı kaydır": ("Yukarı kaydırılıyor.", None, None, 7),
+    "yukarı çık": ("Yukarı kaydırılıyor.", None, None, 7),
     "scroll up": ("Scrolling up.", None, None, 7),
 }
+
+
+def _normalize_instant_goal(goal: str) -> tuple[str, str]:
+    """Strip whitespace, trailing punctuation, and leading/trailing politeness markers."""
+    cleaned = re.sub(r"\s+", " ", goal.strip())
+    cleaned = _TRAILING_PUNCT_RE.sub("", cleaned).strip()
+    cleaned = _POLITE_PREFIX_RE.sub("", cleaned).strip()
+    cleaned = _POLITE_SUFFIX_RE.sub("", cleaned).strip()
+    cleaned = _TRAILING_PUNCT_RE.sub("", cleaned).strip()
+    low = cleaned.replace("İ", "i").lower()
+    return cleaned, low
 
 
 # After open_url / launch_app the next turn waits for the screen to settle, not a fixed 1.0 s: YouTube's results
@@ -114,14 +164,14 @@ def _try_local_instant_plan(
     goal: str,
     snap: DesktopSnapshot,
     touch: TouchPoint | None,
+    last_instant_plan: MacroPlan | None,
 ) -> MacroPlan | None:
     """Zero-cloud (~20ms) fast-path for unambiguous touch clicks & safe single-shot commands.
 
     Note: SpeculativeExecutor STILL runs evaluate_step_risk() against the real AX node,
     so clicking any Risk-2 button (Delete/Send/Approve) still pauses for phone confirmation.
     """
-    cleaned = re.sub(r"\s+", " ", goal.strip())
-    low = cleaned.lower()
+    cleaned, low = _normalize_instant_goal(goal)
 
     # 1. Explicit Phone Touch-to-Click ("Tıkla" button or single-word click)
     if touch is not None and (not cleaned or (_DIRECT_CLICK_GOAL_RE.match(cleaned) and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned))):
@@ -151,7 +201,22 @@ def _try_local_instant_plan(
     if touch is not None or not cleaned:
         return None
 
-    # 2. Safe single-shot hotkeys / media / scroll
+    # 2. Repeat the last instant plan ("tekrar" / "again")
+    if low in _REPEAT_PHRASES:
+        if last_instant_plan is None or not last_instant_plan.steps:
+            return None
+        repeated_steps = [step.model_copy(update={"id": short_id("s")}) for step in last_instant_plan.steps]
+        return MacroPlan(
+            goal=goal,
+            summary=f"Tekrarlanıyor: {last_instant_plan.summary}" if last_instant_plan.summary else "Son komut tekrarlanıyor.",
+            lane="instant_1click",
+            steps=repeated_steps,
+            latency_ms=0,
+            model="local-repeat-0ms",
+            cost_usd=0.0,
+        )
+
+    # 3. Safe single-shot hotkeys / media / scroll
     hk = _INSTANT_HOTKEYS.get(low)
     if hk is not None:
         summary, keys, key_name, dy = hk
@@ -171,7 +236,7 @@ def _try_local_instant_plan(
             cost_usd=0.0,
         )
 
-    # 3. Direct safe http(s) URL open
+    # 4. Direct safe http(s) URL open
     m_url = _DIRECT_URL_RE.match(cleaned)
     if m_url:
         url = m_url.group(1)
@@ -185,10 +250,10 @@ def _try_local_instant_plan(
             cost_usd=0.0,
         )
 
-    # 4. Safe known macOS app focus ("Safari'yi aç", "Open Chrome", etc.)
+    # 5. Safe known macOS app focus ("Safari'yi aç", "Safari'ye geç", "Open Chrome", etc.)
     m_app = _OPEN_APP_RE.match(cleaned)
     if m_app and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned):
-        raw_app = (m_app.group(1) or m_app.group(2) or "").strip().lower()
+        raw_app = (m_app.group(1) or m_app.group(2) or m_app.group(3) or "").strip().replace("İ", "i").lower()
         canonical = _APP_LAUNCH_ALIASES.get(raw_app)
         if canonical:
             return MacroPlan(
@@ -244,6 +309,7 @@ class AgentOrchestrator:
         self._current_abort: asyncio.Event | None = None
         self._active_lock = asyncio.Lock()
         self._apps_cache: tuple[float, list[str], list[str]] | None = None
+        self._last_instant_plan: MacroPlan | None = None
 
     def abort(self) -> None:
         if self._current_abort is not None:
@@ -497,7 +563,7 @@ class AgentOrchestrator:
                     touch = fresh_touch
 
                 # 0a. Zero-cloud (~20ms) local fast-path for direct touch clicks & safe single-shot shortcuts
-                local_fast = _try_local_instant_plan(goal, snap, touch)
+                local_fast = _try_local_instant_plan(goal, snap, touch, self._last_instant_plan)
                 # 0b. Self-Compiled $0 Routine Cache lookup (live non-touch only)
                 cached_routine = (
                     None
@@ -505,6 +571,7 @@ class AgentOrchestrator:
                     else self.routine_cache.lookup(goal, snap.front_app)
                 )
                 if local_fast is not None:
+                    self._last_instant_plan = local_fast
                     plan = local_fast
                     reflex_risk: RiskLevel = 0
                     await emit(
