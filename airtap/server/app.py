@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -65,7 +65,7 @@ from airtap.server.direct_input import (
     DirectScroll,
     DirectText,
 )
-from airtap.server.h264_stream import CLOSE_REPLACED, CLOSE_UNSUPPORTED, H264Client, unacked_limit
+from airtap.server.h264_stream import CLOSE_REPLACED, CLOSE_UNSUPPORTED, H264Client, bitrate_after_run, unacked_limit
 from airtap.server.tunnel import make_qr_svg
 
 logger = logging.getLogger("airtap.server")
@@ -160,6 +160,7 @@ class AirtapRuntime:
         self._stream_last_send_ts: dict[WebSocket, float] = {}
         # The one client on the H.264 live view (decision 0002); a newer one replaces it.
         self._h264_ws: WebSocket | None = None
+        self._h264_bitrate = config.stream_h264_bitrate
         self._client_touches: dict[WebSocket, TouchPoint] = {}
         self._pending_approvals: dict[str, asyncio.Future[bool]] = {}
         self._pending_approval_reqs: dict[str, ApprovalRequest] = {}
@@ -622,17 +623,28 @@ class AirtapRuntime:
         if previous is not None:
             self._close_zombie_ws(previous, code=CLOSE_REPLACED)
         fps = self.stream_fps()
+        bitrate = self._h264_bitrate
         client = H264Client(
             ws,
-            NativeH264Stream(fps=fps, max_width=self.config.stream_max_width, bitrate=self.config.stream_h264_bitrate),
+            NativeH264Stream(fps=fps, max_width=self.config.stream_max_width, bitrate=bitrate),
             unacked_limit(fps),
             lambda jpeg: self.screen.update_latest_frame(jpeg, "image/jpeg"),
         )
+        started = time.monotonic()
+        close_code: int | None = None
         try:
-            return await client.run()
+            close_code = await client.run()
+            return close_code
         finally:
             if self._h264_ws is ws:
                 self._h264_ws = None
+            run_s = time.monotonic() - started
+            self._h264_bitrate = bitrate_after_run(bitrate, self.config.stream_h264_bitrate, close_code, run_s)
+            if self._h264_bitrate != bitrate:
+                logger.warning(
+                    "H.264 bitrate changed",
+                    extra={"from_bps": bitrate, "to_bps": self._h264_bitrate, "close_code": close_code, "run_s": round(run_s, 1)},
+                )
 
     def ensure_stream_running(self) -> None:
         if self._stream_task is None or self._stream_task.done():
@@ -700,17 +712,22 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         return _serve_ui("desktop.html", runtime, token)
 
     @app.get("/manifest.webmanifest")
-    async def manifest() -> JSONResponse:
+    async def manifest(token: str | None = Query(default=None)) -> JSONResponse:
+        """A Home Screen web app on iOS gets storage of its own, without the token Safari kept, so a
+        valid token rides in its start URL (the icon then opens connected, with no address bar)."""
+        valid = token is not None and runtime.verify_token(token)
         return JSONResponse(
             content={
                 "name": "Airtap",
                 "short_name": "Airtap",
                 "display": "standalone",
-                "background_color": "#8f8a82",
-                "theme_color": "#8f8a82",
-                "start_url": "/m",
+                "background_color": "#0b0b0d",
+                "theme_color": "#0b0b0d",
+                "start_url": f"/m?token={quote(token)}" if valid and token else "/m",
+                "scope": "/",
             },
             media_type="application/manifest+json",
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/api/qr.svg")
@@ -740,10 +757,10 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         codec: str | None = Query(default=None),
     ) -> None:
         if not runtime.verify_token(token):
-            await ws.close(code=4401)
+            await _reject(ws, 4401)
             return
         if not runtime.is_allowed_origin(ws.headers.get("origin")):
-            await ws.close(code=4403)
+            await _reject(ws, 4403)
             return
         await ws.accept()
         if codec == "h264":
@@ -804,10 +821,10 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
     @app.websocket("/ws/control")
     async def ws_control(ws: WebSocket, token: str | None = Query(default=None)) -> None:
         if not runtime.verify_token(token):
-            await ws.close(code=4401)
+            await _reject(ws, 4401)
             return
         if not runtime.is_allowed_origin(ws.headers.get("origin")):
-            await ws.close(code=4403)
+            await _reject(ws, 4403)
             return
         await ws.accept()
         runtime.control_clients.add(ws)
@@ -974,6 +991,15 @@ _DIRECT_MODELS: dict[str, type[DirectPointer] | type[DirectScroll] | type[Direct
     "text_direct": DirectText,
     "keys_direct": DirectKeys,
 }
+
+
+async def _reject(ws: WebSocket, code: int) -> None:
+    """Close a socket the server refuses with a code the page can read.
+
+    A close before the handshake becomes an HTTP 403 and the browser sees only 1006, so a page holding an
+    old token (the server restarted) retried forever instead of asking for the new link."""
+    await ws.accept()
+    await ws.close(code=code)
 
 
 def _serve_ui(filename: str, runtime: AirtapRuntime, token: str | None) -> HTMLResponse:

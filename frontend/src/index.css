@@ -494,3 +494,22 @@ body:has(.mobile-root),
     animation: none;
   }
 }
+
+/* Paste-link pairing: a Home Screen app after a server restart. */
+.mobile-root .pair-input {
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-line);
+  color: inherit;
+  outline: none;
+}
+.mobile-root .pair-input:focus {
+  border-color: currentColor;
+}
+.mobile-root .pair-submit {
+  background: #f2f2f4;
+  color: #0b0b0d;
+}
+.mobile-root[data-theme='light'] .pair-submit {
+  background: #1c1c20;
+  color: #f2f2f4;
+}

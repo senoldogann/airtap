@@ -41,6 +41,26 @@ class PacketSource(Protocol):
     async def stop(self) -> None: ...
 
 
+MIN_BITRATE = 1_000_000
+"""The lowest bitrate a client that keeps falling behind is lowered to: small text stays readable."""
+CLEAN_RUN_S = 60.0
+"""A stream that ran this long without falling behind earns its bitrate back, one doubling at a time."""
+
+
+def bitrate_after_run(current: int, ceiling: int, close_code: int | None, run_s: float) -> int:
+    """The bitrate for the client's next stream, from how its last one ended.
+
+    A phone on a slow link (cellular, the Mac's home upload) owes more than a second of frames during
+    motion and is closed with `CLOSE_BEHIND`; at the same bitrate it falls behind again on reconnect
+    (real use away from home, 2026-12-17). Halving after each such close and doubling back after a
+    clean minute keeps the picture live on the link it has."""
+    if close_code == CLOSE_BEHIND:
+        return max(MIN_BITRATE, current // 2)
+    if run_s >= CLEAN_RUN_S:
+        return min(ceiling, current * 2)
+    return current
+
+
 def unacked_limit(fps: int) -> int:
     """How many decoded-but-unacknowledged frames a client may owe: about one second of video."""
     return max(8, fps)

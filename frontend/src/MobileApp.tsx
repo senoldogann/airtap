@@ -20,6 +20,7 @@ import { GlassButton, GlassLayer, GlassStyles, type GlassOptics, setGlassTempo }
 import { useAirtap } from '@/hooks/useAirtap'
 import { type MouseButton, type PointerPhase, useDirectGestures } from '@/hooks/useDirectGestures'
 import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
+import { tokenFromPairingText } from '@/lib/pairing'
 import { type ZoomAnchor, clampZoom, pointOnCanvas, scrollToAnchor } from '@/lib/zoom'
 import {
   MODIFIERS,
@@ -654,10 +655,11 @@ export function MobileApp() {
         ? direct
         : { onPointerDown: handlePointerDown, onPointerMove: handlePointerMove, onPointerUp: handlePointerUp, onPointerCancel: handlePointerUp }
 
+  const needsPairing = air.authError || air.streamStatus === 'unauthorized'
   // A frozen picture is useful for context, but never present it as a live screen after a disconnect.
   const streamWarning =
-    air.authError || air.streamStatus === 'unauthorized'
-      ? 'Oturum sona erdi. Yeni QR kodu okut.'
+    needsPairing
+      ? 'Oturum sona erdi. Yeni bağlantı linkini yapıştır.'
       : air.streamStatus === 'replaced'
         ? 'Yayın başka bir sayfada açık.'
         : air.streamStatus === 'live'
@@ -688,10 +690,14 @@ export function MobileApp() {
               isLandscape ? 'h-[76dvh] w-auto' : 'w-[min(94vw,620px)]'
             }`}
           >
-            <div className="size-6 animate-spin rounded-full border-2 border-current/25 border-t-current opacity-70" />
-            <p className="text-[13px] font-medium opacity-75">
-              {streamWarning}
-            </p>
+            {needsPairing ? (
+              <PairLinkForm message={streamWarning} />
+            ) : (
+              <>
+                <div className="size-6 animate-spin rounded-full border-2 border-current/25 border-t-current opacity-70" />
+                <p className="text-[13px] font-medium opacity-75">{streamWarning}</p>
+              </>
+            )}
           </div>
         )}
 
@@ -968,5 +974,45 @@ export function MobileApp() {
         )}
       </div>
     </div>
+  )
+}
+
+/** A Home Screen web app keeps its own storage: after a server restart (new token) the link is pasted here. */
+function PairLinkForm({ message }: { message: string }) {
+  const [text, setText] = useState('')
+  const [invalid, setInvalid] = useState(false)
+  return (
+    <form
+      noValidate
+      className="pair-form flex w-full max-w-[420px] flex-col items-stretch gap-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        const token = tokenFromPairingText(text)
+        if (!token) {
+          setInvalid(true)
+          return
+        }
+        window.location.replace(`/m?token=${encodeURIComponent(token)}`)
+      }}
+    >
+      <p className="text-[13px] font-medium opacity-75">{invalid ? 'Bu link bir bağlantı linki değil.' : message}</p>
+      <input
+        className="pair-input h-11 rounded-xl px-3 text-[14px]"
+        type="url"
+        inputMode="url"
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        placeholder="https://…/m?token=…"
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value)
+          setInvalid(false)
+        }}
+      />
+      <button type="submit" className="pair-submit h-11 rounded-xl text-[14px] font-semibold">
+        Bağlan
+      </button>
+    </form>
   )
 }
