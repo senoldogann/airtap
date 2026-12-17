@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from airtap.config import AirtapConfig, estimate_cost_usd
 from airtap.engine.decision import DecisionGate
@@ -17,7 +18,7 @@ from airtap.engine.prompt_cache import PromptCacheBuilder
 from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep, TouchPoint
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.perception import AXInspector, ScreenCapture, _redact_value, make_ax_fingerprint
-from airtap.os.safety import evaluate_step_risk, is_safe_url
+from airtap.os.safety import HostProcesses, evaluate_step_risk, is_safe_url, stops_host
 from airtap.server.app import AirtapRuntime, create_app
 
 
@@ -493,6 +494,60 @@ async def test_yolo_still_asks_before_select_all_and_delete() -> None:
     assert sent == ["hotkey"]
     assert [r.op for r in requests] == ["key"]
     assert res.denied_by_user is True
+
+
+async def test_yolo_still_asks_before_quitting_what_airtap_runs_in() -> None:
+    # Live use 2026-12-17: "gereksiz terminali kapat" quit the Terminal the server ran in, in YOLO.
+    executor = SpeculativeExecutor(AXInspector(demo_mode=False), dry_run=False, yolo_mode=True)
+    executor.host = HostProcesses(pids=frozenset({4242}), names=frozenset({"terminal", "zsh"}))
+    requests: list[ApprovalRequest] = []
+
+    async def deny(req: ApprovalRequest) -> bool:
+        requests.append(req)
+        return False
+
+    plan = MacroPlan(
+        goal="Gereksiz terminali kapat",
+        steps=[
+            MacroStep(op="shell", command="osascript -e 'quit app \"Google Chrome\"'"),
+            MacroStep(op="shell", command="killall Terminal"),
+        ],
+    )
+    sent: list[str] = []
+
+    async def record(step: MacroStep, *_args: object, **_kwargs: object) -> tuple[bool, str]:
+        sent.append(step.command or "")
+        return True, step.op
+
+    executor._run_single_step = record  # type: ignore[method-assign]  # record steps instead of running shell
+    res = await executor.execute_plan(plan, DesktopSnapshot(front_app="Finder"), abort_event=asyncio.Event(), on_approval=deny)
+
+    assert sent == ["osascript -e 'quit app \"Google Chrome\"'"]
+    assert len(requests) == 1 and "terminal" in requests[0].detail
+    assert res.denied_by_user is True
+
+
+def test_stops_host_reads_quit_kill_and_close_targets() -> None:
+    host = HostProcesses(pids=frozenset({4242}), names=frozenset({"terminal", "t3 code (nightly)"}))
+
+    def shell(cmd: str) -> str | None:
+        return stops_host(MacroStep(op="shell", command=cmd), "Finder", host)
+
+    assert shell("osascript -e 'tell application \"Terminal\" to quit'") is not None
+    assert shell("kill -9 4242") is not None
+    assert shell("pkill -f uvicorn") is not None
+    assert shell("osascript -e 'quit app \"T3 Code (Nightly)\"'") is not None
+    assert shell("killall 'Google Chrome'") is None
+    assert shell("ls ~/Terminal-notes") is None
+    assert stops_host(MacroStep(op="hotkey", keys=["cmd", "q"]), "Terminal", host) is not None
+    assert stops_host(MacroStep(op="hotkey", keys=["cmd", "q"]), "Safari", host) is None
+
+
+def test_an_app_step_must_name_the_app() -> None:
+    # Live use 2026-12-17: focus_app without "app" focused Finder and passed as done.
+    with pytest.raises(ValidationError):
+        MacroStep(op="focus_app")
+    assert MacroStep(op="launch_app", app="Safari").app == "Safari"
 
 
 async def test_yolo_mode_skips_approvals_only_in_live_mode() -> None:
