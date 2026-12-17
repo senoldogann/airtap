@@ -5,7 +5,7 @@ these suites.
 
 ## Planning eval (`plan_tasks.json`)
 
-22 fixed tasks. Each holds a goal (Turkish and English), a frozen desktop snapshot (what the planner
+23 fixed tasks. Each holds a goal (Turkish and English), a frozen desktop snapshot (what the planner
 sees: front app, window, AX elements, installed apps, an optional phone touch) and checks on the
 returned steps:
 

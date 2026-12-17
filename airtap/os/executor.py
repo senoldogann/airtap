@@ -49,9 +49,17 @@ from airtap.models import (
     MacroStep,
     RiskLevel,
 )
+from airtap.os.browser import (
+    PAGE_URL_TOKEN,
+    SAFARI_BUNDLE_ID,
+    BrowserUrlError,
+    fill_page_url,
+    front_url,
+    is_scriptable_browser,
+    set_front_url,
+)
 from airtap.os.host import host_processes
 from airtap.os.perception import AXInspector, _redact_value
-from airtap.os.safari import SAFARI_BUNDLE_ID, SafariUrlError, safari_front_url
 from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url, stops_host, yolo_guard
 
 if TYPE_CHECKING:
@@ -606,6 +614,9 @@ class SpeculativeExecutor:
                     return True, f"Running: {', '.join(running[:15])} | Installed: {', '.join(installed[:45])}"
             return True, f"{prefix}Apps: Freeform, Notes, Preview, Safari, Google Chrome, Finder"
 
+        if op == "open_url" and (step.url or "").strip().startswith(PAGE_URL_TOKEN):
+            return await self._open_from_page_url((step.url or "").strip(), cur_snap.bundle_id, run_dry, prefix)
+
         if op == "open_url":
             url = (step.url or "").strip()
             if not is_safe_url(url):
@@ -953,6 +964,21 @@ class SpeculativeExecutor:
         if wait > 0:
             await asyncio.sleep(wait)
 
+    async def _open_from_page_url(self, template: str, bundle_id: str, run_dry: bool, prefix: str) -> tuple[bool, str]:
+        """open_url "{page_url}…": fill in the front tab's address and navigate that same tab."""
+        if not is_scriptable_browser(bundle_id):
+            return False, f"{PAGE_URL_TOKEN} needs Safari or Google Chrome in front, not {bundle_id or 'unknown'}"
+        if run_dry:
+            return True, f"{prefix}Would open {template} in the current tab"
+        try:
+            target = fill_page_url(template, await front_url(bundle_id, 2.0))
+            if not is_safe_url(target):
+                return False, f"Blocked unsafe URL scheme: {target}"
+            await set_front_url(bundle_id, target, 3.0)
+        except BrowserUrlError as exc:
+            return False, f"Cannot open {template} in the current tab: {exc}"
+        return True, f"Opened {target} in the current tab"
+
     async def _settle_after_hid(self) -> None:
         """Let the front app drain HID events posted just before, so a direct AXPress can't overtake them."""
         wait = HID_SETTLE_S - (time.perf_counter() - self._last_hid_input_t)
@@ -1005,8 +1031,8 @@ class SpeculativeExecutor:
                 if (now_m - last_cdp_check) >= 0.25:
                     if latest.bundle_id == SAFARI_BUNDLE_ID:
                         try:
-                            cached_cdp_url = await safari_front_url(1.0)
-                        except SafariUrlError as exc:
+                            cached_cdp_url = await front_url(SAFARI_BUNDLE_ID, 1.0)
+                        except BrowserUrlError as exc:
                             return False, f"Cannot read Safari's URL to check '{exp.url_contains}': {exc}", latest
                     else:
                         from airtap.os.cdp import get_chrome_active_url

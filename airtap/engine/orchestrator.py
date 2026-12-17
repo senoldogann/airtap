@@ -96,6 +96,20 @@ _INSTANT_HOTKEYS: dict[str, tuple[str, list[str] | None, str | None, int]] = {
 }
 
 
+# After open_url / launch_app the next turn waits for the screen to settle, not a fixed 1.0 s: YouTube's results
+# were still loading after it, and a whole planner turn went to "wait 1.5 s, look again" (real use, 2026-12-17).
+SETTLE_POLL_S = 0.25
+SETTLE_MAX_S = 4.0
+
+
+def screen_settled(before_hash: str, previous_hash: str, current_hash: str) -> bool:
+    """The screen left the state the plan started from and held still for one poll. No AX hash at all
+    (no daemon) cannot settle any further, so it counts as settled."""
+    if not current_hash:
+        return True
+    return current_hash != before_hash and current_hash == previous_hash
+
+
 def _try_local_instant_plan(
     goal: str,
     snap: DesktopSnapshot,
@@ -236,6 +250,17 @@ class AgentOrchestrator:
             self._current_abort.set()
         self.executor.terminate_active_process()
 
+    async def _snapshot_when_settled(self, before_hash: str, abort_ev: asyncio.Event) -> DesktopSnapshot:
+        """The first snapshot after an open that differs from ``before_hash`` and holds for one poll."""
+        deadline = time.perf_counter() + SETTLE_MAX_S
+        previous = ""
+        while True:
+            snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
+            if screen_settled(before_hash, previous, snap.ax_hash) or time.perf_counter() >= deadline or abort_ev.is_set():
+                return snap
+            previous = snap.ax_hash
+            await asyncio.sleep(SETTLE_POLL_S)
+
     async def _attach_installed_apps(self, snap: DesktopSnapshot) -> None:
         if self.config.demo_mode or self.daemon is None:
             return
@@ -346,23 +371,27 @@ class AgentOrchestrator:
         after_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
         await self._attach_visual_frame(after_snap)
 
-        summary_msg = (
-            f"Drifted after {exec_res.completed_steps}/{exec_res.total_steps}: {exec_res.drift_reason}"
-            if exec_res.drifted
-            else f"Completed {exec_res.completed_steps}/{exec_res.total_steps} steps"
-        )
-        chk = await self.decider.checkpoint(goal, before_snap, after_snap, summary_msg)
-        chk_cost = estimate_cost_usd(chk.provider, chk.input_tokens, 0, 0)
-        extra_cost += chk_cost
-        await emit(
-            "telemetry",
-            {"phase": "checkpoint", "latency_ms": chk.latency_ms, "cache_hit_pct": 0.0, "model": chk.provider, "cost_usd": chk_cost},
-        )
+        if exec_res.drifted:
+            # A drift is replanned whatever the checkpoint answers; asking it first only added its latency.
+            blocked_by_modal = False
+            needs_replan = True
+            goal_done_confident = False
+        else:
+            summary_msg = f"Completed {exec_res.completed_steps}/{exec_res.total_steps} steps"
+            chk = await self.decider.checkpoint(goal, before_snap, after_snap, summary_msg)
+            chk_cost = estimate_cost_usd(chk.provider, chk.input_tokens, 0, 0)
+            extra_cost += chk_cost
+            await emit(
+                "telemetry",
+                {"phase": "checkpoint", "latency_ms": chk.latency_ms, "cache_hit_pct": 0.0, "model": chk.provider, "cost_usd": chk_cost},
+            )
+            if chk.blocked_by_modal:
+                await emit("assistant_say", {"text": "Beklenmeyen bir pencere/diyalog belirdi, kontrol ediyorum.", "audio_b64": None})
+            blocked_by_modal = chk.blocked_by_modal
+            needs_replan = chk.needs_replan or chk.blocked_by_modal
+            goal_done_confident = chk.goal_done and chk.goal_done_confidence >= 0.90 and chk.provider == self.config.decider_model
 
-        if chk.blocked_by_modal and not exec_res.drifted:
-            await emit("assistant_say", {"text": "Beklenmeyen bir pencere/diyalog belirdi, kontrol ediyorum.", "audio_b64": None})
-
-        if (exec_res.drifted or chk.needs_replan or chk.blocked_by_modal) and not abort_ev.is_set():
+        if needs_replan and not abort_ev.is_set():
             if len(after_snap.elements) < 5:
                 after_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=True)
                 await self._attach_visual_frame(after_snap)
@@ -371,7 +400,7 @@ class AgentOrchestrator:
                 goal=goal,
                 snapshot=after_snap,
                 needs_vision=True,
-                drift_context=exec_res.drift_reason or ("Blocking modal detected" if chk.blocked_by_modal else "Incomplete goal"),
+                drift_context=exec_res.drift_reason or ("Blocking modal detected" if blocked_by_modal else "Incomplete goal"),
             )
             extra_cost += replan.cost_usd
             await emit(
@@ -425,15 +454,7 @@ class AgentOrchestrator:
             return "failed", False, extra_cost
 
         saved = False
-        if (
-            chk.goal_done
-            and chk.goal_done_confidence >= 0.90
-            and chk.provider == self.config.decider_model
-            and not run_dry
-            and not self.config.demo_mode
-            and len(plan.steps) >= 2
-            and not touch
-        ):
+        if goal_done_confident and not run_dry and not self.config.demo_mode and len(plan.steps) >= 2 and not touch:
             saved = self.routine_cache.store(goal, before_snap.front_app, plan.steps)
 
         return ("dry_run_done" if run_dry else "completed"), saved, extra_cost
@@ -736,12 +757,15 @@ class AgentOrchestrator:
                     # Next visual observe -> act turn: wait for page/app render & bypass stale stream cache!
                     ran_multi_turn = True
                     opened_something = any(s.op in ("open_url", "launch_app") for s in current_plan.steps)
-                    await asyncio.sleep(1.0 if opened_something else 0.20)
+                    if opened_something:
+                        next_snap = await self._snapshot_when_settled(current_snap.ax_hash, abort_ev)
+                    else:
+                        await asyncio.sleep(0.20)
+                        next_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
                     if abort_ev.is_set():
                         final_status = "aborted"
                         break
 
-                    next_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
                     await self._attach_installed_apps(next_snap)
                     await self._attach_visual_frame(next_snap, fresh=True, bypass_cache=True)
                     current_snap = next_snap

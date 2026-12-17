@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from airtap.models import AXNode, MacroStep, RiskLevel
+from airtap.os.browser import PAGE_URL_TOKEN
 
 # Destructive, external-communication, financial, or credential-touching patterns (EN + TR)
 CRITICAL_LABEL_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -215,7 +216,8 @@ def evaluate_step_risk(
         risk = 2
         reasons.append(f"Shell execution always requires approval: {(step.command or '')[:70]}")
 
-    if step.op == "open_url" and (not step.url or not is_safe_url(step.url)):
+    # A "{page_url}…" template is filled from the tab's own http(s) address; the executor checks the result.
+    if step.op == "open_url" and not (step.url and (is_safe_url(step.url) or step.url.startswith(PAGE_URL_TOKEN))):
         risk = 2
         reasons.append(f"Blocked non-http(s) URL scheme: {step.url}")
 

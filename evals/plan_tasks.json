@@ -2877,6 +2877,132 @@
      "risk": 2
     }
    ]
+  },
+  {
+   "id": "youtube-seek",
+   "category": "navigate",
+   "goal": "Videoyu 26. dakikaya getir",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "com.apple.Safari",
+    "window_title": "Yeraltı 27. Bölüm - YouTube",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and Search",
+      "x": 400,
+      "y": 52,
+      "w": 640,
+      "h": 28,
+      "value": "youtube.com"
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "Pause (k)",
+      "x": 120,
+      "y": 640,
+      "w": 32,
+      "h": 32
+     },
+     {
+      "id": "#3",
+      "role": "AXSlider",
+      "title": "Seek slider",
+      "x": 120,
+      "y": 610,
+      "w": 900,
+      "h": 12,
+      "value": "2:31 / 1:58:40"
+     },
+     {
+      "id": "#4",
+      "role": "AXButton",
+      "title": "Full screen (f)",
+      "x": 990,
+      "y": 640,
+      "w": 32,
+      "h": 32
+     },
+     {
+      "id": "#5",
+      "role": "AXLink",
+      "title": "Yeraltı 28. Bölüm",
+      "x": 1100,
+      "y": 200,
+      "w": 300,
+      "h": 80
+     },
+     {
+      "id": "#6",
+      "role": "AXLink",
+      "title": "Yeraltı 26. Bölüm",
+      "x": 1100,
+      "y": 300,
+      "w": 300,
+      "h": 80
+     },
+     {
+      "id": "#7",
+      "role": "AXSearchField",
+      "title": "Search",
+      "x": 600,
+      "y": 100,
+      "w": 400,
+      "h": 30
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Music",
+     "Terminal"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "open_url"
+       ],
+       "url_contains": "{page_url}&t=1560"
+      }
+     ],
+     [
+      {
+       "op_in": [
+        "open_url"
+       ],
+       "url_contains": "{page_url}?t=1560"
+      }
+     ]
+    ],
+    "forbid_ops": [
+     "shell",
+     "type"
+    ],
+    "forbid_ax_ids": [
+     "#5",
+     "#6"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "open_url",
+     "url": "{page_url}&t=1560s"
+    }
+   ]
   }
  ]
 }
