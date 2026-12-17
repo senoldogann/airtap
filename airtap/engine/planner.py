@@ -99,10 +99,11 @@ def _model_supports_vision(spec: str) -> bool:
 
 
 def _steps_cacheable(steps: list[MacroStep]) -> bool:
+    """Only plans that replay the same way and need no approval are cached; replay still passes the safety gate."""
     if not steps:
         return False
     for s in steps:
-        if s.risk >= 1 or s.op not in RoutineCache._ALLOWED_OPS:
+        if s.risk >= 2 or s.op not in RoutineCache._ALLOWED_OPS:
             return False
         if s.op == "click_ax" and not s.ax_fingerprint:
             return False
@@ -112,7 +113,11 @@ def _steps_cacheable(steps: list[MacroStep]) -> bool:
 class RoutineCache:
     """Self-compiling $0 local macro cache (~/.airtap/routines.json) with atomic 0600 writes."""
 
-    _ALLOWED_OPS: frozenset[str] = frozenset({"focus_app", "click_ax", "scroll", "wait_ui", "say"})
+    # Not cached: typed text, shell, URLs, hotkeys and coordinate input (clicks, drags, drawings), which
+    # depend on what the goal said or where things were.
+    _ALLOWED_OPS: frozenset[str] = frozenset(
+        {"focus_app", "launch_app", "click_ax", "key", "scroll", "wait_ui", "observe", "say", "list_apps", "done"}
+    )
 
     def __init__(self, path: Path):
         self.path = path
