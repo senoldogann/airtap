@@ -357,8 +357,12 @@ class AirtapRuntime:
         fut: asyncio.Future[bool] = loop.create_future()
         self._pending_approvals[req.approval_id] = fut
         self._pending_approval_reqs[req.approval_id] = req
-        await self.broadcast("approval_required", req.model_dump())
+        # The broadcast is inside the try: a STOP that cancels the run while it is being sent must still
+        # remove the approval, or it stays pending for ever and voice "dur" / "iptal" stops working.
         try:
+            await self.broadcast("approval_required", req.model_dump())
+            if not self.control_clients:  # the only phone was dropped while the request went out
+                return False
             return await asyncio.wait_for(fut, timeout=float(req.timeout_s))
         except TimeoutError:
             return False
