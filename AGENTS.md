@@ -47,6 +47,11 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - Local CI, same gates as GitHub: `make ci` (ruff, basedpyright, pytest, Swift builds, iOS build if
   `ios/` changed, gitleaks). `AIRTAP_CI_IOS=1 make ci` forces the iOS build.
 - Test: `.venv/bin/pytest -q` (the real image-model test runs only with `GEMINI_API_KEY` set)
+- Planning eval (speed + plan correctness, raw runs in `evals/runs/`): `.venv/bin/airtap eval-plan -n 3 --spec <spec> ...`;
+  see evals/README.md. Planner changes report its numbers before and after.
+- Planner specs: `gemini:`, `opencode:` (Zen paid), `opencode-go:` (`OPENCODE_GO_API_KEY`), and the
+  subscription CLIs `claude-cli:<model>`, `agy:<model>`, `opencode-free:<model>`
+  (`airtap/engine/cli_providers.py`: unmodified signed-in CLIs, never their tokens).
 - Lint/format: `.venv/bin/ruff check airtap tests`, `.venv/bin/ruff format airtap tests`
 - Type check: `.venv/bin/basedpyright` (0 errors required). pyobjc has no stubs: only files that call
   Quartz/AppKit disable `reportAttributeAccessIssue`, with a reason comment.
@@ -62,8 +67,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 ## Gotchas
 
 - Planner routing lives in `airtap/engine/routing.py`: `gemini-3.5-flash-lite` @minimal for
-  simple goals, `gemini-3.8-flash` @low for complex goals, drift/loop recovery, turn ≥3 and
-  schema repair. 3.8-flash rejects `minimal` thinking (HTTP 400); its default thinking takes 7-10 s.
+  simple goals, `gemini-3.8-flash` @low for goals that need reasoning or an earlier step's result,
+  drift/loop recovery, turn ≥3 and schema repair. Quoted text, file names and field lists do not make
+  a goal complex. 3.8-flash rejects `minimal` thinking (HTTP 400); its default thinking takes 7-10 s.
 - Reflex and planner run in parallel (`orchestrator.handle_goal`); the planner call is cancelled
   on fast-path / clarify. Never make the planner wait for the reflex.
 - `canvas_bounds` is set for almost every window (largest scroll/web area); do not use it as a
@@ -72,8 +78,14 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   sink, the server broadcasts `agent_cursor` in order before any other event, the HUD draws it in a
   click-through panel excluded from screen capture (`AIRTAP_CURSOR_CAPTURE=1` to record demos),
   the iOS app draws it over the stream.
-- After coordinate clicks/drags/draws the daemon puts the user's real pointer back
+- After coordinate clicks/drags/draws/scrolls the daemon puts the user's real pointer back
   (`pointer_get` / `pointer_move`), unless the user moved it meanwhile. Right clicks are not restored.
+  A scroll without a point lands in the middle of `canvas_bounds`, never under the user's pointer.
+- Real-input ordering: a direct AXPress runs at once, HID events later, so the executor waits
+  `HID_SETTLE_S` before an AXPress and `MENU_SETTLE_S` before keys after opening a menu. Text inputs
+  are focused (`AXFocused`), never AXPressed; the daemon types line breaks as Return presses.
+- `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so
+  `ax_changed` sees page-text changes; focus clicks and caret keys never expect a change.
 - Browsers ignore input posted to a background process (`postToPid`); injected events must go to
   the HID tap.
 - Shell edits through heredoc/sed can be blocked by the local guard hook; write scripts to a file

@@ -82,6 +82,10 @@ DANGEROUS_HOTKEYS: frozenset[frozenset[str]] = frozenset(
 
 _MUTATING_OPS: frozenset[str] = frozenset({"click_ax", "click_xy", "double_click", "right_click", "type", "key", "hotkey", "shell"})
 ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
+# Roles whose click only moves keyboard focus.
+EDITABLE_ROLES: frozenset[str] = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"})
+# Roles whose click toggles a state the user can toggle back.
+_TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
 
 
 def is_safe_url(url: str) -> bool:
@@ -105,6 +109,37 @@ def _normalize_hotkey_set(keys: list[str] | None) -> frozenset[str]:
     return frozenset(aliases.get(k.strip().lower(), k.strip().lower()) for k in (keys or []) if k.strip())
 
 
+def inherits_goal_risk(step: MacroStep, resolved_node: AXNode | None) -> bool:
+    """Whether a step takes on the reflex's goal-level risk.
+
+    A goal flagged high-risk ("fill the form and send it") must pause before the step that commits it,
+    not before every keystroke: typing without a newline or Enter, focusing a text field and toggling a
+    checkbox are undone as easily as they are done. Every web-form step paused in the action eval
+    (2026-12-17). The committing step still pauses: it is a click, key, hotkey or shell step that does
+    not match these cases, and keyword, secure-field and terminal rules still apply to every step."""
+    if step.op not in _MUTATING_OPS:
+        return False
+    if step.op == "type":
+        text = step.text or ""
+        return bool(step.enter) or "\n" in text or "\r" in text
+    if step.op == "click_ax" and resolved_node is not None:
+        return resolved_node.role not in (EDITABLE_ROLES - {"AXSecureTextField"}) | _TOGGLE_ROLES
+    return True
+
+
+def keyword_check_applies(step: MacroStep) -> bool:
+    """Whether sensitive keywords ("pay", "delete", "send") in a step can make it risky.
+
+    Keywords mark the control a step acts on. A `say` that repeats the goal, or text typed into a field
+    without submitting it, acts on nothing: "Faturayı öde" (pay the bill) as a to-do item paused the
+    typing and the spoken reply for approval (action eval, 2026-12-17). Typed text that is submitted
+    (Enter or a line break) is still checked."""
+    if step.op == "type":
+        text = step.text or ""
+        return bool(step.enter) or "\n" in text or "\r" in text
+    return step.op in _MUTATING_OPS or step.op == "open_url"
+
+
 def evaluate_step_risk(
     step: MacroStep,
     *,
@@ -116,7 +151,7 @@ def evaluate_step_risk(
     in_canvas: bool = False,
 ) -> tuple[RiskLevel, str]:
     """Return deterministic effective risk (0..2) and human-readable reason."""
-    inherited = int(reflex_risk) if step.op in _MUTATING_OPS else 0
+    inherited = int(reflex_risk) if inherits_goal_risk(step, resolved_node) else 0
     risk: int = max(int(step.risk), inherited)
     reasons: list[str] = []
 
@@ -163,7 +198,7 @@ def evaluate_step_risk(
         step.url or "",
     ]
     inspect_text = " ".join(p for p in inspect_parts if p)
-    if inspect_text:
+    if inspect_text and keyword_check_applies(step):
         for pat in CRITICAL_LABEL_PATTERNS:
             m = pat.search(inspect_text)
             if m:

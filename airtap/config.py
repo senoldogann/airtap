@@ -10,6 +10,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 OPENCODE_BASE_URL = os.environ.get("OPENCODE_BASE_URL", "https://opencode.ai/inference/openai/v1")
+# OpenCode Go subscription: chat-route models only (see docs/landscape.md); needs x-opencode-session.
+OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 DEFAULT_PORT = 8942
 OPENCODE_DEFAULT_MODEL = "deepseek-v4.1-flash-ultra-fast"
 OPENCODE_FREE_MODEL = "deepseek-v4.1-flash-free"
@@ -44,7 +46,7 @@ def estimate_cost_usd(
     completion_tokens: int = 0,
 ) -> float:
     clean = model.strip()
-    for prefix in ("openrouter:", "opencode:", "gemini:", "deepseek:", "ollama:"):
+    for prefix in ("openrouter:", "opencode-go:", "opencode:", "gemini:", "deepseek:", "ollama:"):
         if clean.startswith(prefix):
             clean = clean[len(prefix) :]
             break
@@ -118,6 +120,7 @@ class AirtapConfig(BaseModel):
     # API Keys (loaded from env / .env, never serialized to client)
     gemini_api_key: str | None = None
     opencode_api_key: str | None = None
+    opencode_go_api_key: str | None = None
     deepseek_api_key: str | None = None
     openrouter_api_key: str | None = None
 
@@ -139,6 +142,7 @@ class AirtapConfig(BaseModel):
 
         gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         opencode_key = os.environ.get("OPENCODE_API_KEY")
+        opencode_go_key = os.environ.get("OPENCODE_GO_API_KEY")
         deepseek_key = os.environ.get("DEEPSEEK_API_KEY")
         openrouter_key = os.environ.get("OPENROUTER_API_KEY")
 
@@ -183,6 +187,7 @@ class AirtapConfig(BaseModel):
             smart_planner_spec=smart_planner,
             gemini_api_key=gemini_key,
             opencode_api_key=opencode_key,
+            opencode_go_api_key=opencode_go_key,
             deepseek_api_key=deepseek_key,
             openrouter_api_key=openrouter_key,
         )

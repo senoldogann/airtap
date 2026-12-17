@@ -12,6 +12,7 @@ import Darwin
 import AppKit
 import ApplicationServices
 import Carbon
+import CryptoKit
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -288,6 +289,12 @@ private let interactiveRoles: Set<String> = [
     "AXPopUpButton", "AXComboBox", "AXTab", "AXSlider", "AXRow", "AXCell"
 ]
 
+private let textInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXSecureTextField", "AXComboBox"]
+
+// Text-only roles: not listed as elements, but their text feeds "content_hash" so a step that only
+// changes page text (search results, a reply, a counter) still counts as a UI change.
+private let contentRoles: Set<String> = ["AXStaticText", "AXHeading"]
+
 private let enhancedAppHints: [String] = [
     "chrome", "chromium", "electron", "code", "cursor", "windsurf", "arc", "brave", "edge", "slack", "discord", "notion"
 ]
@@ -385,6 +392,11 @@ final class AXService {
         return (roleStr, label, safeVal, x, y, w, h)
     }
 
+    private func contentHash(_ texts: [String]) -> String {
+        let digest = SHA256.hash(data: Data(texts.joined(separator: "\u{1F}").utf8))
+        return digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+    }
+
     func collectTree(maxNodes: Int = 40) -> [String: Any] {
         let t0 = Date()
         let (sw, sh) = logicalDisplaySize()
@@ -417,6 +429,7 @@ final class AXService {
         }
 
         var elements: [[String: Any]] = []
+        var contentTexts: [String] = []
         var bestCanvas: (area: Int, x: Int, y: Int, w: Int, h: Int)? = nil
         let canvasRoles: Set<String> = ["AXScrollArea", "AXGroup", "AXLayoutArea", "AXImage", "AXWebArea"]
         var queue: [(AXUIElement, Int)] = [(focusedWin, 0)]
@@ -436,6 +449,10 @@ final class AXService {
                 if area < (sw * sh * 98 / 100), (bestCanvas == nil || area > bestCanvas!.area) {
                     bestCanvas = (area, max(0, info.x), max(0, info.y), min(sw - max(0, info.x), info.w), min(sh - max(0, info.y), info.h))
                 }
+            }
+            if contentRoles.contains(info.role) {
+                let text = info.value ?? info.title
+                if !text.isEmpty { contentTexts.append(String(text.prefix(200))) }
             }
             if interactiveRoles.contains(info.role), info.w > 4, info.h > 4 {
                 let isTextInput = (info.role == "AXTextField" || info.role == "AXTextArea" || info.role == "AXSearchField" || info.role == "AXSecureTextField")
@@ -472,6 +489,7 @@ final class AXService {
             "screen_w": sw,
             "screen_h": sh,
             "elements": elements,
+            "content_hash": contentHash(contentTexts),
             "ms": Int(Date().timeIntervalSince(t0) * 1000)
         ]
         if let c = bestCanvas {
@@ -535,6 +553,28 @@ final class AXService {
         let err = AXUIElementCopyElementAtPosition(appInfo.element, Float(x), Float(y), &hitRef)
         guard err == .success, let hitEl = hitRef else {
             return ["ok": false, "reason": "hit_test_empty"]
+        }
+
+        // A text input takes keyboard focus, not AXPress: a <textarea> has no press action, so the walk
+        // below pressed an ancestor and the typed text went nowhere (action eval, 2026-12-17).
+        if textInputRoles.contains(expectedRole) {
+            var node: AXUIElement? = hitEl
+            for _ in 0..<4 {
+                guard let el = node else { break }
+                let info = batchAttributes(el)
+                if info.role == expectedRole {
+                    let fErr = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    if fErr == .success {
+                        return ["ok": true, "method": "AXFocused", "title": info.title, "role": info.role]
+                    }
+                    return ["ok": false, "reason": "focus_failed", "ax_error": fErr.rawValue]
+                }
+                var parentRef: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+                      let p = parentRef else { break }
+                node = (p as! AXUIElement)
+            }
+            return ["ok": false, "reason": "text_input_not_at_point"]
         }
 
         let wantTitle = expectedTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -707,6 +747,23 @@ final class KeyboardDriver {
 
     func typeFast(text: String, enter: Bool) -> [String: Any] {
         let src = CGEventSource(stateID: .privateState)
+        // A line break inside a unicode key event drops the rest of that event's text ("\nHello, wor"
+        // typed only the newline in TextEdit, action eval 2026-12-17): line breaks go as Return presses.
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
+        for (index, line) in lines.enumerated() {
+            if index > 0 {
+                _ = pressHotkey(keys: ["return"])
+                usleep(2000)
+            }
+            postUnicodeChunks(String(line).replacingOccurrences(of: "\r", with: ""), source: src)
+        }
+        if enter {
+            _ = pressHotkey(keys: ["return"])
+        }
+        return ["ok": true, "chars": text.count]
+    }
+
+    private func postUnicodeChunks(_ text: String, source: CGEventSource?) {
         // Chunk on whole grapheme clusters (<= 16 UTF-16 units each chunk) so emoji and
         // combined characters are never split across two key events.
         var chunks: [[UInt16]] = []
@@ -722,8 +779,8 @@ final class KeyboardDriver {
         if !current.isEmpty { chunks.append(current) }
         for chunk in chunks {
             var slice = chunk
-            if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
+            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
                 down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 down.post(tap: .cghidEventTap)
@@ -731,10 +788,6 @@ final class KeyboardDriver {
             }
             usleep(2000)
         }
-        if enter {
-            _ = pressHotkey(keys: ["return"])
-        }
-        return ["ok": true, "chars": text.count]
     }
 }
 
