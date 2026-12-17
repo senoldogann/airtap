@@ -110,6 +110,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   going on the phone (`lib/motion.ts`), and the key bar's sticky ⌃⌥⇧⌘ prefix the next key or typed
   character (`lib/modifiers.ts`). E2E tests drive multi-touch with synthetic PointerEvents and stub
   `setPointerCapture`, which throws for pointers the browser did not create.
+- The phone's backdrop (`frontend/public/backdrop-waves.jpg`) is a user-supplied photo kept out of git; `index.css`
+  draws its colours beneath it, and its bottom colour `#aa9d91` is the Home Screen strip's. The themes differ only in
+  `--glass-tint`, which colours every clear glass.
 - The phone's controls are liquid glass (`frontend/src/components/liquid-glass`, WebGL2): clear glass pictures
   the page from the body down and leaves out fixed boxes' own backgrounds, so the phone's backdrop is painted
   on `#root`. Each glass draws on its own canvas: e2e tests find the live view as `.stage canvas`, its only canvas. Many small
@@ -119,7 +122,8 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   tests; the running server's phone stream went black each time. `kill -9 $(pgrep -x replayd)` cures it
   (launchd restarts it; `launchctl kickstart` is blocked by SIP). Avoid capture tests and rebuilds on the Mac
   while the phone is in use.
-- The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002): one `stream-h264`
+- The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002) in the display's real pixels up to
+  `stream_h264_max_width` (2560; the phone's portrait zoom fits the height, about 2.4x): one `stream-h264`
   daemon process per client, every access unit decoded in order (never drop one; a frame VideoToolbox itself drops in
   real time is skipped, never fatal), a client that falls
   behind is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s; a clean minute

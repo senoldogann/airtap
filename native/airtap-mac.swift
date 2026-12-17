@@ -411,7 +411,10 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                 exit(1)
             }
             let cfg = SCStreamConfiguration()
-            let scale = min(1.0, Double(maxWidth) / Double(max(1, display.width)))
+            // `display.width` is in points (1710 on a 15" Air); the phone zooms the view, so capture in the
+            // display's real pixels, up to `maxWidth`, or zoomed text is upscaled from half its resolution.
+            let pixelWidth = CGDisplayCopyDisplayMode(display.displayID)?.pixelWidth ?? display.width
+            let scale = Double(min(maxWidth, max(pixelWidth, display.width))) / Double(max(1, display.width))
             cfg.width = max(2, Int(Double(display.width) * scale) & ~1)
             cfg.height = max(2, Int(Double(display.height) * scale) & ~1)
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))

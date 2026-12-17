@@ -152,64 +152,56 @@ body:has(.mobile-root),
 /* A Home Screen app with a translucent status bar gets a layout viewport one status bar short of the screen
    (iOS 26, measured 2026-12-17: a 55 pt strip under the page). WebKit draws that strip itself, outside the
    page, in a colour it takes from the page's background colours when the app starts (WebKit bug 301994):
-   the canvas, the body and the page root all carry the backdrop's bottom colour, mobile.html sets it before
-   the first paint, and the backdrop fades into it. */
-html:has(.mobile-root[data-theme="dark"]),
-body:has(.mobile-root[data-theme="dark"]) {
-  background: #272523;
+   the canvas, the body and the page root all carry the backdrop's bottom colour (#aa9d91), and mobile.html
+   sets it before the first paint. */
+html:has(.mobile-root),
+body:has(.mobile-root) {
+  background: #aa9d91;
 }
 
-html:has(.mobile-root[data-theme="light"]),
-body:has(.mobile-root[data-theme="light"]) {
-  background: #dde1e8;
-}
-
-#root:has(.mobile-root[data-theme="dark"]) {
+/* Both themes share one backdrop: soft cream ribbons that the glass bends. The photo is local only
+   (.gitignore); its own colours, sampled top to bottom, lie beneath it. The light theme is a touch brighter. */
+#root:has(.mobile-root) {
   background:
-    linear-gradient(180deg, transparent calc(100% - 140px), #272523 100%),
-    radial-gradient(120% 60% at 50% -10%, rgba(255, 255, 255, 0.1), transparent 60%),
-    linear-gradient(180deg, rgba(8, 8, 10, 0.55) 0%, rgba(8, 8, 10, 0.78) 100%),
-    url('/studio-concrete.jpg') 50% 100% / cover no-repeat,
-    #272523;
-}
-
-/* The photo's top is a smooth ceiling; in portrait, `cover` puts its edge right behind the top bar's glass,
-   which bends it into a blur. Taller than the screen and anchored to the floor, the ceiling stays off screen. */
-@media (orientation: portrait) {
-  #root:has(.mobile-root[data-theme="dark"]) {
-    background-size: auto, auto, auto, auto 114%;
-  }
+    url('/backdrop-waves.jpg') 50% 100% / cover no-repeat,
+    linear-gradient(170deg, #d6cec3 0%, #c0b1a0 28%, #aa9d8e 52%, #aba49d 76%, #aa9d91 100%),
+    #aa9d91;
 }
 
 #root:has(.mobile-root[data-theme="light"]) {
   background:
-    radial-gradient(110% 70% at 15% 0%, rgba(255, 255, 255, 0.95), transparent 60%),
-    radial-gradient(90% 60% at 90% 100%, rgba(170, 182, 200, 0.45), transparent 65%),
-    linear-gradient(160deg, #eef0f4 0%, #dde1e8 100%);
+    linear-gradient(180deg, rgba(255, 252, 247, 0.28), rgba(255, 252, 247, 0.12) calc(100% - 140px), transparent 100%),
+    url('/backdrop-waves.jpg') 50% 100% / cover no-repeat,
+    linear-gradient(170deg, #d6cec3 0%, #c0b1a0 28%, #aa9d8e 52%, #aba49d 76%, #aa9d91 100%),
+    #aa9d91;
 }
 
+/* Dark: smoky warm glass with white type over the cream backdrop. --glass-tint colours every clear glass. */
 .mobile-root[data-theme="dark"] {
-  --glass-fill: rgba(22, 22, 25, 0.55);
+  --glass-tint: #2a2622;
+  --glass-fill: rgba(42, 38, 34, 0.58);
   --glass-line: rgba(255, 255, 255, 0.16);
-  --bg: #0b0b0d;
-  --fg: #f5f5f7;
-  --panel: #1c1c1f;
-  --line: rgba(255, 255, 255, 0.09);
-  --chip: rgba(255, 255, 255, 0.09);
-  --raised: #3a3a3e;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --bg: #1d1a17;
+  --fg: #f7f4ef;
+  --panel: #2e2a26;
+  --line: rgba(255, 255, 255, 0.1);
+  --chip: rgba(255, 255, 255, 0.1);
+  --raised: rgba(255, 255, 255, 0.2);
+  --shadow: 0 14px 36px rgba(52, 40, 28, 0.28);
 }
 
+/* Light: milky warm glass with dark type. */
 .mobile-root[data-theme="light"] {
-  --glass-fill: rgba(255, 255, 255, 0.6);
-  --glass-line: rgba(255, 255, 255, 0.85);
-  --bg: #e9ebef;
-  --fg: #111114;
-  --panel: #ffffff;
-  --line: rgba(17, 17, 20, 0.08);
-  --chip: rgba(17, 17, 20, 0.06);
-  --raised: #ffffff;
-  --shadow: 0 10px 28px rgba(20, 24, 33, 0.12);
+  --glass-tint: #fbf8f3;
+  --glass-fill: rgba(251, 248, 243, 0.62);
+  --glass-line: rgba(255, 255, 255, 0.8);
+  --bg: #f4f0ea;
+  --fg: #1d1a17;
+  --panel: #fbf8f3;
+  --line: rgba(29, 26, 23, 0.08);
+  --chip: rgba(29, 26, 23, 0.07);
+  --raised: rgba(255, 255, 255, 0.9);
+  --shadow: 0 14px 36px rgba(52, 40, 28, 0.16);
 }
 
 .icon-button {
@@ -232,11 +224,12 @@ body:has(.mobile-root[data-theme="light"]) {
   transform: scale(0.94);
 }
 
+/* The Mac's screen lies on the backdrop like a photo on paper: a hairline and a soft warm shadow. */
 .stage {
-  border-radius: 14px;
-  border: 1px solid var(--line);
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
   background: #000;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 24px 60px rgba(52, 40, 28, 0.34), 0 2px 8px rgba(52, 40, 28, 0.18);
 }
 
 /* The look before the glass draws, and without WebGL2: frosted CSS glass. */
@@ -410,14 +403,15 @@ body:has(.mobile-root[data-theme="light"]) {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
 }
 
+/* Sheets are frosted panels: the backdrop shows through blurred, a light line runs along the top edge. */
 .sheet {
-  border-radius: 28px;
-  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  border-radius: 30px;
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
   border: 1px solid var(--glass-line);
-  -webkit-backdrop-filter: blur(30px) saturate(160%);
-  backdrop-filter: blur(30px) saturate(160%);
+  -webkit-backdrop-filter: blur(34px) saturate(150%);
+  backdrop-filter: blur(34px) saturate(150%);
   color: var(--fg);
-  box-shadow: var(--shadow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), var(--shadow);
 }
 
 .segmented {
@@ -436,7 +430,7 @@ body:has(.mobile-root[data-theme="light"]) {
 .segmented button.is-active {
   background: var(--raised);
   opacity: 1;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 
 /* Push-to-talk waves: rings leave the composer while the mic is held; --lvl (0..1, set by the

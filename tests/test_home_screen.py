@@ -32,7 +32,7 @@ def test_home_screen_strip_colour_matches_the_backdrop_bottom(tmp_path: Path) ->
     """iOS 26 draws the strip under a Home Screen app itself, in a colour taken from the page when the app
     starts (WebKit bug 301994): the first paint, theme-color and the manifest all carry the backdrop's bottom
     colour, never the old #0b0b0d that showed as a black strip."""
-    bottom = "#272523"
+    bottom = "#aa9d91"
     page = MOBILE_TEMPLATE.read_text()
     assert f'<meta name="theme-color" content="{bottom}" />' in page
     assert f"html, body {{ background: {bottom}; }}" in page

@@ -22,7 +22,7 @@ import { type MouseButton, type PointerPhase, useDirectGestures } from '@/hooks/
 import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
 import { tokenFromPairingText } from '@/lib/pairing'
 import { loadTtsEnabled, saveTtsEnabled } from '@/lib/spokenResult'
-import { type ZoomAnchor, clampZoom, pointOnCanvas, scrollToAnchor } from '@/lib/zoom'
+import { type ZoomAnchor, clampZoom, fitHeightZoom, followDelta, pointOnCanvas, scrollToAnchor } from '@/lib/zoom'
 import {
   MODIFIERS,
   type ModState,
@@ -54,21 +54,27 @@ function loadControl(): ControlMode {
     return 'ai'
   }
 }
-const CHROME_COLOR: Record<Theme, string> = { dark: '#0b0b0d', light: '#e9ebef' }
+/** The backdrop's bottom colour, under both themes: Safari's bars and the Home Screen app's strip take it. */
+const CHROME_COLOR = '#aa9d91'
 
 /**
- * The composer's and the key strip's glass: smoky on the dark page (a thin white line inside the rim, a
- * darker outline on its edge), the kit's frosted white on the light one.
+ * The composer's and the key strip's glass, tinted by the theme's --glass-tint (index.css): smoky warm glass
+ * with a thin light line inside the rim on the dark theme, milky glass on the light one.
  */
 const BAR_OPTICS: GlassOptics = {
-  saturation: 1.3,
-  dark: { tint: 0.32, tintColor: '#1c1c20', borderColor: '#ffffff', borderAlpha: 0.22, outlineColor: '#000000', outlineAlpha: 0.3 },
+  saturation: 1.15,
+  borderColor: '#ffffff',
+  borderAlpha: 0.5,
+  dark: { tint: 0.56, borderColor: '#ffffff', borderAlpha: 0.2, outlineColor: '#000000', outlineAlpha: 0.12 },
 }
-const BAR_TINT = 0.62
+const BAR_TINT = 0.55
 /** Round glass buttons: how much tint covers what they bend, on each theme. */
-const BUTTON_TINT: Record<Theme, number> = { dark: 0.24, light: 0.55 }
+const BUTTON_TINT: Record<Theme, number> = { dark: 0.5, light: 0.5 }
 const BAR_BLUR = 10
+/** The zoom button's scale in landscape, where the view already fills the height. */
 const ZOOM_IN_SCALE = 1.85
+/** A zoomed view follows the agent's or the trackpad's pointer once it comes this close (share of the view) to an edge. */
+const FOLLOW_BAND = 0.18
 
 const loadApprovalSheet = () => import('./ApprovalSheet')
 const ApprovalSheet = lazy(loadApprovalSheet)
@@ -473,14 +479,14 @@ export function MobileApp() {
   // Theme drives the page, Safari's bars and Tailwind's dark variant together.
   useEffect(() => {
     document.documentElement.classList.toggle('dark', !light)
-    document.body.style.backgroundColor = CHROME_COLOR[theme]
+    document.body.style.backgroundColor = CHROME_COLOR
     let meta = document.querySelector('meta[name="theme-color"]')
     if (!meta) {
       meta = document.createElement('meta')
       meta.setAttribute('name', 'theme-color')
       document.head.appendChild(meta)
     }
-    meta.setAttribute('content', CHROME_COLOR[theme])
+    meta.setAttribute('content', CHROME_COLOR)
   }, [theme, light])
 
   const toggleTheme = () => {
@@ -493,16 +499,44 @@ export function MobileApp() {
     }
   }
 
+  // Portrait: the Mac's screen as tall as the space between the bars (about 2.4x on an iPhone), sharp because
+  // the stream carries the Mac's real pixels; it scrolls sideways and follows the pointer. Landscape: 1.85x.
   const toggleZoom = () => {
     if (zoomed) {
       setZoomScale(1)
       return
     }
-    const v = stageRef.current?.getBoundingClientRect()
-    if (!v) return
+    const stage = stageRef.current
+    const canvas = canvasRef.current
+    const main = stage?.parentElement
+    if (!stage || !canvas || !main || !canvas.width || !canvas.height) return
+    const v = stage.getBoundingClientRect()
+    const css = getComputedStyle(main)
+    const stageBorder = v.height - stage.clientHeight
+    const room = main.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom) - stageBorder
+    const scale = isLandscape ? ZOOM_IN_SCALE : fitHeightZoom(room, window.innerWidth, canvas.width, canvas.height)
     const focus = focusRef.current ?? { x: 0.5, y: 0.5 }
-    zoomAt(ZOOM_IN_SCALE, { u: focus.x, v: focus.y, clientX: v.left + v.width / 2, clientY: v.top + v.height / 2 })
+    zoomAt(scale, { u: focus.x, v: focus.y, clientX: v.left + v.width / 2, clientY: v.top + v.height / 2 })
   }
+
+  // A zoomed view keeps the pointer that moves on its own in sight: the agent's while it runs, else the
+  // trackpad's. Once it nears an edge the view glides to put it back in the middle.
+  const { agentCursor, runActive } = air
+  const spotX = trackpad.spot.x
+  const spotY = trackpad.spot.y
+  const followPoint = useMemo(() => {
+    if (runActive && agentCursor && agentCursor.x !== null && agentCursor.y !== null && agentCursor.screen_w > 0 && agentCursor.screen_h > 0)
+      return { u: agentCursor.x / agentCursor.screen_w, v: agentCursor.y / agentCursor.screen_h }
+    if (control === 'trackpad') return { u: spotX, v: spotY }
+    return null
+  }, [runActive, agentCursor, control, spotX, spotY])
+  useEffect(() => {
+    const stage = stageRef.current
+    const canvas = canvasRef.current
+    if (!zoomed || !followPoint || !stage || !canvas) return
+    const { dx, dy } = followDelta(stage.getBoundingClientRect(), canvas.getBoundingClientRect(), followPoint.u, followPoint.v, FOLLOW_BAND)
+    if (dx !== 0 || dy !== 0) stage.scrollBy({ left: dx, top: dy, behavior: 'smooth' })
+  }, [zoomed, followPoint, canvasRef])
 
   const placeTouchAt = (clientX: number, clientY: number) => {
     const canvas = air.canvasRef.current
@@ -712,7 +746,7 @@ export function MobileApp() {
 
         <canvas
           ref={air.attachCanvas}
-          style={zoomed ? { width: `${Math.round(zoomScale * 100)}vw`, maxWidth: 'none', maxHeight: 'none' } : undefined}
+          style={zoomed ? { width: `${(zoomScale * 100).toFixed(2)}vw`, maxWidth: 'none', maxHeight: 'none' } : undefined}
           className={`pointer-events-none block object-contain ${air.hasFrame ? '' : 'hidden'} ${
             zoomed
               ? 'h-auto'
