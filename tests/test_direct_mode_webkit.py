@@ -940,3 +940,119 @@ def test_resting_glass_pointer_redraws_when_the_keyboard_resizes_the_page(server
         sx, sy = page.evaluate(backing)
         assert abs(sx - sy) < 0.02, f"after the resize the frame is stretched: {sx:.2f} x {sy:.2f}"
         browser.close()
+
+
+_CANCELLED_TOUCH_JS = """([x, y]) => {
+    // The system takes a touch (a swipe from the edge): down, then cancel, never up.
+    const el = document.querySelector('.direct-surface')
+    const fire = (type) => el.dispatchEvent(new PointerEvent(type, {
+        pointerId: 21, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true }))
+    fire('pointerdown')
+    fire('pointercancel')
+}"""
+
+
+def test_assistant_mode_pinch_drops_the_first_finger_target_and_a_cancelled_touch_is_no_tap(server_url: str) -> None:
+    """Audit #33: the first finger of a pinch previewed its point as the next command's target, and a touch
+    the system cancelled counted as a tap."""
+    from playwright.sync_api import WebSocket, sync_playwright
+
+    frames: list[dict[str, dict[str, object]]] = []
+
+    def on_ws(ws: WebSocket) -> None:
+        if "/ws/control" in ws.url:
+            ws.on("framesent", lambda payload: frames.append(json.loads(payload)) if isinstance(payload, str) else None)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.on("websocket", on_ws)
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'ai')")
+        page.add_init_script("Element.prototype.setPointerCapture = function () {}")
+        page.goto(server_url)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        page.wait_for_timeout(300)
+        s = page.locator(".stage").bounding_box()
+        assert s is not None
+        x0, y0 = s["x"] + s["width"] * 0.5, s["y"] + s["height"] * 0.5
+
+        i = len(frames)
+        page.evaluate(_PINCH_JS, [x0, y0, 80, x0, y0, 160])
+        page.wait_for_timeout(200)
+        kinds = [str(f["type"]) for f in frames[i:]]
+        assert "touch_preview" in kinds and kinds[-1] == "touch_clear", kinds
+
+        # Now zoomed: a cancelled touch must not pick a target the way a tap does.
+        page.wait_for_timeout(400)
+        i = len(frames)
+        page.evaluate(_CANCELLED_TOUCH_JS, [x0, y0])
+        page.wait_for_timeout(200)
+        assert [f["type"] for f in frames[i:] if f["type"] == "touch_preview"] == []
+        browser.close()
+
+
+def test_landscape_keyboard_keeps_the_key_strip_out_of_the_composer_glass_and_fits_the_shell(server_url: str) -> None:
+    """Audit #33: in landscape the key strip (a glass of its own) was drawn inside the composer's glass, and
+    the layout kept the full screen height while the soft keyboard shrank the shell."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
+        page.set_viewport_size({"width": 852, "height": 393})
+        page.goto(server_url)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        page.get_by_label("Klavye").click()
+        page.wait_for_selector(".key-strip", timeout=2000)
+        assert page.locator("[data-glass-host] [data-glass-host]").count() == 0, "glass inside glass"
+
+        # What the keyboard does to the shell (useAirtap writes the visual viewport's height into --vvh).
+        height = page.evaluate(
+            """() => {
+                const shell = document.querySelector('.mobile-shell')
+                shell.style.setProperty('--vvh', '220px')
+                return shell.firstElementChild.getBoundingClientRect().height
+            }"""
+        )
+        assert abs(height - 220) < 1, height
+        browser.close()
+
+
+def test_agent_cursor_without_webgl_leaves_the_page_working(server_url: str) -> None:
+    """Audit #33: the agent cursor threw when WebGL2 was unavailable, which unmounted the whole page."""
+    from playwright.sync_api import WebSocketRoute, sync_playwright
+
+    routes: list[WebSocketRoute] = []
+
+    def control(ws: WebSocketRoute) -> None:
+        ws.connect_to_server()
+        routes.append(ws)
+
+    def push(message_type: str, payload: dict[str, object]) -> None:
+        routes[-1].send(json.dumps({"type": message_type, "ts_ms": 0, "payload": payload}))
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.add_init_script(
+            """{
+                const getContext = HTMLCanvasElement.prototype.getContext
+                HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+                    if (kind === 'webgl2' && this.classList.contains('agent-cursor')) return null
+                    return getContext.call(this, kind, ...rest)
+                }
+            }"""
+        )
+        page.route_web_socket(re.compile(r".*/ws/control.*"), control)
+        page.goto(server_url)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        page.wait_for_timeout(300)
+        assert routes
+        push("run_accepted", {})
+        event = {"kind": "click", "x": 427.5, "y": 444.8, "path": [], "duration_ms": 0, "label": "", "seq": 1}
+        push("agent_cursor", {**event, "screen_w": 1710, "screen_h": 1112})
+        page.wait_for_timeout(800)
+        assert page.locator(STREAM).count() == 1, "the page must survive a cursor that cannot draw"
+        assert page.locator(AGENT_CURSOR).count() == 0
+        browser.close()
