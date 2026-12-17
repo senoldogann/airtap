@@ -18,7 +18,9 @@ OPENCODE_FREE_MODEL = "deepseek-v4.1-flash-free"
 GEMINI_DECISION_MODEL = "gemini-decision-2"
 GEMINI_PLANNER_MODEL = "gemini-3.5-flash-lite"
 GEMINI_SMART_PLANNER_MODEL = "gemini-3.8-flash"
-GEMINI_LIVE_MODEL = "gemini-4-live"
+# Push-to-talk transcription (docs/decisions/0001-voice-push-to-talk-transcribe.md). Listed by the
+# live models API but undocumented; the documented gemini-transcribe-live-1 is ~50 ms slower (p50).
+GEMINI_TRANSCRIBE_MODEL = "gemini-3.5-transcribe-live"
 DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -115,7 +117,7 @@ class AirtapConfig(BaseModel):
     # Smart lane for complex goals / recovery (see airtap.engine.routing). Equal to planner_spec
     # when the user pinned a planner or no Gemini key exists, which disables routing.
     smart_planner_spec: str = "auto"
-    live_model: str = GEMINI_LIVE_MODEL
+    transcribe_model: str = GEMINI_TRANSCRIBE_MODEL
 
     # API Keys (loaded from env / .env, never serialized to client)
     gemini_api_key: str | None = None
@@ -190,6 +192,7 @@ class AirtapConfig(BaseModel):
             opencode_go_api_key=opencode_go_key,
             deepseek_api_key=deepseek_key,
             openrouter_api_key=openrouter_key,
+            transcribe_model=os.environ.get("AIRTAP_TRANSCRIBE_MODEL", GEMINI_TRANSCRIBE_MODEL),
         )
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         return cfg
@@ -214,7 +217,8 @@ class AirtapConfig(BaseModel):
             "decider_model": self.decider_model,
             "planner_model": self.planner_spec,
             "smart_planner_model": self.effective_smart_planner_spec,
-            "live_model": self.live_model if self.live_voice_available else "browser-stt",
+            # Wire name kept for clients; the value is the transcription model.
+            "live_model": self.transcribe_model if self.live_voice_available else "browser-stt",
             "live_voice_available": self.live_voice_available,
             "stream_fps": self.stream_fps,
         }

@@ -1712,6 +1712,8 @@
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      // Opens the utterance on the Mac; the next tap (audio_end) sends it.
+      sendCtrl("voice_start", {});
       micCtx = preCtx;
       if (micCtx.state === "suspended") await micCtx.resume();
       const blobUrl = URL.createObjectURL(new Blob([PCM_WORKLET_CODE], { type: "application/javascript" }));
@@ -1731,7 +1733,7 @@
           firstChunk = false;
           voiceOrb.classList.add("listening");
           setAtmosphere("listening");
-          showRibbon("Gemini Live dinliyor...", true);
+          showRibbon("Dinliyorum — bitirince mikrofona tekrar dokun", true);
         }
         document.documentElement.style.setProperty("--lvl", String(Math.min(1, rms * 5.0).toFixed(3)));
         sendCtrl("audio_chunk", { pcm_b64: abToBase64(pcm), sample_rate: 16000 });
@@ -1748,6 +1750,8 @@
   }
 
   function stopLivePcmVoice() {
+    // Ends the utterance: the server transcribes it and runs the transcript.
+    if (listening) sendCtrl("audio_end", {});
     listening = false;
     voiceOrb.classList.remove("listening");
     if (!runActive) setAtmosphere("idle");

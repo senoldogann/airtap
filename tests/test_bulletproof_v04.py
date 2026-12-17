@@ -4,7 +4,6 @@ Verifies:
 1. Zombie WebSocket explicit close (code 1013) on send failure/timeout
 2. TTS audio isolation (audio_b64 sent ONLY to mic owner, captions to desktop/HUD)
 3. App-level ping -> pong heartbeats on /ws/control & /ws/stream
-4. GeminiLiveBridge tool-call pause gate (1008 prevention), VAD tuning, and resume handle persistence
 5. Cloudflared HTTP/2 flag (--protocol http2)
 6. MacroPlanner automatic schema self-repair (1 retry on ValidationError)
 7. Multi-turn visual drawing agent loop (list_apps -> launch_app -> observe -> draw_path in canvas_norm -> done)
@@ -25,7 +24,6 @@ from fastapi.testclient import TestClient
 
 from airtap.config import AirtapConfig
 from airtap.engine.decision import DecisionGate
-from airtap.engine.live import GeminiLiveBridge
 from airtap.engine.orchestrator import AgentOrchestrator
 from airtap.engine.planner import MacroPlanner, RoutineCache
 from airtap.models import AXNode, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision
@@ -34,7 +32,7 @@ from airtap.os.perception import AXInspector, ScreenCapture
 from airtap.server.app import AirtapRuntime, create_app
 
 
-async def test_zombie_websocket_closed_with_1013_and_audio_routed_only_to_mic_owner(tmp_path: Path) -> None:
+async def test_zombie_websocket_closed_with_1013(tmp_path: Path) -> None:
     cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
     cfg.data_dir = tmp_path
     runtime = AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8942")
@@ -68,12 +66,7 @@ async def test_zombie_websocket_closed_with_1013_and_audio_routed_only_to_mic_ow
     runtime.control_clients.update({hung_ctrl, phone_ws, desktop_ws})  # type: ignore[arg-type]
     runtime.stream_clients.add(hung_stream)  # type: ignore[arg-type]
 
-    # Broadcast assistant TTS audio targeting ONLY phone_ws
-    await runtime.broadcast(
-        "assistant_say",
-        {"text": "Tamam açıyorum", "audio_b64": "AAAA"},
-        audio_only_ws=phone_ws,  # type: ignore[arg-type]
-    )
+    await runtime.broadcast("assistant_say", {"text": "Tamam açıyorum", "audio_b64": None})
     await runtime._broadcast_frame(b"\xff\xd8FRAME", "image/jpeg")
     await asyncio.sleep(0.05)
 
@@ -81,11 +74,8 @@ async def test_zombie_websocket_closed_with_1013_and_audio_routed_only_to_mic_ow
     assert hung_stream not in runtime.stream_clients
     assert closed_codes.count(1013) == 2
 
-    assert len(phone_msgs) == 1
-    assert phone_msgs[0]["payload"]["audio_b64"] == "AAAA"
-    assert len(desktop_msgs) == 1
-    assert desktop_msgs[0]["payload"]["audio_b64"] is None
-    assert desktop_msgs[0]["payload"]["text"] == "Tamam açıyorum"
+    assert [m["payload"]["text"] for m in phone_msgs] == ["Tamam açıyorum"]
+    assert [m["payload"]["text"] for m in desktop_msgs] == ["Tamam açıyorum"]
 
 
 def test_control_and_stream_ping_pong_heartbeats(tmp_path: Path) -> None:
@@ -115,48 +105,6 @@ def test_control_and_stream_ping_pong_heartbeats(tmp_path: Path) -> None:
                     got_pong = True
                     break
             assert got_pong is True
-
-
-async def test_live_bridge_tool_call_pause_gate_vad_and_resume_handle() -> None:
-    sent: list[dict[str, Any]] = []
-
-    class _FakeWS:
-        async def send(self, payload: str) -> None:
-            sent.append(json.loads(payload))
-
-        async def close(self) -> None:
-            pass
-
-    bridge = GeminiLiveBridge(
-        api_key="test-key",
-        on_dispatch_goal=lambda _g: asyncio.sleep(0, result={"status": "accepted"}),
-        on_assistant_output=lambda _t, _a: asyncio.sleep(0),
-    )
-
-    # 1. Verify natural VAD tuning and sessionResumption handle inclusion
-    bridge._resume_handle = "resume_token_xyz"
-    setup = bridge._build_setup_msg()["setup"]
-    vad = setup["realtimeInputConfig"]["automaticActivityDetection"]
-    assert vad["startOfSpeechSensitivity"] == "START_SENSITIVITY_LOW"
-    assert vad["endOfSpeechSensitivity"] == "END_SENSITIVITY_LOW"
-    assert vad["prefixPaddingMs"] == 250
-    assert vad["silenceDurationMs"] == 750
-    assert setup["sessionResumption"] == {"handle": "resume_token_xyz"}
-
-    # 2. Verify toolCall in-flight gate suppresses realtimeInput audio/video (prevents 1008)
-    bridge._ws = _FakeWS()
-    bridge._connected = True
-    bridge._tool_call_in_flight = True
-    await bridge.send_audio_pcm("AAAA")
-    await bridge.send_screen_frame("BBBB")
-    await bridge.send_audio_end()
-    assert sent == []
-
-    # 3. Once toolResponse completes, realtimeInput flows normally again
-    bridge._tool_call_in_flight = False
-    await bridge.send_audio_pcm("CCCC")
-    assert len(sent) == 1
-    assert sent[0]["realtimeInput"]["audio"]["data"] == "CCCC"
 
 
 def test_quick_tunnel_enables_http2_protocol(monkeypatch: pytest.MonkeyPatch) -> None:

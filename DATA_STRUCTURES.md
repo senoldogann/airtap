@@ -163,7 +163,14 @@ All messages over `/ws/control` use a typed envelope:
 - `approval_response`: `{"approval_id": "str", "approved": bool}`
 - `stop`: `{"reason": "user_stop"}` (also available via `POST /api/stop?token=...`)
 - `set_mode`: `{"dry_run": bool, "fps": int}`
-- `audio_chunk`: `{"pcm_b64": "str", "sample_rate": 16000}` (40ms phase-continuous AudioWorklet chunks → Gemini Live)
+- `voice_start`: `{}`. Mic button pressed: opens one push-to-talk utterance owned by this
+  connection. A second connection pressing while one is recording gets `voice_state` error.
+- `audio_chunk`: `{"pcm_b64": "str", "sample_rate": 16000}`. 16 kHz 16-bit mono PCM, ~40 ms per
+  chunk, in order, between `voice_start` and `audio_end`; chunks outside an open utterance are
+  ignored. Nothing inside an utterance is dropped; recording stops at 60 s.
+- `audio_end`: `{}`. Button released: the utterance is transcribed (`gemini-3.5-transcribe-live`)
+  and its final text runs as a `command` with `source: voice`. Holds under 250 ms run nothing.
+  See docs/decisions/0001-voice-push-to-talk-transcribe.md.
 
 ### Server → Client Events
 - `hello`: `{"hostname", "pairing_url", "screen_w", "screen_h", "esc_armed", "pending_approvals", "dry_run", "allow_live_mode", "planner_model", "decider_model", "live_voice_available", "demo_mode"}`
@@ -173,9 +180,14 @@ All messages over `/ws/control` use a typed envelope:
 - `plan_started`: `{"plan_id", "goal", "summary", "lane", "steps": [...]}`
 - `step_update`: `{"plan_id", "step_id", "status": "running|done|paused|skipped|failed|aborted", "detail": str, "duration_ms": int}`
 - `approval_required`: `{"approval_id", "plan_id", "step_id", "title", "detail", "risk": 2, "op": str, "timeout_s": 45}`
-- `assistant_say`: `{"text": str, "audio_b64": str | null}`
-- `assistant_interrupted`: `{}` (flushes 24kHz mobile playback queue for instant barge-in)
-- `user_heard`: `{"text": str}` (live input transcription caption)
+- `assistant_say`: `{"text": str, "audio_b64": str | null}` (`audio_b64` is always null today:
+  voice replies are not spoken)
+- `assistant_interrupted`: `{}` (flushes the mobile playback queue; not sent today)
+- `user_heard`: `{"text": str, "final": bool}`. `final: false` is a caption while the user is still
+  talking; `final: true` is the transcript that is about to run.
+- `voice_state`: `{"state": "error", "detail": str}`, sent to the talking phone when nothing runs:
+  no speech heard, another phone is talking, transcription failed or timed out (3 s after
+  release), or voice is unavailable (no `GEMINI_API_KEY`, demo mode).
 - `run_finished`: `{"plan_id", "status": "completed|aborted|denied|failed|needs_clarification|dry_run_done", "total_ms": int, "total_cost_usd": float, "saved_routine": bool, "error?": str}`
 
 ### Binary Screen Stream (`/ws/stream`)

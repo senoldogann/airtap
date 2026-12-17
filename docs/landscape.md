@@ -28,6 +28,8 @@ Checked 2026-12-17. Every entry carries its source; re-check before relying on i
 |---|---|---|
 | Gemini 3.5 Flash built-in computer use | Since 2026-06-24 computer use is a built-in tool of the main Flash model, with configurable confirmation for sensitive actions; no new benchmark scores published | [Google](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-computer-use-gemini-3-5-flash/) |
 | Gemini model IDs we use | Verified against the live API on 2026-12-16 with `models_probe`, not from memory: 3.5-flash-lite (fast lane), 3.8-flash (smart lane; rejects `minimal` thinking) | measured, see AGENTS.md |
+| Gemini Live transcription | Live models list on 2026-12-17 includes `gemini-3.5-transcribe-live` and `gemini-transcribe-live-1`; only the latter is documented. Setup takes `inputAudioTranscription.languageCodes` (empty = auto-detect over 88 languages), `customVocabulary`, `mode` VERBATIM/SMART. Sessions: "continuous streaming for up to 10 minutes"; we saw an idle close at 60 s. Measured push-to-talk latency in decision 0001 (3.5: p50 ~265 ms; live-1: ~315 ms) | [Live transcribe](https://aistudio.google.com/docs/live-api/live-transcribe), [session management](https://aistudio.google.com/docs/live-api/session-management) (read 2026-12-17) |
+| Apple on-device speech (macOS 26.6) | `SpeechTranscriber` has no Turkish locale; `DictationTranscriber` does (asset install), measured 7/10 on Turkish commands | measured 2026-12-17, decision 0001 |
 
 ## Subscriptions as model sources (checked 2026-12-17)
 

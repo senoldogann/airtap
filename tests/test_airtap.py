@@ -497,26 +497,3 @@ async def test_yolo_mode_skips_approvals_only_in_live_mode() -> None:
     assert approval_called is False
     assert res.completed_steps == 1
     assert res.denied_by_user is False
-
-
-async def test_live_bridge_sends_vad_config_and_audio_stream_end() -> None:
-    from airtap.engine.live import GeminiLiveBridge
-
-    sent: list[dict] = []
-
-    class _FakeWS:
-        async def send(self, payload: str) -> None:
-            sent.append(json.loads(payload))
-
-        async def close(self) -> None:
-            pass
-
-    bridge = GeminiLiveBridge(
-        api_key="test-key",
-        on_dispatch_goal=lambda _g: asyncio.sleep(0, result={"status": "accepted"}),
-        on_assistant_output=lambda _t, _a: asyncio.sleep(0),
-    )
-    bridge._ws = _FakeWS()
-    bridge._connected = True
-    await bridge.send_audio_end()
-    assert sent == [{"realtimeInput": {"audioStreamEnd": True}}]

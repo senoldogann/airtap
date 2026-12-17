@@ -410,6 +410,10 @@ final class VoiceEngine: ObservableObject {
 
     private let core = AudioCore()
     private var starting = false
+    /// True while the finger is on the mic button (push-to-talk).
+    private var holding = false
+    /// Keeps recording this long after release so the last syllable is not cut off.
+    private let releaseTail: Duration = .milliseconds(150)
 
     init() {
         core.onChunk = { [weak self] b64 in
@@ -438,42 +442,47 @@ final class VoiceEngine: ObservableObject {
         }
     }
 
-    func toggle() {
-        if listening {
-            stopMic()
-        } else {
-            Task { await startMic() }
+    /// Finger down on the mic: one utterance starts. Release ends it and the Mac runs the transcript.
+    func beginHold() {
+        holding = true
+        Task { await startMic() }
+    }
+
+    /// Finger up. A short tail keeps capturing; pressing again within it continues the same utterance.
+    func endHold() {
+        holding = false
+        guard listening || starting else { return }
+        Task { [releaseTail] in
+            try? await Task.sleep(for: releaseTail)
+            if !self.holding { self.stopMic() }
         }
     }
 
     func startMic() async {
         guard !starting, !listening else { return }
-        starting = true
-        defer { starting = false }
 
-        let granted: Bool
         switch AVAudioApplication.shared.recordPermission {
         case .granted:
-            granted = true
+            break
         case .denied:
-            granted = false
+            permissionDenied = true
+            return
         case .undetermined:
+            // The prompt takes over the touch, so this press only asks; the next press records.
             // The async API resumes on our actor; the callback variant fires on a background
             // thread and crashed Swift 6's main-actor check on the first permission prompt.
-            granted = await AVAudioApplication.requestRecordPermission()
+            permissionDenied = !(await AVAudioApplication.requestRecordPermission())
+            return
         @unknown default:
-            granted = false
-        }
-
-        guard granted else {
             permissionDenied = true
-            listening = false
             return
         }
         permissionDenied = false
         lastError = nil
 
-        // Pre-warm Gemini Live on the Mac while the audio engine spins up.
+        starting = true
+        defer { starting = false }
+        // Opens the utterance on the Mac (and its transcription session) while the engine spins up.
         onVoiceStart?()
 
         let (ok, errMsg): (Bool, String?) = await withCheckedContinuation { cont in
@@ -481,10 +490,16 @@ final class VoiceEngine: ObservableObject {
                 cont.resume(returning: (ok, msg))
             }
         }
-        listening = ok
-        if !ok {
+        guard ok else {
+            listening = false
             lastError = errMsg ?? "Mikrofon başlatılamadı"
             onAudioEnd?()  // balance the voice_start already sent
+            return
+        }
+        listening = true
+        if !holding {
+            // Released while the engine was starting: end the utterance right away.
+            stopMic()
         }
     }
 

@@ -8,6 +8,7 @@ private struct VoiceOrbButton: View {
     var diameter: CGFloat = 58
     var onDenied: () -> Void
     var onStatus: (String) -> Void
+    @State private var pressed = false
 
     var body: some View {
         ZStack {
@@ -17,30 +18,42 @@ private struct VoiceOrbButton: View {
                     .frame(width: diameter + 10, height: diameter + 10)
                     .scaleEffect(1.0 + voice.micLevel * 0.24)
             }
-            Button {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                voice.toggle()
-            } label: {
-                Image(systemName: voice.listening ? "mic.fill" : "mic")
-                    .font(.system(size: diameter * 0.36, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: diameter, height: diameter)
-                    .liquidGlass(
-                        in: Circle(),
-                        tint: voice.speechDetected
-                            ? Color.green.opacity(0.54)
-                            : (voice.listening ? Color.white.opacity(0.22) : Color.black.opacity(0.32))
-                    )
-                    .scaleEffect(1.0 + voice.micLevel * 0.13)
-            }
-            .buttonStyle(.plain)
+            Image(systemName: voice.listening ? "mic.fill" : "mic")
+                .font(.system(size: diameter * 0.36, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .liquidGlass(
+                    in: Circle(),
+                    tint: voice.speechDetected
+                        ? Color.green.opacity(0.54)
+                        : (voice.listening ? Color.white.opacity(0.22) : Color.black.opacity(0.32))
+                )
+                .scaleEffect((pressed ? 1.12 : 1.0) + voice.micLevel * 0.13)
+                .contentShape(Circle())
+                // Push-to-talk: finger down starts the utterance, finger up sends it.
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in
+                            guard !pressed else { return }
+                            pressed = true
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            voice.beginHold()
+                        }
+                        .onEnded { _ in
+                            pressed = false
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            voice.endHold()
+                        }
+                )
+                .accessibilityLabel("Konuşmak için basılı tut")
+                .accessibilityAddTraits(.isButton)
         }
         .animation(.easeOut(duration: 0.08), value: voice.micLevel)
         .onChange(of: voice.permissionDenied) { _, denied in
             if denied { onDenied() }
         }
         .onChange(of: voice.listening) { _, on in
-            onStatus(on ? "Dinliyorum — konuşabilirsin" : "Mikrofon kapatıldı")
+            onStatus(on ? "Dinliyorum — bırakınca gönderilir" : "Gönderildi")
         }
         .onChange(of: voice.lastError) { _, err in
             if let err, !err.isEmpty { onStatus("Ses hatası: \(err)") }

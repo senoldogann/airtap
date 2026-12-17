@@ -115,7 +115,7 @@ def _launch(cfg: AirtapConfig, open_desktop: bool, *, requested_live: bool = Fal
         Panel.fit(
             f"[bold white]Airtap[/bold white]  {mode_label}\n"
             f"[dim]Decider:[/dim] {cfg.decider_model}   [dim]Planner:[/dim] {cfg.planner_spec}\n"
-            f"[dim]Voice:[/dim]   {cfg.live_model if cfg.live_voice_available else 'Browser STT / Text'}\n\n"
+            f"[dim]Voice:[/dim]   {cfg.transcribe_model if cfg.live_voice_available else 'Browser STT / Text'}\n\n"
             f"[bold]Phone (scan QR):[/bold]  {runtime.pairing_url}\n"
             f"[bold]macOS HUD:[/bold]        {runtime.desktop_url}\n\n"
             f"{qr_ascii}",

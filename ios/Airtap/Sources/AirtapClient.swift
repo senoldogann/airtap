@@ -406,8 +406,9 @@ final class AirtapClient: ObservableObject {
                 flashRibbon(txt, persist: false)
             }
         case "voice_state":
-            if let st = p["state"] as? String, st == "reconnecting" {
-                flashRibbon("Ses oturumu yenileniyor...", persist: false)
+            if let st = p["state"] as? String, st == "error", let detail = p["detail"] as? String, !detail.isEmpty {
+                flashRibbon(detail, persist: false)
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         case "run_finished":
             runActive = false
