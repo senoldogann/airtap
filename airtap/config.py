@@ -111,6 +111,9 @@ class AirtapConfig(BaseModel):
     stream_quality: int = 72
     # H.264 live view (decision 0002): a still screen costs almost nothing, so this caps motion only.
     stream_h264_bitrate: int = 5_000_000
+    # The phone zooms its H.264 view (fit to height in portrait), so it gets real pixels, not points: a 15" Air's
+    # 2560 px panel. Measured 2026-12-17: +24 % edge energy at the phone's scale vs 1710, same keyframe size.
+    stream_h264_max_width: int = 2560
 
     # Pairing security
     pair_token: str = Field(default_factory=lambda: secrets.token_urlsafe(18))

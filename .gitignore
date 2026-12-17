@@ -22,3 +22,6 @@ frontend/node_modules/
 # OS / editors
 .DS_Store
 *.log
+
+# A user-supplied wallpaper of unknown licence: served locally, never committed (index.css draws its colours beneath it)
+frontend/public/backdrop-waves.jpg

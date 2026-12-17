@@ -572,6 +572,54 @@ def test_pinch_zooms_about_the_fingers_up_to_ten_times_and_the_button_zooms_into
         browser.close()
 
 
+def test_portrait_zoom_fills_the_height_unstretched_and_follows_the_trackpad_pointer(server_url: str) -> None:
+    """In portrait the zoom button makes the Mac's screen as tall as the room between the bars, at its own
+    aspect ratio, scrolling sideways only; a trackpad pointer moved toward the edge scrolls the view after it."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'trackpad')")
+        page.goto(server_url)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        page.wait_for_timeout(500)
+        page.get_by_label("Yakınlaştır").click()
+        page.wait_for_timeout(400)
+        fit = page.evaluate(
+            """() => {
+                const c = document.querySelector('.stage canvas')
+                const s = document.querySelector('.stage')
+                const r = c.getBoundingClientRect()
+                return { cw: r.width, ch: r.height, fw: c.width, fh: c.height,
+                         room: s.clientHeight, sw: s.scrollWidth, cw2: s.clientWidth, sh: s.scrollHeight }
+            }"""
+        )
+        assert fit["room"] - 3 <= fit["ch"] <= fit["room"], fit  # as tall as the room, never taller
+        assert abs(fit["cw"] / fit["ch"] - fit["fw"] / fit["fh"]) < 0.01, fit  # not stretched
+        assert fit["sh"] <= fit["room"] + 1, fit  # no vertical scrolling
+        assert fit["sw"] > fit["cw2"] * 2, fit  # it scrolls sideways
+
+        # The pointer starts in the middle (the demo has no real pointer); moved right past the band, the view follows.
+        before = page.evaluate("document.querySelector('.stage').scrollLeft")
+        box = page.locator(".stage").bounding_box()
+        assert box is not None
+        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.move(cx, cy)
+        page.mouse.down()
+        page.mouse.move(cx + 150, cy, steps=30)
+        page.mouse.up()
+        page.wait_for_timeout(900)
+        after = page.evaluate(
+            """() => {
+                const s = document.querySelector('.stage')
+                return { left: s.scrollLeft, view: s.getBoundingClientRect().toJSON() }
+            }"""
+        )
+        assert after["left"] > before + 20, (before, after)
+        browser.close()
+
+
 _SWIPE_JS = """async ([fingers, x0, y0, dx, dy, steps, stepMs]) => {
     // `fingers` synthetic touches 40 px apart, moved together by (dx, dy) in `steps` steps, then lifted.
     const el = document.querySelector('.direct-surface')
