@@ -285,3 +285,75 @@ def test_deictic_touch_dry_run_latency_under_150ms() -> None:
     p95_ms = ordered[max(1, math.ceil(0.95 * len(ordered))) - 1]
     assert p50_ms < 150.0, f"p50 too high: {p50_ms:.3f} ms"
     assert p95_ms < 150.0, f"p95 too high: {p95_ms:.3f} ms"
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "click Settings",
+        "tap Cancel",
+        "click Save button",
+        "press Enter",
+        "click Files changed",
+        "Settings'e tıkla",
+    ],
+)
+def test_named_click_targets_with_stale_touch_do_not_hijack_touch(goal: str) -> None:
+    snap = _sample_snapshot()
+    touch = _resolved_touch("#1", "Note body")
+    assert _try_local_instant_plan(goal, snap, touch, None) is None
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "click this",
+        "click here",
+        "click that",
+        "click it",
+        "tap this",
+        "tap here",
+        "tap that",
+        "tap it",
+        "press this",
+        "press here",
+        "click",
+        "tap",
+        "buraya tıkla",
+        "buraya tikla",
+        "buna tıkla",
+        "buna tikla",
+        "şuna tıkla",
+        "suna tıkla",
+        "şuna tikla",
+        "suna tikla",
+        "bunu tıkla",
+        "bunu tikla",
+        "şunu tıkla",
+        "sunu tıkla",
+        "şunu tikla",
+        "sunu tikla",
+        "buraya bas",
+        "buna bas",
+        "şuna bas",
+        "suna bas",
+        "tıkla",
+        "tikla",
+        "bas",
+        "seç",
+        "sec",
+    ],
+)
+def test_direct_click_deictic_and_bare_commands_with_resolved_touch(goal: str) -> None:
+    snap = _sample_snapshot()
+    touch = _resolved_touch("#1", "Note body")
+    plan = _try_local_instant_plan(goal, snap, touch, None)
+    assert plan is not None
+    assert plan.lane == "instant_1click"
+    assert plan.model == "local-touch-fastpath"
+    assert len(plan.steps) == 1
+    step = plan.steps[0]
+    assert step.op == "click_ax"
+    assert step.ax_id == "#1"
+    assert step.ax_fingerprint == "fp-1"
+    assert step.risk == 0
