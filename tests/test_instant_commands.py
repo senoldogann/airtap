@@ -163,6 +163,23 @@ async def test_orchestrator_repeat_and_negative_fallback_in_demo_mode(tmp_path: 
     assert "demo" in await run_and_collect_models("README.md aç")
 
 
+async def _measure_first_step_ms(orch: AgentOrchestrator, phrase: str) -> float:
+    async def approve(_req: ApprovalRequest) -> bool:
+        return True
+
+    first_step_ms: float | None = None
+    t0 = time.perf_counter()
+
+    async def record_emit(event_type: str, _payload: dict[str, object]) -> None:
+        nonlocal first_step_ms
+        if event_type == "step_update" and first_step_ms is None:
+            first_step_ms = (time.perf_counter() - t0) * 1000.0
+
+    await orch.handle_goal(goal=phrase, touch=None, emit=record_emit, request_approval=approve)
+    assert first_step_ms is not None
+    return first_step_ms
+
+
 async def test_instant_commands_reach_first_executor_step_under_150ms(tmp_path: Path) -> None:
     cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
     cfg.data_dir = tmp_path
@@ -173,29 +190,10 @@ async def test_instant_commands_reach_first_executor_step_under_150ms(tmp_path: 
     executor = SpeculativeExecutor(inspector, dry_run=True, step_pacing_ms=0)
     orch = AgentOrchestrator(cfg, screen, inspector, decider, planner, executor, RoutineCache(tmp_path / "r.json"))
 
-    async def approve(_req: ApprovalRequest) -> bool:
-        return True
-
-    async def noop_emit(_event_type: str, _payload: dict[str, object]) -> None:
-        return None
-
-    await orch.handle_goal(goal="aşağı kaydır", touch=None, emit=noop_emit, request_approval=approve)
+    await _measure_first_step_ms(orch, "aşağı kaydır")
 
     for phrase in ("geri", "go back, please.", "bu sekmeyi kapat", "Safari'ye geç", "tekrar", "again"):
-        samples: list[float] = []
-        for _ in range(50):
-            first_step_ms: float | None = None
-            t0 = time.perf_counter()
-
-            async def record_emit(event_type: str, _payload: dict[str, object]) -> None:
-                nonlocal first_step_ms
-                if event_type == "step_update" and first_step_ms is None:
-                    first_step_ms = (time.perf_counter() - t0) * 1000.0
-
-            await orch.handle_goal(goal=phrase, touch=None, emit=record_emit, request_approval=approve)
-            assert first_step_ms is not None
-            samples.append(first_step_ms)
-
+        samples = [await _measure_first_step_ms(orch, phrase) for _ in range(50)]
         assert _percentile_ms(samples, 95) < 150.0, f"{phrase!r} p95 exceeded 150 ms: {_percentile_ms(samples, 95):.2f} ms"
         assert isinstance(orch._last_instant_plan, MacroPlan)
         assert all(isinstance(step, MacroStep) for step in orch._last_instant_plan.steps)
