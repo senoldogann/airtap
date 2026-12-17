@@ -117,7 +117,12 @@ _CLICK_LABEL_RE = re.compile(
 _GENERIC_CLICK_TARGETS: frozenset[str] = frozenset({"buna", "bunu", "buraya", "şuna", "suna", "oraya", "this", "here", "that", "it"})
 _LABEL_PUNCT_RE = re.compile(r"[^\w\sçğıöşü]", re.I)
 _DIRECT_CLICK_GOAL_RE = re.compile(
-    r"^(?:click\s+.+|tap\s+.+|buraya\s+tıkla|buna\s+tıkla|tıkla|tikla|bas|seç|sec)$",
+    r"^(?:"
+    r"(?:click|tap)(?:\s+(?:this|here|that|it))?"
+    r"|press\s+(?:this|here)"
+    r"|(?:buraya|buna|bunu|şuna|suna|şunu|sunu)\s+(?:tıkla|tikla|bas)"
+    r"|tıkla|tikla|bas|seç|sec"
+    r")$",
     re.I,
 )
 _MULTI_STEP_CONJUNCTION_RE = re.compile(r"\b(ve|sonra|yaz|ara|and|then|type|search|with)\b", re.I)
@@ -460,8 +465,8 @@ def _try_local_instant_plan(
         if deictic_plan is not None:
             return deictic_plan
 
-    # 1b. Explicit Phone Touch-to-Click ("Tıkla" button or single-word click)
-    if touch is not None and (not cleaned or (_DIRECT_CLICK_GOAL_RE.match(cleaned) and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned))):
+    # 1b. Explicit Phone Touch-to-Click ("Tıkla" button or deictic/bare click)
+    if touch is not None and (not cleaned or (_DIRECT_CLICK_GOAL_RE.match(low) and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned))):
         if touch.resolved_ax_id:
             node = next((e for e in snap.elements if e.id == touch.resolved_ax_id), None)
             label = (node.title if node else touch.resolved_label) or touch.resolved_ax_id
