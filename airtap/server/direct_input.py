@@ -125,18 +125,45 @@ class DirectInput:
         self._pending: deque[DirectEvent] = deque()
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        # A press submitted with no release after it yet: what `release_open_press` lets go of.
+        self._open_press: DirectPointer | None = None
+        # A press the daemon performed with no release after it: the button the Mac holds down now.
+        self._held: DirectPointer | None = None
 
     def submit(self, event: DirectEvent) -> None:
+        if isinstance(event, DirectPointer) and event.phase == "press":
+            self._open_press = event
+        elif isinstance(event, DirectPointer) and event.phase == "release":
+            self._open_press = None
         self._pending.append(event)
         self._wake.set()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run())
 
+    def release_open_press(self) -> bool:
+        """Queue the release of a press the phone never released; whether there was one.
+
+        The phone's release can be lost (the socket dropped, the run was stopped, the mode switched to
+        dry run, which refuses direct input): the Mac then keeps the button down and every later
+        pointer move drags."""
+        press = self._open_press
+        if press is None:
+            return False
+        self.submit(press.model_copy(update={"phase": "release"}))
+        return True
+
     async def close(self) -> None:
+        """Stop sending; a button the Mac still holds is released first-hand."""
         if self._task is not None and not self._task.done():
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        held = self._held
+        if held is not None:
+            try:
+                await self._send(held.model_copy(update={"phase": "release"}))
+            except DirectInputError as exc:
+                logger.warning("held button not released at shutdown", extra={"reason": str(exc)})
 
     async def pointer_norm(self) -> tuple[float, float]:
         """Where the Mac's pointer is now, in the live view's normalized space (trackpad mode starts here)."""
@@ -179,8 +206,12 @@ class DirectInput:
             res = await self._daemon.scroll_px(x, y, dx, dy)
         elif ev.phase == "press":
             res = await self._daemon.mouse_press(x, y, ev.button, ev.click_state)
+            if res.get("ok"):
+                self._held = ev
         elif ev.phase == "release":
             res = await self._daemon.mouse_release(x, y, ev.button, ev.click_state)
+            if res.get("ok"):
+                self._held = None
         elif ev.phase == "move":
             res = await self._daemon.pointer_move(x, y)
         else:

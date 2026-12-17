@@ -99,6 +99,8 @@ _IDEMPOTENT_OPS = frozenset(
         "launch_app",
         "pointer_get",
         "pointer_move",
+        # A second button-up does nothing, and a lost one leaves the Mac's button held.
+        "mouse_release",
     }
 )
 

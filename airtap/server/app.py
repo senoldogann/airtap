@@ -280,7 +280,9 @@ class AirtapRuntime:
         """Queue one direct input event; returns why it was refused, or None."""
         if self.direct_input is None:
             return "Doğrudan kontrol için Mac yardımcı programı (airtap-mac) gerekiyor."
-        if self.executor.dry_run or self.inspector.demo_mode:
+        # A release always goes through: refusing it after a switch to dry run would keep the button held.
+        is_release = isinstance(event, DirectPointer) and event.phase == "release"
+        if (self.executor.dry_run or self.inspector.demo_mode) and not is_release:
             return "Prova modunda doğrudan kontrol kapalı."
         self.direct_input.submit(event)
         return None
@@ -373,7 +375,13 @@ class AirtapRuntime:
             return True
         return False
 
+    def release_direct_press(self) -> None:
+        """Let go of a mouse button the phone pressed and never released (see DirectInput.release_open_press)."""
+        if self.direct_input is not None and self.direct_input.release_open_press():
+            logger.info("released a held direct-control button")
+
     def trigger_stop(self) -> None:
+        self.release_direct_press()
         self.orchestrator.abort()
         for fut in list(self._pending_approvals.values()):
             if not fut.done():
@@ -914,6 +922,8 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                             )
                         else:
                             runtime.config.dry_run = want_dry
+                            if want_dry:
+                                runtime.release_direct_press()
                             runtime.executor.dry_run = want_dry or runtime.inspector.demo_mode
                             eff_yolo = want_yolo and (not runtime.executor.dry_run) and (not runtime.inspector.demo_mode)
                             runtime.config.yolo_mode = eff_yolo
@@ -1011,6 +1021,7 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
             pass
         finally:
             runtime.control_clients.discard(ws)
+            runtime.release_direct_press()
             runtime._client_touches.pop(ws, None)
             runtime.voice_drop(ws)
             runtime._spawn_bg(runtime.broadcast("clients_changed", {"connected_clients": len(runtime.control_clients)}))
