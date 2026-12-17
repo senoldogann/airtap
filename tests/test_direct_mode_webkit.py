@@ -274,10 +274,11 @@ def test_phone_marks_retained_picture_after_stream_disconnect(server_url: str) -
         page.route_web_socket(re.compile(r".*/ws/stream\?.*codec=h264.*"), serve)
         page.goto(server_url)
         page.wait_for_selector('[data-stream-status="live"]', timeout=20000)
-        page.wait_for_selector("canvas:not(.hidden)")
+        page.wait_for_selector(STREAM_READY)
         sockets[0].close(code=1011)
-        page.get_by_text("Yeniden bağlanılıyor · Son görüntü", exact=True).wait_for()
-        assert page.locator("canvas:not(.hidden)").is_visible()
+        page.locator('.stage [role="status"]').wait_for()
+        assert page.locator('.stage [role="status"]').inner_text() == "Yeniden bağlanılıyor · Son görüntü"
+        assert page.locator(STREAM_READY).is_visible()
         deadline = time.monotonic() + 10.0
         while len(sockets) < 2 and time.monotonic() < deadline:
             page.wait_for_timeout(50)
@@ -287,7 +288,51 @@ def test_phone_marks_retained_picture_after_stream_disconnect(server_url: str) -
         for msg in messages:
             sockets[1].send(msg)
         page.wait_for_selector('[data-stream-status="live"]')
-        assert not page.get_by_text("Yeniden bağlanılıyor · Son görüntü", exact=True).is_visible()
+        assert not page.locator('.stage [role="status"]').is_visible()
+        browser.close()
+
+
+def test_stream_status_jpeg_disconnect_and_recovery(server_url: str) -> None:
+    """Exercise connection status without relying on the runner's H.264 decoder."""
+    from io import BytesIO
+
+    from PIL import Image
+    from playwright.sync_api import WebSocketRoute, sync_playwright
+
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "blue").save(image, format="JPEG")
+    jpeg = image.getvalue()
+    sockets: list[WebSocketRoute] = []
+
+    def serve(ws: WebSocketRoute) -> None:
+        if "codec=h264" in ws.url:
+            ws.close(code=4415)
+            return
+        sockets.append(ws)
+        if len(sockets) == 1:
+            ws.send(jpeg)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.route_web_socket(re.compile(r".*/ws/stream\\?.*"), serve)
+        page.goto(server_url)
+        page.wait_for_selector('[data-stream-status="live"]', timeout=20000)
+        page.wait_for_selector(STREAM_READY)
+        sockets[0].close(code=1011)
+        warning = page.locator('.stage [role="status"]')
+        warning.wait_for()
+        assert warning.inner_text() == "Yeniden bağlanılıyor · Son görüntü"
+        assert page.locator(STREAM_READY).is_visible()
+
+        deadline = time.monotonic() + 10.0
+        while len(sockets) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert len(sockets) == 2
+        assert page.locator(".stage").get_attribute("data-stream-status") == "connecting"
+        sockets[1].send(jpeg)
+        page.wait_for_selector('[data-stream-status="live"]')
+        assert not warning.is_visible()
         browser.close()
 
 
