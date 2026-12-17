@@ -255,6 +255,111 @@ def test_phone_decodes_the_h264_stream_and_acks_every_frame(server_url: str) -> 
         browser.close()
 
 
+def test_phone_marks_retained_picture_after_stream_disconnect(server_url: str) -> None:
+    """A retained frame stays visible but is marked stale until the new stream draws a frame."""
+    from playwright.sync_api import WebSocketRoute, sync_playwright
+
+    messages = _fixture_messages()
+    sockets: list[WebSocketRoute] = []
+
+    def serve(ws: WebSocketRoute) -> None:
+        sockets.append(ws)
+        if len(sockets) == 1:
+            for msg in messages:
+                ws.send(msg)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.route_web_socket(re.compile(r".*/ws/stream\?.*codec=h264.*"), serve)
+        page.goto(server_url)
+        page.wait_for_selector('[data-stream-status="live"]', timeout=20000)
+        page.wait_for_selector(STREAM_READY)
+        sockets[0].close(code=1011)
+        page.locator('.stage [role="status"]').wait_for()
+        assert page.locator('.stage [role="status"]').inner_text() == "Yeniden bağlanılıyor · Son görüntü"
+        assert page.locator(STREAM_READY).is_visible()
+        deadline = time.monotonic() + 10.0
+        while len(sockets) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert len(sockets) == 2
+        # An open socket alone does not make the retained image live again.
+        assert page.locator(".stage").get_attribute("data-stream-status") == "connecting"
+        for msg in messages:
+            sockets[1].send(msg)
+        page.wait_for_selector('[data-stream-status="live"]')
+        assert not page.locator('.stage [role="status"]').is_visible()
+        browser.close()
+
+
+def test_stream_status_jpeg_disconnect_and_recovery(server_url: str) -> None:
+    """Exercise connection status without relying on the runner's H.264 decoder."""
+    from io import BytesIO
+
+    from PIL import Image
+    from playwright.sync_api import WebSocketRoute, sync_playwright
+
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "blue").save(image, format="JPEG")
+    jpeg = image.getvalue()
+    sockets: list[WebSocketRoute] = []
+    acks: list[list[str]] = []
+
+    def serve(ws: WebSocketRoute) -> None:
+        if "codec=h264" in ws.url:
+            ws.close(code=4415)
+            return
+        sockets.append(ws)
+        received: list[str] = []
+        acks.append(received)
+        ws.on_message(lambda msg: received.append(msg) if isinstance(msg, str) and msg == "ack" else None)
+        if len(sockets) == 1:
+            ws.send(jpeg)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.add_init_script("""
+            const decode = window.createImageBitmap.bind(window);
+            window.createImageBitmap = (...args) => {
+              if (!window.__holdAirtapDecode) return decode(...args);
+              window.__holdAirtapDecode = false;
+              return new Promise(resolve => {
+                window.__releaseAirtapDecode = () => resolve(decode(...args));
+              });
+            };
+        """)
+        page.route_web_socket(re.compile(r".*/ws/stream\?.*"), serve)
+        page.goto(server_url)
+        page.wait_for_selector('[data-stream-status="live"]', timeout=20000)
+        page.wait_for_selector(STREAM_READY)
+        # Suspend decoding a second frame from the old connection across its disconnect.
+        page.evaluate("window.__holdAirtapDecode = true")
+        sockets[0].send(jpeg)
+        page.wait_for_function("typeof window.__releaseAirtapDecode === 'function'")
+        sockets[0].close(code=1011)
+        warning = page.locator('.stage [role="status"]')
+        warning.wait_for()
+        assert warning.inner_text() == "Yeniden bağlanılıyor · Son görüntü"
+        assert page.locator(STREAM_READY).is_visible()
+
+        deadline = time.monotonic() + 10.0
+        while len(sockets) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert len(sockets) == 2
+        assert page.locator(".stage").get_attribute("data-stream-status") == "connecting"
+        sockets[1].send(jpeg)
+        page.evaluate("window.__releaseAirtapDecode()")
+        page.wait_for_selector('[data-stream-status="live"]')
+        assert not warning.is_visible()
+        deadline = time.monotonic() + 5.0
+        while not acks[1] and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        # Only the new connection's own frame is acknowledged.
+        assert acks[1] == ["ack"]
+        browser.close()
+
+
 def test_demo_server_refuses_h264_and_the_phone_streams_jpeg(server_url: str) -> None:
     """The demo shows a rendered screen and refuses video (4415): the page reconnects without a codec."""
     from playwright.sync_api import WebSocket, sync_playwright

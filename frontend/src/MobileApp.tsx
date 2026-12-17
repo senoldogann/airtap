@@ -654,9 +654,22 @@ export function MobileApp() {
         ? direct
         : { onPointerDown: handlePointerDown, onPointerMove: handlePointerMove, onPointerUp: handlePointerUp, onPointerCancel: handlePointerUp }
 
+  // A frozen picture is useful for context, but never present it as a live screen after a disconnect.
+  const streamWarning =
+    air.authError || air.streamStatus === 'unauthorized'
+      ? 'Oturum sona erdi. Yeni QR kodu okut.'
+      : air.streamStatus === 'replaced'
+        ? 'Yayın başka bir sayfada açık.'
+        : air.streamStatus === 'live'
+          ? ''
+          : air.hasFrame
+            ? 'Yeniden bağlanılıyor · Son görüntü'
+            : 'Mac ekranına bağlanılıyor'
+
   const canvasViewport = (
     <div
       ref={stageRef}
+      data-stream-status={air.streamStatus}
       className={`stage relative flex max-h-full max-w-full ${zoomed ? 'overflow-auto' : 'overflow-hidden'}`}
     >
       {/* Auto margins, not justify/items-center: centred content that overflows would hang past the left
@@ -677,7 +690,7 @@ export function MobileApp() {
           >
             <div className="size-6 animate-spin rounded-full border-2 border-current/25 border-t-current opacity-70" />
             <p className="text-[13px] font-medium opacity-75">
-              {air.authError ? 'Oturum sona erdi. Yeni QR kodu okut.' : 'Mac ekranına bağlanılıyor'}
+              {streamWarning}
             </p>
           </div>
         )}
@@ -695,6 +708,13 @@ export function MobileApp() {
                   : 'h-auto max-h-[calc(var(--vvh,100dvh)-150px)] w-auto max-w-[calc(100vw-16px)] lg:max-w-[min(86vw,1160px)]'
           }`}
         />
+
+        <div
+          role="status"
+          className="pointer-events-none absolute top-2 left-2 z-30 rounded-lg bg-black/80 px-2.5 py-1.5 text-xs font-medium text-white empty:hidden"
+        >
+          {air.hasFrame ? streamWarning : ''}
+        </div>
 
         {control === 'trackpad' && air.hasFrame && (
           <svg
@@ -871,7 +891,7 @@ export function MobileApp() {
                   <span className={`size-2 shrink-0 rounded-full ${air.connected ? 'bg-[#30d158]' : 'bg-[#ff453a]'}`} />
                   <span className="truncate text-[15px] font-semibold">{air.hello.hostname}</span>
                   <span className="shrink-0 text-[13px] tabular-nums opacity-55">
-                    {air.fps} fps · {air.streamCodec === 'h264' ? 'H.264' : 'JPEG'}
+                    {air.streamStatus === 'live' ? `${air.fps} fps` : streamWarning} · {air.streamCodec === 'h264' ? 'H.264' : 'JPEG'}
                   </span>
                 </div>
                 <button type="button" aria-label="Kapat" onClick={() => setSettingsOpen(false)} className="icon-button">

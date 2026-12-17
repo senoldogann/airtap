@@ -48,6 +48,27 @@ jobs:
       - name: pytest
         run: .venv/bin/pytest -q
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Build phone and desktop UI
+        working-directory: frontend
+        run: |
+          npm exec --yes --package=pnpm@10.32.0 -- pnpm install --frozen-lockfile
+          npm exec --yes --package=pnpm@10.32.0 -- pnpm build
+
+      # The JPEG test uses synthetic images and a demo server, never a real desktop.
+      # Hardware-dependent H.264 playback remains in the Mac WebKit suite.
+      - name: Install WebKit
+        run: .venv/bin/playwright install --with-deps webkit
+
+      - name: Phone stream status regression
+        env:
+          AIRTAP_E2E: "1"
+        run: .venv/bin/pytest -q tests/test_direct_mode_webkit.py -k stream_status_jpeg_disconnect_and_recovery
+
   swift:
     name: swift
     if: github.event_name == 'workflow_dispatch'
