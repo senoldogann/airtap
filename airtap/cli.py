@@ -78,10 +78,33 @@ def _launch_hud_when_ready(port: int, token: str, holder: list[subprocess.Popen[
     threading.Thread(target=_wait_and_spawn, daemon=True, name="airtap-hud-launch").start()
 
 
-def _launch(cfg: AirtapConfig, open_desktop: bool, *, requested_live: bool = False, use_hud: bool = False) -> None:
+def tailscale_ipv4() -> str:
+    """This Mac's Tailscale IPv4; raises when Tailscale is missing or logged out."""
+    try:
+        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise typer.BadParameter(f"--tailscale needs a running, logged-in Tailscale (`tailscale ip -4` failed: {exc})") from exc
+    ip = out.stdout.strip().splitlines()[0] if out.stdout.strip() else ""
+    if not ip:
+        raise typer.BadParameter("--tailscale: `tailscale ip -4` printed no address; log in to Tailscale first")
+    return ip
+
+
+def _launch(
+    cfg: AirtapConfig,
+    open_desktop: bool,
+    *,
+    requested_live: bool = False,
+    use_hud: bool = False,
+    tailscale_ip: str | None = None,
+) -> None:
     tunnel: QuickTunnel | None = None
     hud_procs: list[subprocess.Popen[bytes]] = []
-    public_url = f"http://{get_lan_ip()}:{cfg.port}"
+    # Tailscale: the phone reaches the Mac directly over WireGuard from any network, with an address
+    # that survives restarts and no relay in between (a quick tunnel's single edge connection resets).
+    public_url = f"http://{tailscale_ip or get_lan_ip()}:{cfg.port}"
+    if tailscale_ip:
+        cfg.stream_fps = min(cfg.stream_fps, 12)  # the phone may be on cellular, same cap as the tunnel
 
     if requested_live and cfg.demo_mode:
         console.print("[yellow]Warning: --live requested with no API keys — locked to Demo Dry-Run mode for safety.[/yellow]")
@@ -161,6 +184,11 @@ def start(
     live: bool = typer.Option(False, "--live", help="Enable live OS input injection (default is safe dry-run)."),
     yolo: bool = typer.Option(False, "--yolo", help="Full YOLO live mode: skip Risk-2 approval prompts (STOP/Esc×2 still active)."),
     tunnel: bool = typer.Option(False, "--tunnel", help="Expose HTTPS quick tunnel via cloudflared for iPhone mic/5G."),
+    tailscale: bool = typer.Option(
+        False,
+        "--tailscale",
+        help="Pair over Tailscale: the native app reaches the Mac from any network at a stable address (no relay).",
+    ),
     hud: bool = typer.Option(False, "--hud", help="Launch native macOS 26 Liquid Glass Living Cell HUD + Menu Bar companion."),
     port: int = typer.Option(DEFAULT_PORT, "--port", help="Local port to bind."),
     planner: str = typer.Option(
@@ -172,6 +200,9 @@ def start(
 ) -> None:
     """Start Airtap server and print phone QR code."""
     want_live = live or yolo
+    if tunnel and tailscale:
+        raise typer.BadParameter("Pick one of --tunnel and --tailscale.")
+    ts_ip = tailscale_ipv4() if tailscale else None
     cfg = AirtapConfig.load(
         dry_run=not want_live,
         yolo_mode=yolo,
@@ -180,7 +211,7 @@ def start(
         use_tunnel=tunnel,
         planner_spec=planner,
     )
-    _launch(cfg, open_desktop=not no_open, requested_live=want_live, use_hud=hud)
+    _launch(cfg, open_desktop=not no_open, requested_live=want_live, use_hud=hud, tailscale_ip=ts_ip)
 
 
 @app.command()
