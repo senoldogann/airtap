@@ -137,7 +137,6 @@ def _launch(
     public_url = tailscale_url or f"http://{get_lan_ip()}:{cfg.port}"
     if tailscale_url:
         cfg.host = "127.0.0.1"  # tailscale serve proxies to localhost; nothing else needs the port
-        cfg.stream_fps = min(cfg.stream_fps, 12)  # the phone may be on cellular, same cap as the tunnel
 
     if requested_live and cfg.demo_mode:
         console.print("[yellow]Warning: --live requested with no API keys — locked to Demo Dry-Run mode for safety.[/yellow]")

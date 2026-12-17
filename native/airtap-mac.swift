@@ -82,8 +82,20 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private var lastJpegData: Data?
     private var lastCrispImage: CIImage?
     private var crispWorkItem: DispatchWorkItem?
+    private var crispDue: Date = .distantFuture
     private var heartbeatTimer: DispatchSourceTimer?
     private let crispQueue = DispatchQueue(label: "ai.airtap.sck.crisp", qos: .utility)
+    /// Changes smaller than this share of the frame (a caret, the clock, a pulsing badge) are not motion.
+    private static let ambientFraction: CGFloat = 0.02
+    /// Motion is judged on a small thumbnail of each frame: SCK's dirty rects are no measure of it, they
+    /// cover a whole window that redraws identical pixels (a Chrome window did, every frame, 2026-12-17).
+    private static let thumbWidth = 96
+    private static let thumbHeight = 60
+    private var lastThumb: [Int32] = []
+    /// A screen with only such changes gets a crisp frame at most this often...
+    private static let ambientInterval: TimeInterval = 0.5
+    /// ...and one whose thumbnail did not change at all (a window redrawing the same pixels) this often.
+    private static let stillInterval: TimeInterval = 2.0
 
     init(fps: Int, maxWidth: Int, quality: Int) {
         self.fps = max(1, min(fps, 30))
@@ -159,6 +171,67 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         writePacket(jpegData)
     }
 
+    /// Mean brightness of each thumbnail cell, from every third pixel of every second row: a change shows in
+    /// proportion to its size. Summing the BGRA buffer directly takes well under the ~6 ms that a Core
+    /// Image Lanczos pass (or vImageScale) took per frame.
+    private func thumbnail(_ pb: CVPixelBuffer) -> [Int32] {
+        let cw = Self.thumbWidth, ch = Self.thumbHeight
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return [] }
+        let width = CVPixelBufferGetWidth(pb), height = CVPixelBufferGetHeight(pb)
+        let rowBytes = CVPixelBufferGetBytesPerRow(pb)
+        let px = base.assumingMemoryBound(to: UInt8.self)
+        var sums = [Int32](repeating: 0, count: cw * ch)
+        var counts = [Int32](repeating: 0, count: cw * ch)
+        let cellOfColumn = (0..<width).map { $0 * cw / width }
+        sums.withUnsafeMutableBufferPointer { sumPtr in
+            counts.withUnsafeMutableBufferPointer { countPtr in
+                cellOfColumn.withUnsafeBufferPointer { colPtr in
+                    var y = 0
+                    while y < height {
+                        let row = px + y * rowBytes
+                        let cellRow = (y * ch / height) * cw
+                        var x = 0
+                        while x < width {
+                            let o = x &* 4
+                            let cell = cellRow &+ colPtr[x]
+                            sumPtr[cell] &+= Int32(row[o]) &+ Int32(row[o &+ 1]) &+ Int32(row[o &+ 2])
+                            countPtr[cell] &+= 1
+                            x &+= 3
+                        }
+                        y &+= 2
+                    }
+                }
+            }
+        }
+        return zip(sums, counts).map { $0 / max(1, $1) }
+    }
+
+    /// Share of thumbnail cells whose brightness moved by more than a little; 1 when there is nothing to compare.
+    static func changedShare(_ a: [Int32], _ b: [Int32]) -> CGFloat {
+        guard a.count == b.count, !a.isEmpty else { return 1 }
+        let changed = zip(a, b).reduce(0) { $0 + (abs($1.0 - $1.1) > 24 ? 1 : 0) }
+        return CGFloat(changed) / CGFloat(a.count)
+    }
+
+    /// Emit lastCrispImage at full size after `delay`, unless motion cancels it first. Caller holds writeLock.
+    private func scheduleCrisp(after delay: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.writeLock.lock()
+            defer { self.writeLock.unlock() }
+            self.crispWorkItem = nil
+            if let crisp = self.lastCrispImage {
+                self.emitImage(crisp, targetMaxWidth: self.maxWidth, jpegQuality: max(self.quality, 0.76))
+                self.lastCrispImage = nil
+            }
+        }
+        crispWorkItem = work
+        crispDue = Date().addingTimeInterval(delay)
+        crispQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid, let pb = sampleBuffer.imageBuffer else { return }
 
@@ -182,9 +255,31 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         writeLock.lock()
         frameCount += 1
         let now = Date()
+        let thumb = thumbnail(pb)
+        let dirty = Self.changedShare(thumb, lastThumb)
+        lastThumb = thumb
+
+        // A caret, the clock or a pulsing badge changed: keep the picture crisp and refresh it at most
+        // twice a second. Counting these as motion kept a busy screen at 960 px and JPEG 0.54 for good,
+        // and sent full frames 12 times a second for a blinking dot (2026-12-17).
+        if frameCount > 1 && dirty < Self.ambientFraction {
+            if let cgCopy = ciContext.createCGImage(ciImage, from: ciImage.extent) {
+                lastCrispImage = CIImage(cgImage: cgCopy)
+                let interval = dirty == 0 ? Self.stillInterval : Self.ambientInterval
+                let due = lastEmitTime.addingTimeInterval(interval)
+                if crispWorkItem == nil || due < crispDue {
+                    crispWorkItem?.cancel()
+                    scheduleCrisp(after: max(0, due.timeIntervalSince(now)))
+                }
+            }
+            writeLock.unlock()
+            return
+        }
+
         let isRapidMotion = frameCount > 1 && now.timeIntervalSince(lastMotionTime) < 0.35
         lastMotionTime = now
         crispWorkItem?.cancel()
+        crispWorkItem = nil
 
         if isRapidMotion {
             let motionW = min(maxWidth, 960)
@@ -194,17 +289,7 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             // Render a standalone CGImage copy for delayed crisp upgrade without holding SCK's CVPixelBuffer
             if let cgCopy = ciContext.createCGImage(ciImage, from: ciImage.extent) {
                 lastCrispImage = CIImage(cgImage: cgCopy)
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    self.writeLock.lock()
-                    defer { self.writeLock.unlock() }
-                    if let crisp = self.lastCrispImage {
-                        self.emitImage(crisp, targetMaxWidth: self.maxWidth, jpegQuality: max(self.quality, 0.76))
-                        self.lastCrispImage = nil
-                    }
-                }
-                crispWorkItem = work
-                crispQueue.asyncAfter(deadline: .now() + 0.32, execute: work)
+                scheduleCrisp(after: 0.32)
             }
         } else {
             lastCrispImage = nil
