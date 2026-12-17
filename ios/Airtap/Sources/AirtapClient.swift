@@ -81,6 +81,7 @@ final class AirtapClient: ObservableObject {
     @Published var plannerModel: String = ""
 
     var onAssistantAudio: ((String) -> Void)?
+    var onAssistantText: ((String) -> Void)?
     var onAssistantInterrupted: (() -> Void)?
 
     private var baseURL: URL?
@@ -439,11 +440,18 @@ final class AirtapClient: ObservableObject {
                 flashRibbon("Sen: \(txt)", persist: false)
             }
         case "assistant_say":
+            let hasServerAudio: Bool
             if let audio = p["audio_b64"] as? String, !audio.isEmpty {
+                hasServerAudio = true
                 onAssistantAudio?(audio)
+            } else {
+                hasServerAudio = false
             }
             if let txt = p["text"] as? String, !txt.isEmpty {
                 flashRibbon(txt, persist: false)
+                if !hasServerAudio {
+                    onAssistantText?(txt)
+                }
             }
         case "voice_state":
             if let st = p["state"] as? String, st == "error", let detail = p["detail"] as? String, !detail.isEmpty {

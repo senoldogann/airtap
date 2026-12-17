@@ -394,6 +394,82 @@ private final class AudioCore: @unchecked Sendable {
     }
 }
 
+// MARK: - On-device Spoken Result Formatter (PLAN.md Step C.11)
+
+enum SpokenResultFormatter {
+    static let storageKey = "airtap_tts_enabled"
+    static let maxLength = 140
+    private static let minSentenceCut = 24
+    private static let turkishChars = CharacterSet(charactersIn: "çğıöşüÇĞİÖŞÜ")
+    private static let turkishWords: Set<String> = [
+        "açılıyor", "kapatılıyor", "tamamlandı", "durduruldu",
+        "onaylandı", "reddedildi", "kaydırılıyor",
+        "aciliyor", "kapatiliyor", "tamamlandi", "onaylandi",
+        "kaydiriliyor", "iptal", "hata", "hazır", "hazir",
+        "tıklandı", "yazıldı",
+    ]
+
+    static func format(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var text = raw
+        // Strip fenced code blocks
+        text = text.replacingOccurrences(of: "```[\\s\\S]*?```", with: " ", options: .regularExpression)
+        // Keep label from markdown links [label](url)
+        text = text.replacingOccurrences(
+            of: "\\[([^\\]]+)\\]\\((?:https?://|mailto:)[^)]+\\)",
+            with: "$1",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        // Strip bare URLs
+        text = text.replacingOccurrences(
+            of: "https?://[^\\s)\\]>]+",
+            with: " ",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        // Strip inline backticks and markdown markers
+        text = text.replacingOccurrences(of: "`([^`]*)`", with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: "[*_~]+", with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: "(^|\\n)\\s{0,3}(?:#{1,6}|>|[-+])\\s+", with: " ", options: .regularExpression)
+        // Collapse whitespace
+        text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !text.isEmpty, text.rangeOfCharacter(from: .alphanumerics) != nil else {
+            return ""
+        }
+        guard text.count > maxLength else {
+            return text
+        }
+
+        let prefix = String(text.prefix(maxLength))
+        if let sentenceRange = prefix.range(of: "[.!?](?=[^.!?]*$)", options: .regularExpression) {
+            let cut = String(prefix[..<sentenceRange.upperBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if cut.count >= minSentenceCut {
+                return cut
+            }
+        }
+        if let lastSpace = prefix.lastIndex(of: " ") {
+            let cut = String(prefix[..<lastSpace])
+                .trimmingCharacters(in: CharacterSet(charactersIn: ",;:- "))
+            if cut.count >= minSentenceCut {
+                return cut
+            }
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func detectLanguage(_ text: String) -> String {
+        if text.rangeOfCharacter(from: turkishChars) != nil {
+            return "tr-TR"
+        }
+        let words = text.lowercased().components(separatedBy: CharacterSet.letters.inverted)
+        for word in words where turkishWords.contains(word) {
+            return "tr-TR"
+        }
+        return "en-US"
+    }
+}
+
 // MARK: - MainActor SwiftUI wrapper
 
 @MainActor
@@ -403,12 +479,21 @@ final class VoiceEngine: ObservableObject {
     @Published var micLevel: CGFloat = 0
     @Published var permissionDenied: Bool = false
     @Published var lastError: String?
+    @Published var ttsEnabled: Bool = UserDefaults.standard.bool(forKey: SpokenResultFormatter.storageKey) {
+        didSet {
+            UserDefaults.standard.set(ttsEnabled, forKey: SpokenResultFormatter.storageKey)
+            if !ttsEnabled {
+                stopSpeaking()
+            }
+        }
+    }
 
     var onVoiceStart: (() -> Void)?
     var onAudioChunk: ((String) -> Void)?
     var onAudioEnd: (() -> Void)?
 
     private let core = AudioCore()
+    private let synthesizer = AVSpeechSynthesizer()
     private var starting = false
     /// True while the finger is on the mic button (push-to-talk).
     private var holding = false
@@ -444,6 +529,7 @@ final class VoiceEngine: ObservableObject {
 
     /// Finger down on the mic: one utterance starts. Release ends it and the Mac runs the transcript.
     func beginHold() {
+        stopSpeaking()
         holding = true
         Task { await startMic() }
     }
@@ -459,6 +545,7 @@ final class VoiceEngine: ObservableObject {
     }
 
     func startMic() async {
+        stopSpeaking()
         guard !starting, !listening else { return }
 
         switch AVAudioApplication.shared.recordPermission {
@@ -510,11 +597,31 @@ final class VoiceEngine: ObservableObject {
         core.stopMic()
     }
 
+    func speakResult(_ raw: String) {
+        guard ttsEnabled, !listening, !holding else { return }
+        let formatted = SpokenResultFormatter.format(raw)
+        guard !formatted.isEmpty else { return }
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        let utterance = AVSpeechUtterance(string: formatted)
+        utterance.voice = AVSpeechSynthesisVoice(language: SpokenResultFormatter.detectLanguage(formatted))
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * 1.05)
+        synthesizer.speak(utterance)
+    }
+
+    func stopSpeaking() {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+
     func playPcm24k(base64: String) {
         core.playPcm24k(base64: base64)
     }
 
     func flushPlayback() {
+        stopSpeaking()
         core.flushPlayback()
     }
 }
