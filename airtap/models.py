@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def now_ms() -> int:
@@ -194,6 +194,14 @@ class MacroStep(BaseModel):
     success: bool = True
     risk: RiskLevel = 0
     expect: ExpectAssertion | None = None
+
+    @model_validator(mode="after")
+    def _app_ops_name_an_app(self) -> MacroStep:
+        # An app step without a name ran as a Finder focus and passed as done (live use, 2026-12-17); now
+        # the planner's schema repair asks the model again.
+        if self.op in ("focus_app", "launch_app") and not (self.app or "").strip():
+            raise ValueError(f"{self.op} needs 'app'")
+        return self
 
 
 class MacroPlan(BaseModel):

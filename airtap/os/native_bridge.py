@@ -308,7 +308,9 @@ class NativeDaemonClient:
         return await self.call("screenshot", timeout_s=2.5, max_width=int(max_width), quality=int(quality))
 
     async def open_url(self, url: str) -> dict[str, Any]:
-        return await self.call("open_url", timeout_s=2.0, url=url)
+        # A browser that is not running starts cold: Chrome took over 2 s, the RPC timed out, the daemon was
+        # restarted and the step failed as drift (live use, 2026-12-17). The daemon itself waits up to 3 s.
+        return await self.call("open_url", timeout_s=5.0, url=url)
 
     async def ocr(self, level: str = "fast") -> dict[str, Any]:
         return await self.call("ocr", timeout_s=3.0, level=level)

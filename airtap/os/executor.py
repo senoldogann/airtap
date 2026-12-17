@@ -47,8 +47,9 @@ from airtap.models import (
     MacroStep,
     RiskLevel,
 )
+from airtap.os.host import host_processes
 from airtap.os.perception import AXInspector, _redact_value
-from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url, yolo_guard
+from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url, stops_host, yolo_guard
 
 if TYPE_CHECKING:
     from airtap.os.native_bridge import NativeDaemonClient
@@ -336,6 +337,7 @@ class SpeculativeExecutor:
         self._last_hid_input_t = 0.0
         self._menu_opened_t = 0.0
         self._active_proc: asyncio.subprocess.Process | None = None
+        self.host = host_processes(os.getpid())
 
     def terminate_active_process(self) -> None:
         proc = self._active_proc
@@ -549,7 +551,7 @@ class SpeculativeExecutor:
             await self._settle_after_menu()
 
         if op in ("focus_app", "launch_app"):
-            app = step.app or "Finder"
+            app = step.app or ""  # MacroStep validation guarantees a name for app ops
             self._show_cursor("status", None, [], 0, step.label or app, cur_snap)
             if use_daemon and self.daemon is not None:
                 res = await self.daemon.launch_app(app)
@@ -1051,7 +1053,9 @@ class SpeculativeExecutor:
                 unresolved_click=unresolved_click,
                 in_canvas=in_canvas,
             )
-            guard_reason = yolo_guard(step, plan.steps[idx - 1] if idx > 0 else None, live_bundle_id)
+            guard_reason = stops_host(step, live_front_app, self.host) or yolo_guard(
+                step, plan.steps[idx - 1] if idx > 0 else None, live_bundle_id
+            )
             if guard_reason is not None:
                 eff_risk, risk_reason = 2, guard_reason
             yolo_skips = self.yolo_mode and not run_dry and not self.inspector.demo_mode

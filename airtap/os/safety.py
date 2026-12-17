@@ -7,6 +7,7 @@ never trusting the LLM's self-reported label, app name, or risk level.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from airtap.models import AXNode, MacroStep, RiskLevel
@@ -144,6 +145,40 @@ _DELETE_KEYS: frozenset[str] = frozenset({"delete", "backspace"})
 _SELECT_ALL: frozenset[str] = frozenset({"cmd", "a"})
 _FINDER_TRASH_HOTKEYS: frozenset[frozenset[str]] = frozenset({frozenset({"cmd", "delete"}), frozenset({"cmd", "backspace"})})
 _FINDER_BUNDLE = "com.apple.finder"
+
+
+@dataclass(frozen=True)
+class HostProcesses:
+    """The processes Airtap runs in: its own pid and its ancestors, by pid and by lower-case name."""
+
+    pids: frozenset[int]
+    names: frozenset[str]
+
+
+# Always protected, whatever started the server: the server, its interpreter, the tunnel and the keep-awake.
+AIRTAP_PROCESS_NAMES: frozenset[str] = frozenset({"airtap", "airtap-mac", "airtap-hud", "python", "uvicorn", "tailscale", "caffeinate"})
+_STOP_WORDS = re.compile(r"\b(kill|killall|pkill|quit|terminate)\b", re.I)
+_WORDS = re.compile(r"[A-Za-z0-9_.-]+")
+_QUIT_HOTKEYS: frozenset[frozenset[str]] = frozenset({frozenset({"cmd", "q"}), frozenset({"cmd", "w"})})
+
+
+def stops_host(step: MacroStep, front_app: str, host: HostProcesses) -> str | None:
+    """Why this step would stop Airtap itself, or None.
+
+    "Bilgisayardaki gereksiz terminali kapat" (close the unneeded terminal) ran `quit app "Terminal"`
+    in YOLO and quit the Terminal the server ran in: the phone lost the Mac (live use, 2026-12-17)."""
+    protected = host.names | AIRTAP_PROCESS_NAMES
+    if step.op == "shell":
+        command = step.command or ""
+        if not _STOP_WORDS.search(command):
+            return None
+        lowered = command.lower()
+        words = _WORDS.findall(lowered)
+        hits = sorted(n for n in protected if n in lowered) + sorted(w for w in words if w.isdigit() and int(w) in host.pids)
+        return f"Stops what Airtap runs in ({', '.join(hits)}): the phone would lose this Mac" if hits else None
+    if step.op == "hotkey" and _normalize_hotkey_set(step.keys) in _QUIT_HOTKEYS and front_app.strip().lower() in host.names:
+        return f"Closes {front_app}, which Airtap runs in: the phone would lose this Mac"
+    return None
 
 
 def yolo_guard(step: MacroStep, previous: MacroStep | None, bundle_id: str) -> str | None:
