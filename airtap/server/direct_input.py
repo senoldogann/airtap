@@ -1,0 +1,144 @@
+"""Direct control: a finger on the phone's live view drives the Mac's own mouse, with no model in between.
+
+The phone sends a press, drag moves and a release as separate events, so a tap clicks, a long press
+really holds, press-move-release drags, and a second quick tap carries click state 2 (a double click).
+Events reach the daemon in the order they were sent; a backlog of drag moves or scrolls is merged so
+a slow link never replays a finger's path late.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections import deque
+from collections.abc import Awaitable, Callable
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from airtap.os.native_bridge import NativeDaemonClient
+
+logger = logging.getLogger("airtap.server")
+
+
+class DirectPointer(BaseModel):
+    """One finger edge on the live view, in the shared screen's normalized space."""
+
+    phase: Literal["press", "drag", "release"]
+    x_norm: float = Field(ge=0.0, le=1.0)
+    y_norm: float = Field(ge=0.0, le=1.0)
+    button: Literal["left", "right"]
+    click_state: int = Field(ge=1, le=3)
+
+
+class DirectScroll(BaseModel):
+    """A finger swipe on the live view: where it is, and how far it moved as a share of the view.
+
+    The content follows the finger, as on a touch screen: a finger moving down (dy_norm > 0) shows
+    what is above.
+    """
+
+    x_norm: float = Field(ge=0.0, le=1.0)
+    y_norm: float = Field(ge=0.0, le=1.0)
+    dx_norm: float = Field(ge=-1.0, le=1.0)
+    dy_norm: float = Field(ge=-1.0, le=1.0)
+
+
+DirectEvent = DirectPointer | DirectScroll
+
+
+def to_screen_point(x_norm: float, y_norm: float, screen_size: tuple[int, int]) -> tuple[float, float]:
+    """Normalized live-view point to global screen points (the stream shows the whole main display)."""
+    return (x_norm * screen_size[0], y_norm * screen_size[1])
+
+
+def scroll_pixels(ev: DirectScroll, screen_size: tuple[int, int]) -> tuple[int, int]:
+    """A swipe's share of the view in Mac screen points, so the content moves as far as the finger did."""
+    return (round(ev.dx_norm * screen_size[0]), round(ev.dy_norm * screen_size[1]))
+
+
+def merge_backlog(events: list[DirectEvent]) -> list[DirectEvent]:
+    """Drop drag moves that a later move of the same drag replaces, and sum back-to-back scrolls.
+
+    Presses and releases are never dropped or reordered.
+    """
+    merged: list[DirectEvent] = []
+    for ev in events:
+        last = merged[-1] if merged else None
+        if isinstance(ev, DirectPointer) and ev.phase == "drag" and isinstance(last, DirectPointer) and last.phase == "drag":
+            merged[-1] = ev
+        elif isinstance(ev, DirectScroll) and isinstance(last, DirectScroll):
+            merged[-1] = DirectScroll(
+                x_norm=ev.x_norm,
+                y_norm=ev.y_norm,
+                dx_norm=max(-1.0, min(1.0, last.dx_norm + ev.dx_norm)),
+                dy_norm=max(-1.0, min(1.0, last.dy_norm + ev.dy_norm)),
+            )
+        else:
+            merged.append(ev)
+    return merged
+
+
+class DirectInputError(RuntimeError):
+    """The daemon refused or failed one direct input event."""
+
+
+class DirectInput:
+    """Adapter: an ordered queue from the control socket to the native daemon."""
+
+    def __init__(
+        self,
+        daemon: NativeDaemonClient,
+        screen_size: Callable[[], tuple[int, int]],
+        on_error: Callable[[DirectInputError], Awaitable[None]],
+    ) -> None:
+        self._daemon = daemon
+        self._screen_size = screen_size
+        self._on_error = on_error
+        self._pending: deque[DirectEvent] = deque()
+        self._wake = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def submit(self, event: DirectEvent) -> None:
+        self._pending.append(event)
+        self._wake.set()
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run())
+
+    async def close(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+
+    async def _run(self) -> None:
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            batch = merge_backlog(list(self._pending))
+            self._pending.clear()
+            for ev in batch:
+                try:
+                    await self._send(ev)
+                except DirectInputError as exc:
+                    logger.warning("direct input failed", extra={"event": ev.model_dump(), "reason": str(exc)})
+                    await self._on_error(exc)
+
+    async def _send(self, ev: DirectEvent) -> None:
+        size = self._screen_size()
+        x, y = to_screen_point(ev.x_norm, ev.y_norm, size)
+        if isinstance(ev, DirectScroll):
+            dx, dy = scroll_pixels(ev, size)
+            if dx == 0 and dy == 0:
+                return
+            res = await self._daemon.scroll_px(x, y, dx, dy)
+        elif ev.phase == "press":
+            res = await self._daemon.mouse_press(x, y, ev.button, ev.click_state)
+        elif ev.phase == "release":
+            res = await self._daemon.mouse_release(x, y, ev.button, ev.click_state)
+        else:
+            res = await self._daemon.mouse_drag_to(x, y, ev.button)
+        if not res.get("ok"):
+            kind = "scroll" if isinstance(ev, DirectScroll) else ev.phase
+            raise DirectInputError(f"{kind} at ({int(x)},{int(y)}): {res.get('reason') or res.get('error') or res}")

@@ -296,6 +296,21 @@ class NativeDaemonClient:
             button=button,
         )
 
+    async def mouse_press(self, x: float, y: float, button: str, click_state: int) -> dict[str, Any]:
+        """Hold a button down at a point (direct control; the release comes as its own call)."""
+        return await self.call("mouse_press", timeout_s=0.5, x=float(x), y=float(y), button=button, click_state=int(click_state))
+
+    async def mouse_release(self, x: float, y: float, button: str, click_state: int) -> dict[str, Any]:
+        return await self.call("mouse_release", timeout_s=0.5, x=float(x), y=float(y), button=button, click_state=int(click_state))
+
+    async def mouse_drag_to(self, x: float, y: float, button: str) -> dict[str, Any]:
+        """Move the pointer with the button held, as a finger dragging does."""
+        return await self.call("mouse_drag_to", timeout_s=0.5, x=float(x), y=float(y), button=button)
+
+    async def scroll_px(self, x: float, y: float, dx: int, dy: int) -> dict[str, Any]:
+        """Scroll by pixels at a point (positive dy shows what is above, as a finger moving down)."""
+        return await self.call("scroll_px", timeout_s=0.5, x=float(x), y=float(y), dx=int(dx), dy=int(dy))
+
     async def pointer_get(self) -> dict[str, Any]:
         """Current real pointer position in global screen points: {ok, x, y}."""
         return await self.call("pointer_get", timeout_s=0.5)

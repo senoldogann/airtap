@@ -1,0 +1,78 @@
+"""Direct control from the phone: event order, backlog merging, the daemon's new ops, the socket gate."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import platform
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from airtap.config import AirtapConfig
+from airtap.os.native_bridge import NativeDaemonClient, has_native_binary
+from airtap.server.app import AirtapRuntime, create_app
+from airtap.server.direct_input import DirectPointer, DirectScroll, merge_backlog, scroll_pixels
+
+
+def _ptr(phase: str, x: float) -> DirectPointer:
+    return DirectPointer.model_validate({"phase": phase, "x_norm": x, "y_norm": 0.5, "button": "left", "click_state": 1})
+
+
+def test_backlog_keeps_press_and_release_and_only_the_last_drag_move() -> None:
+    events = [_ptr("press", 0.1), _ptr("drag", 0.2), _ptr("drag", 0.3), _ptr("drag", 0.4), _ptr("release", 0.4)]
+    merged = merge_backlog(list(events))
+    assert [(e.phase, e.x_norm) for e in merged if isinstance(e, DirectPointer)] == [
+        ("press", 0.1),
+        ("drag", 0.4),
+        ("release", 0.4),
+    ]
+
+
+def test_back_to_back_scrolls_add_up_within_one_view() -> None:
+    a = DirectScroll(x_norm=0.5, y_norm=0.5, dx_norm=0.0, dy_norm=0.7)
+    b = DirectScroll(x_norm=0.6, y_norm=0.4, dx_norm=0.1, dy_norm=0.6)
+    (only,) = merge_backlog([a, b])
+    assert isinstance(only, DirectScroll)
+    assert (only.x_norm, only.dx_norm, only.dy_norm) == (0.6, 0.1, 1.0)
+    assert scroll_pixels(only, (1710, 1112)) == (171, 1112)
+
+
+@pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS airtap-mac daemon")
+def test_daemon_knows_the_direct_ops_and_rejects_missing_fields() -> None:
+    """Malformed requests only: the daemon must answer without posting any event to the real screen."""
+
+    async def run() -> list[dict[str, object]]:
+        client = NativeDaemonClient()
+        try:
+            return [
+                await client.call("mouse_press", timeout_s=2.0, x=1.0, y=1.0),
+                await client.call("mouse_release", timeout_s=2.0, button="left"),
+                await client.call("mouse_drag_to", timeout_s=2.0, x=1.0),
+                await client.call("scroll_px", timeout_s=2.0, x=1.0, y=1.0),
+            ]
+        finally:
+            await client.close()
+
+    replies = asyncio.run(run())
+    assert [r.get("ok") for r in replies] == [False, False, False, False]
+    assert all(str(r.get("reason", "")).startswith("need ") for r in replies), replies
+
+
+def test_dry_run_server_refuses_direct_input_with_a_reason(tmp_path: Path) -> None:
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    app = create_app(AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8765"))
+    with TestClient(app) as client, client.websocket_connect(f"/ws/control?token={cfg.pair_token}") as ws:
+        assert json.loads(ws.receive_text())["type"] == "hello"
+        _ = ws.receive_text()  # clients_changed
+        press = {"phase": "press", "x_norm": 0.5, "y_norm": 0.5, "button": "left", "click_state": 1}
+        ws.send_text(json.dumps({"type": "pointer_direct", "payload": press}))
+        reply = json.loads(ws.receive_text())
+        assert reply["type"] == "assistant_say"
+        assert "Doğrudan kontrol" in reply["payload"]["text"]
+        # An out-of-range point is dropped, not clamped onto the screen edge.
+        ws.send_text(json.dumps({"type": "pointer_direct", "payload": {**press, "x_norm": 1.4}}))
+        ws.send_text(json.dumps({"type": "ping", "payload": {}}))
+        assert json.loads(ws.receive_text())["type"] == "pong"

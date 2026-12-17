@@ -15,16 +15,34 @@ import {
   ZoomOutAreaIcon,
 } from '@hugeicons/core-free-icons'
 import { useAirtap } from '@/hooks/useAirtap'
+import { useDirectGestures } from '@/hooks/useDirectGestures'
 
 type Theme = 'dark' | 'light'
 type RunMode = 'dry' | 'live' | 'yolo'
 
 const THEME_KEY = 'airtap_mobile_theme_v2'
+const DIRECT_KEY = 'airtap_direct_v1'
 const CHROME_COLOR: Record<Theme, string> = { dark: '#0e0e10', light: '#e9ebef' }
 const ZOOM_IN_SCALE = 1.85
 
 const loadApprovalSheet = () => import('./ApprovalSheet')
 const ApprovalSheet = lazy(loadApprovalSheet)
+
+// Daemon key names; one key goes as key_direct, a combination as hotkey_direct.
+const DIRECT_KEYS: ReadonlyArray<{ label: string; keys: string[] }> = [
+  { label: 'Esc', keys: ['escape'] },
+  { label: 'Tab', keys: ['tab'] },
+  { label: '←', keys: ['left'] },
+  { label: '↑', keys: ['up'] },
+  { label: '↓', keys: ['down'] },
+  { label: '→', keys: ['right'] },
+  { label: '⌫', keys: ['delete'] },
+  { label: '⌘C', keys: ['cmd', 'c'] },
+  { label: '⌘V', keys: ['cmd', 'v'] },
+  { label: '⌘Z', keys: ['cmd', 'z'] },
+  { label: '⌘A', keys: ['cmd', 'a'] },
+  { label: '⌘Tab', keys: ['cmd', 'tab'] },
+]
 
 function loadTheme(): Theme {
   try {
@@ -140,7 +158,14 @@ export function MobileApp() {
   const [zoomScale, setZoomScale] = useState(1)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [landInputOpen, setLandInputOpen] = useState(false)
-  const [directKeyMode, setDirectKeyMode] = useState(false)
+  const [directMode, setDirectMode] = useState(() => {
+    try {
+      return localStorage.getItem(DIRECT_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const [inputText, setInputText] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [isLandscape, setIsLandscape] = useState(() =>
@@ -150,6 +175,25 @@ export function MobileApp() {
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
   const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null)
   const tapMetaRef = useRef({ x: 0, y: 0, t: 0, lastTap: 0 })
+
+  const direct = useDirectGestures({
+    canvasRef: air.canvasRef,
+    stageRef,
+    zoomScale,
+    setZoomScale,
+    sendPointer: air.sendPointer,
+    sendScroll: air.sendScroll,
+  })
+
+  const chooseDirect = (on: boolean) => {
+    setDirectMode(on)
+    air.clearTouch()
+    try {
+      localStorage.setItem(DIRECT_KEY, on ? '1' : '0')
+    } catch {
+      // Private mode: the choice lasts for this page only.
+    }
+  }
 
   const light = theme === 'light'
   const zoomed = zoomScale > 1.05
@@ -251,7 +295,7 @@ export function MobileApp() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const raw = inputText || air.interimVoice
-    if (directKeyMode) {
+    if (directMode) {
       if (raw) air.sendDirectText(raw, true)
       else air.sendDirectKey('Return')
       setInputText('')
@@ -268,7 +312,7 @@ export function MobileApp() {
   const hasText = (inputText || air.interimVoice).trim().length > 0
   const placeholder = air.listening
     ? 'Dinliyorum… bırakınca gönderilir'
-    : directKeyMode
+    : directMode
       ? "Mac'e doğrudan yaz"
       : 'Komut yaz veya basılı tutup konuş'
 
@@ -299,31 +343,34 @@ export function MobileApp() {
     />
   )
 
-  const directKeys = directKeyMode && (
-    <div className="flex shrink-0 items-center gap-1">
-      {(['Escape', 'Delete'] as const).map((key) => (
+  const directKeys = directMode && (
+    <div data-touch-controls="" className="key-bar flex w-full max-w-[540px] gap-1.5 overflow-x-auto pb-1.5">
+      {DIRECT_KEYS.map((k) => (
         <button
-          key={key}
+          key={k.label}
           type="button"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => air.sendDirectKey(key)}
-          className="key-chip h-8 px-2.5 text-[12px] font-semibold"
+          onClick={() => (k.keys.length === 1 ? air.sendDirectKey(k.keys[0]) : air.sendDirectHotkey(k.keys))}
+          className="key-chip h-8 shrink-0 px-2.5 text-[12px] font-semibold"
         >
-          {key === 'Escape' ? 'Esc' : 'Sil'}
+          {k.label}
         </button>
       ))}
     </div>
   )
 
   const canvasViewport = (
-    <div className={`stage relative flex max-h-full max-w-full items-center justify-center ${zoomed ? 'overflow-auto' : 'overflow-hidden'}`}>
+    <div
+      ref={stageRef}
+      className={`stage relative flex max-h-full max-w-full items-center justify-center ${zoomed ? 'overflow-auto' : 'overflow-hidden'}`}
+    >
       <div
-        className="relative inline-flex items-center justify-center"
-        style={{ touchAction: zoomed ? 'pan-x pan-y' : 'none' }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        className="direct-surface relative inline-flex items-center justify-center"
+        style={{ touchAction: zoomed && !directMode ? 'pan-x pan-y' : 'none' }}
+        onPointerDown={directMode ? direct.onPointerDown : handlePointerDown}
+        onPointerMove={directMode ? direct.onPointerMove : handlePointerMove}
+        onPointerUp={directMode ? direct.onPointerUp : handlePointerUp}
+        onPointerCancel={directMode ? direct.onPointerCancel : handlePointerUp}
       >
         {!air.hasFrame && (
           <div
@@ -352,7 +399,15 @@ export function MobileApp() {
           }`}
         />
 
-        {air.pinnedTouch && (
+        {directMode && direct.mark && (
+          <div
+            key={direct.mark.kind === 'hold' ? 'hold' : direct.mark.id}
+            className={`finger-mark finger-mark-${direct.mark.kind} pointer-events-none absolute z-20`}
+            style={{ left: `${direct.mark.xNorm * 100}%`, top: `${direct.mark.yNorm * 100}%` }}
+          />
+        )}
+
+        {!directMode && air.pinnedTouch && (
           <div
             className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
             style={{ left: `${air.pinnedTouch.x_norm * 100}%`, top: `${air.pinnedTouch.y_norm * 100}%` }}
@@ -412,8 +467,8 @@ export function MobileApp() {
               {canvasViewport}
               {landInputOpen && (
                 <form onSubmit={handleSubmit} className="composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1.5 pr-1.5 pl-4">
+                  {directMode && <div className="absolute right-0 bottom-14 left-0">{directKeys}</div>}
                   {composerInput(true)}
-                  {directKeys}
                   <button type="submit" aria-label="Gönder" className="send-button size-9">
                     <HugeiconsIcon icon={ArrowUp02Icon} className="size-[18px]" strokeWidth={2.2} />
                   </button>
@@ -446,16 +501,16 @@ export function MobileApp() {
               {canvasViewport}
             </main>
 
-            <footer className="relative z-20 flex shrink-0 justify-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
+            <footer className="relative z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
+              {directKeys}
               <div ref={air.voiceOrbRef} className={`voice-anchor w-full max-w-[540px] ${air.listening ? 'is-listening' : ''}`}>
                 <span className="wave" />
                 <span className="wave" />
                 <span className="wave" />
                 <form onSubmit={handleSubmit} className="composer relative flex h-[52px] w-full items-center gap-1.5 pr-1.5 pl-4">
                   {composerInput(false)}
-                  {directKeys}
                   {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} />}
-                  {hasText || directKeyMode ? (
+                  {hasText || directMode ? (
                     <button type="submit" aria-label="Gönder" className="send-button size-10">
                       <HugeiconsIcon icon={ArrowUp02Icon} className="size-[19px]" strokeWidth={2.2} />
                     </button>
@@ -513,15 +568,21 @@ export function MobileApp() {
                 />
               </SheetSection>
 
-              <SheetSection title="Yazı kutusu">
+              <SheetSection title="Kontrol">
                 <Segmented<'ai' | 'mac'>
-                  value={directKeyMode ? 'mac' : 'ai'}
-                  onChange={(next) => setDirectKeyMode(next === 'mac')}
+                  value={directMode ? 'mac' : 'ai'}
+                  onChange={(next) => chooseDirect(next === 'mac')}
                   options={[
-                    { value: 'ai', label: 'Komut' },
-                    { value: 'mac', label: "Mac'e yaz" },
+                    { value: 'ai', label: 'Asistan' },
+                    { value: 'mac', label: 'Doğrudan' },
                   ]}
                 />
+                {directMode && (
+                  <p className="text-[12px] leading-snug opacity-60">
+                    Dokun: tıkla · Hızlı iki dokunuş: çift tık · Basılı tut: uzun bas, tutarken kaydır: sürükle · Kaydır: kaydır ·
+                    İki parmakla dokun: sağ tık · Yazı kutusu doğrudan Mac'e yazar.
+                  </p>
+                )}
               </SheetSection>
 
               <SheetSection title="Son adımlar">

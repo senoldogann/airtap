@@ -95,6 +95,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   `HID_SETTLE_S` before an AXPress and `MENU_SETTLE_S` before keys after opening a menu. Text inputs
   get a real click (never AXPress or `AXFocused`: pages swap inputs); the daemon types line breaks as
   Return presses.
+- Direct control (phone "Doğrudan" mode, `airtap/server/direct_input.py`) bypasses the planner: the
+  phone sends `pointer_direct` press / drag / release and `scroll_direct`, the server feeds them to the
+  daemon in order through one queue (a drag backlog keeps only the last move) and never restores the
+  pointer. A cancelled touch must still send the release, or the Mac's button stays held.
 - The daemon walks only what is inside the focused window (off-window subtrees are skipped) and keeps
   up to 150 visible controls; every prompt shows a goal-ranked 40 of them (`airtap/engine/ui_select.py`).
 - `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so

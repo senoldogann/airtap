@@ -247,6 +247,55 @@ body,
   color: var(--fg);
 }
 
+.key-bar {
+  scrollbar-width: none;
+}
+
+.key-bar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Direct control: iOS must not start text selection or the link callout on a long press. */
+.direct-surface {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.finger-mark {
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border-radius: 999px;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.finger-mark-tap,
+.finger-mark-menu {
+  animation: finger-tap 380ms ease-out forwards;
+}
+
+.finger-mark-menu {
+  border-color: var(--accent);
+}
+
+.finger-mark-hold {
+  background: rgba(10, 132, 255, 0.28);
+  border-color: var(--accent);
+}
+
+@keyframes finger-tap {
+  from {
+    transform: scale(0.55);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
 .touch-card {
   border-radius: 12px;
   background: rgba(22, 22, 24, 0.92);

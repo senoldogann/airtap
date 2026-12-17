@@ -1032,6 +1032,56 @@ final class MouseDriver {
         return ["ok": true, "x": Int(x), "y": Int(y), "button": button, "clicks": n]
     }
 
+    // Direct control from the phone: a finger's press, move and release arrive as separate
+    // events, so a long press really holds the button and press-move-release drags.
+    // clickState 2 on the second tap makes AppKit see a double click.
+    func press(x: Double, y: Double, button: String, clickState: Int) -> [String: Any] {
+        let pt = CGPoint(x: x, y: y)
+        let (btn, downType, _, _) = buttonSpec(button)
+        if let mv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: btn) {
+            mv.post(tap: .cghidEventTap)
+        }
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: btn) else {
+            return ["ok": false, "reason": "event_create_failed"]
+        }
+        down.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(clickState, 3))))
+        down.post(tap: .cghidEventTap)
+        return ["ok": true]
+    }
+
+    func release(x: Double, y: Double, button: String, clickState: Int) -> [String: Any] {
+        let (btn, _, _, upType) = buttonSpec(button)
+        guard let up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: btn) else {
+            return ["ok": false, "reason": "event_create_failed"]
+        }
+        up.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, min(clickState, 3))))
+        up.post(tap: .cghidEventTap)
+        return ["ok": true]
+    }
+
+    func dragTo(x: Double, y: Double, button: String) -> [String: Any] {
+        let (btn, _, dragType, _) = buttonSpec(button)
+        guard let dr = CGEvent(mouseEventSource: nil, mouseType: dragType, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: btn) else {
+            return ["ok": false, "reason": "event_create_failed"]
+        }
+        dr.post(tap: .cghidEventTap)
+        return ["ok": true]
+    }
+
+    // Pixel units follow a finger smoothly; line units (the planner's scroll) jump.
+    func scrollPixels(x: Double, y: Double, dx: Int32, dy: Int32) -> [String: Any] {
+        let pt = CGPoint(x: x, y: y)
+        if let mv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
+            mv.post(tap: .cghidEventTap)
+        }
+        guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else {
+            return ["ok": false, "reason": "event_create_failed"]
+        }
+        ev.location = pt
+        ev.post(tap: .cghidEventTap)
+        return ["ok": true]
+    }
+
     func drag(x1: Double, y1: Double, x2: Double, y2: Double, durationMs: Int = 180, button: String = "left") -> [String: Any] {
         return drawPath(points: [[x1, y1], [x2, y2]], durationMs: durationMs, button: button)
     }
@@ -1390,6 +1440,32 @@ func runServeLoop() {
             let clicks = req["clicks"] as? Int ?? 1
             let mods = req["modifiers"] as? [String] ?? []
             res = mouse.click(x: x, y: y, button: btn, clicks: clicks, modifiers: mods)
+
+        case "mouse_press", "mouse_release":
+            guard let x = (req["x"] as? NSNumber)?.doubleValue, let y = (req["y"] as? NSNumber)?.doubleValue,
+                  let btn = req["button"] as? String, let state = req["click_state"] as? Int else {
+                res = ["ok": false, "reason": "need x, y, button, click_state"]
+                break
+            }
+            res = op == "mouse_press"
+                ? mouse.press(x: x, y: y, button: btn, clickState: state)
+                : mouse.release(x: x, y: y, button: btn, clickState: state)
+
+        case "mouse_drag_to":
+            guard let x = (req["x"] as? NSNumber)?.doubleValue, let y = (req["y"] as? NSNumber)?.doubleValue,
+                  let btn = req["button"] as? String else {
+                res = ["ok": false, "reason": "need x, y, button"]
+                break
+            }
+            res = mouse.dragTo(x: x, y: y, button: btn)
+
+        case "scroll_px":
+            guard let x = (req["x"] as? NSNumber)?.doubleValue, let y = (req["y"] as? NSNumber)?.doubleValue,
+                  let dx = (req["dx"] as? NSNumber)?.int32Value, let dy = (req["dy"] as? NSNumber)?.int32Value else {
+                res = ["ok": false, "reason": "need x, y, dx, dy"]
+                break
+            }
+            res = mouse.scrollPixels(x: x, y: y, dx: dx, dy: dy)
 
         case "drag":
             let x1 = (req["x1"] as? NSNumber)?.doubleValue ?? 0

@@ -8,9 +8,10 @@ not when code exists. Work that moves no number below is not started.
 ## Position
 
 Open-source, any-model, **real-time** phone cockpit for a computer-use agent: watch the live
-screen, point by touch, talk, approve risky steps, from anywhere. Claude Dispatch and OpenAI Remote
-are asynchronous task inboxes; Skydive and Freefall need you at the desk. Freefall's phone pairing
-(in review, 2026-12-17) is text-only, LAN-only and off by default: the live screen, touch, voice,
+screen, point by touch, talk, approve risky steps, from anywhere. Claude Dispatch was retired on
+2026-12-11 and OpenAI Remote is an asynchronous task inbox; Skydive and Freefall need you at the desk;
+the Gemini app's Mac control needs the same Wi-Fi. Freefall's phone pairing (three open PRs,
+2026-12-17) is text-only, LAN-only and off by default: the live screen, touch, voice,
 away-from-home and approvals on the lock screen stay ours only if we ship them first and measured.
 We win only where we can publish real numbers (Freefall's speed tables are simulated): speed,
 success rate, safety, ease of install.
