@@ -747,19 +747,24 @@ class AgentOrchestrator:
                     current_snap = next_snap
 
                     drift_hint = exec_res.drift_reason if exec_res.drifted else None
-                    if launched_targets:
-                        guard_note = (
+                    # What is already open is guidance for the next turn, not a failure: sent as drift it routed
+                    # every planned look-then-act turn to the smart lane, 2.7-3.9 s each (action eval, 2026-12-17).
+                    guard_note = (
+                        (
                             f"ALREADY_OPENED={sorted(launched_targets)}. "
                             "DO NOT call launch_app, focus_app, open_url, or cmd+n again for already-opened apps/URLs; "
                             "act directly on the current visible canvas/window and finish with done=true."
                         )
-                        drift_hint = f"{drift_hint} | {guard_note}" if drift_hint else guard_note
+                        if launched_targets
+                        else None
+                    )
 
                     next_plan = await self.planner.plan(
                         goal=goal,
                         snapshot=current_snap,
                         needs_vision=True,
                         drift_context=drift_hint,
+                        turn_note=guard_note,
                         turn_history=turn_history,
                     )
                     next_sig = _plan_signature(next_plan)

@@ -257,7 +257,9 @@ async def test_multiturn_visual_flower_drawing_agent_loop_with_canvas_norm(tmp_p
     planner = MacroPlanner(cfg)
     plan_turns: list[dict[str, Any]] = []
 
-    async def fake_plan(*, goal: str, snapshot: DesktopSnapshot, touch=None, needs_vision=False, drift_context=None, turn_history=None):
+    async def fake_plan(
+        *, goal: str, snapshot: DesktopSnapshot, touch=None, needs_vision=False, drift_context=None, turn_note=None, turn_history=None
+    ):
         plan_turns.append(
             {
                 "front_app": snapshot.front_app,
@@ -382,7 +384,7 @@ async def test_antiloop_guard_breaks_repeated_app_launch_and_parses_running_app_
     seen_running: list[list[str]] = []
 
     async def stubborn_planner(
-        *, goal: str, snapshot: DesktopSnapshot, touch=None, needs_vision=False, drift_context=None, turn_history=None
+        *, goal: str, snapshot: DesktopSnapshot, touch=None, needs_vision=False, drift_context=None, turn_note=None, turn_history=None
     ):
         seen_running.append(list(snapshot.running_apps))
         if drift_context:

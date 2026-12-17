@@ -54,3 +54,12 @@ def test_complex_and_recovery_take_smart_lane() -> None:
     assert _route("Spotify'ı aç", 0, True, False) == (SMART, "low", "drift_recovery")
     assert _route("Spotify'ı aç", 2, False, False) == (SMART, "low", "deep_turn")
     assert _route("Spotify'ı aç", 0, False, True) == (SMART, "low", "schema_repair")
+
+
+def test_a_planned_second_turn_of_a_then_goal_takes_the_fast_lane() -> None:
+    # "Search X, then click Y": the second turn sees the search result and only clicks; on the smart lane it
+    # took 2.7-3.9 s (action eval, 2026-12-17). A failed turn still recovers on the smart lane.
+    goal = "Vikipedi'de Mimar Sinan'ı ara, ardından Kayseri bağlantısına tıkla"
+    assert _route(goal, 0, False, False) == (SMART, "low", "complex_goal")
+    assert _route(goal, 1, False, False) == (FAST, "low", "follow_up")
+    assert _route(goal, 1, True, False) == (SMART, "low", "drift_recovery")

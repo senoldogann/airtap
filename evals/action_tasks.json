@@ -271,6 +271,19 @@
       }
     },
     {
+      "id": "site-wiki-search-then-link",
+      "category": "real-site",
+      "goal": "Vikipedi'de Mimar Sinan'ı ara, ardından Kayseri bağlantısına tıkla",
+      "setup": {
+        "kind": "site",
+        "url": "https://tr.wikipedia.org/wiki/Anasayfa"
+      },
+      "verify": {
+        "kind": "url_contains",
+        "text": "wiki/Kayseri"
+      }
+    },
+    {
       "id": "site-github-trending",
       "category": "real-site",
       "goal": "GitHub'da trending sayfasına git",

@@ -140,8 +140,10 @@ def choose_planner_route(inp: RouteInput) -> PlannerRoute:
         return _smart(inp, "drift_recovery")
     if inp.prior_turns >= _DEEP_TURN_COUNT:
         return _smart(inp, "deep_turn")
-    if is_complex_goal(inp.goal):
-        return _smart(inp, "complex_goal")
+    # A planned next turn sees the earlier step's result on screen, so "then" in the goal no longer needs
+    # reasoning: "search X, then click Y" spent 2.7-3.9 s on its second turn (action eval, 2026-12-17).
     if inp.prior_turns == 1:
         return PlannerRoute(spec=inp.fast_spec, thinking_level="low", reason="follow_up")
+    if is_complex_goal(inp.goal):
+        return _smart(inp, "complex_goal")
     return PlannerRoute(spec=inp.fast_spec, thinking_level=supported_thinking(inp.fast_spec, "minimal"), reason="simple")

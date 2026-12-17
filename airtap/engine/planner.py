@@ -456,13 +456,16 @@ class MacroPlanner:
         touch: TouchPoint | None = None,
         needs_vision: bool = False,
         drift_context: str | None = None,
+        turn_note: str | None = None,
         turn_history: list[str] | None = None,
     ) -> MacroPlan:
+        """``drift_context`` says why the last plan failed and routes to the smart lane; ``turn_note`` is
+        guidance for a planned next turn (what is already open) and does not. Both reach the prompt."""
         partition = self.cache_builder.build(
             goal=goal,
             snapshot=snapshot,
             touch=touch,
-            drift_context=drift_context,
+            drift_context=" | ".join(n for n in (drift_context, turn_note) if n) or None,
             turn_history=turn_history,
         )
         spec = self.config.planner_spec
