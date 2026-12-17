@@ -281,6 +281,35 @@ async def test_daemon_fast_ocr_fallback_and_risk2_exclusion(tmp_path: Path) -> N
     assert len(fake_daemon.levels_called) == calls_before
 
 
+async def test_daemon_fast_ocr_never_clicks_a_secure_text_field(tmp_path: Path) -> None:
+    """A secure field is left out of the AX label match, so OCR must not click it in its place."""
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    fake_daemon = _FakeOcrDaemon(
+        [
+            {"id": "#ocr1", "title": "Password", "x": 110, "y": 205, "w": 80, "h": 20},
+            {"id": "#ocr2", "title": "Enter PIN", "x": 150, "y": 205, "w": 80, "h": 20},
+        ]
+    )
+    orch = AgentOrchestrator(
+        cfg,
+        ScreenCapture(demo_mode=True),
+        AXInspector(demo_mode=True),
+        DecisionGate(demo_mode=True),
+        MacroPlanner(cfg),
+        SpeculativeExecutor(AXInspector(demo_mode=True), dry_run=True, step_pacing_ms=0),
+        RoutineCache(tmp_path / "r.json"),
+        fake_daemon,  # type: ignore[arg-type]
+    )
+
+    # Named like the secure field: OCR is not even asked.
+    assert await orch._try_daemon_ocr_click("click Password", _make_snap()) is None
+    assert fake_daemon.levels_called == []
+    # OCR text drawn inside the secure field (its placeholder) is not clicked either.
+    assert await orch._try_daemon_ocr_click("click Enter PIN", _make_snap()) is None
+    assert fake_daemon.levels_called == ["fast"]
+
+
 async def test_orchestrator_repeat_and_negative_fallback_in_demo_mode(tmp_path: Path) -> None:
     cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
     cfg.data_dir = tmp_path

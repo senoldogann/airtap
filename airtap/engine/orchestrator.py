@@ -680,6 +680,22 @@ def _match_label_node(target: str, elements: list[AXNode]) -> AXNode | None:
     return None
 
 
+def _secure_field_named_or_under(target: str, point: AXNode | None, elements: list[AXNode]) -> bool:
+    """Whether a secure text field is the click's target: named like it, or under the OCR text's centre.
+
+    `_match_label_node` leaves secure fields out, so a "PIN" field fell through to OCR, whose "PIN" text
+    came back as a risk-0 OCRText node and was clicked without approval (audit, 2026-12-17)."""
+    wanted = _normalize_label(target)
+    for el in elements:
+        if el.role != "AXSecureTextField":
+            continue
+        if wanted and _normalize_label(el.title) == wanted:
+            return True
+        if point is not None and el.x <= point.cx <= el.x + el.w and el.y <= point.cy <= el.y + el.h:
+            return True
+    return False
+
+
 def _build_safe_click_plan(goal: str, node: AXNode, snap: DesktopSnapshot, model_name: str) -> MacroPlan | None:
     """Build a local click_ax plan only when the single safety gate rates it below risk 2."""
     step = MacroStep(op="click_ax", ax_id=node.id, ax_fingerprint=node.fingerprint, label=node.title, risk=0)
@@ -1041,7 +1057,7 @@ class AgentOrchestrator:
         if target is None:
             return None
         # If AX already matched a node (e.g. rejected as risk 2), do not bypass via OCR.
-        if _match_label_node(target, snap.elements) is not None:
+        if _match_label_node(target, snap.elements) is not None or _secure_field_named_or_under(target, None, snap.elements):
             return None
         res = await self.daemon.ocr(level="fast")
         if not res.get("ok"):
@@ -1051,7 +1067,7 @@ class AgentOrchestrator:
             return None
         ocr_nodes = _ocr_dicts_to_nodes(raw_elements, snap.screen_w, snap.screen_h)
         matched = _match_label_node(target, ocr_nodes)
-        if matched is None:
+        if matched is None or _secure_field_named_or_under(target, matched, snap.elements):
             return None
         plan = _build_safe_click_plan(goal, matched, snap, "local-ocr-fastpath")
         if plan is not None:
