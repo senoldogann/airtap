@@ -17,7 +17,9 @@ OPENCODE_DEFAULT_MODEL = "deepseek-v4.1-flash-ultra-fast"
 OPENCODE_FREE_MODEL = "deepseek-v4.1-flash-free"
 GEMINI_DECISION_MODEL = "gemini-decision-2"
 GEMINI_PLANNER_MODEL = "gemini-3.5-flash-lite"
-GEMINI_SMART_PLANNER_MODEL = "gemini-3.8-flash"
+# Smart lane: gemini-4-hydrogen @low passed 66/66 plans at p95 3.2 s where gemini-3.8-flash passed 64/66 at
+# p95 5.2 s (planning eval, 2026-12-17); 3.8-flash costs the same from 2027-01-01.
+GEMINI_SMART_PLANNER_MODEL = "gemini-4-hydrogen"
 # Push-to-talk transcription (docs/decisions/0001-voice-push-to-talk-transcribe.md). Listed by the
 # live models API but undocumented; the documented gemini-transcribe-live-1 is ~50 ms slower (p50).
 GEMINI_TRANSCRIBE_MODEL = "gemini-3.5-transcribe-live"
@@ -167,7 +169,7 @@ class AirtapConfig(BaseModel):
 
         smart_planner = resolved_planner
         if planner_spec == "auto" and gemini_key and not demo_mode:
-            smart_planner = f"gemini:{GEMINI_SMART_PLANNER_MODEL}"
+            smart_planner = f"gemini:{os.environ.get('AIRTAP_SMART_MODEL', GEMINI_SMART_PLANNER_MODEL)}"
 
         if demo_mode:
             dry_run = True
