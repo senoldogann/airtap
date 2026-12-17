@@ -37,6 +37,12 @@ class TouchPoint(BaseModel):
     resolved_label: str | None = None
     timestamp_ms: int = Field(default_factory=now_ms)
 
+    @field_validator("resolved_label")
+    @classmethod
+    def _mask_label(cls, label: str | None) -> str | None:
+        """The touched control's text goes to the planner and the phone, like any screen text."""
+        return None if label is None else redact_secrets(label)
+
 
 class AXNode(BaseModel):
     id: str
@@ -271,6 +277,12 @@ class ApprovalRequest(BaseModel):
     timeout_s: int = 45
     screenshot_b64: str | None = None
     screenshot_mime: str = "image/jpeg"
+
+    @field_validator("title", "detail")
+    @classmethod
+    def _mask_text(cls, text: str) -> str:
+        """The request goes to the phone and server.log; a typed key or token in it is masked."""
+        return redact_secrets(text)
 
 
 class SavedRoutine(BaseModel):

@@ -216,3 +216,13 @@ def test_post_api_approvals_auth_approve_deny_and_404(tmp_path: Path) -> None:
         finally:
             runtime._pending_approvals.clear()
             loop.close()
+
+
+@pytest.mark.asyncio
+async def test_no_screenshot_when_the_screen_cannot_be_read() -> None:
+    """An empty AX snapshot cannot show that no password field is on screen: nothing is captured."""
+    daemon = _StubDaemon({"ok": True, "b64": "c2hvdWxkLW5vdC1sZWFr", "mime": "image/jpeg"}, None)
+    inspector = _StubInspector([_make_snapshot(None, "image/webp", [])])
+    req = await _approval_for(inspector, daemon, _make_snapshot(None, "image/webp", [_BUTTON]))
+    assert daemon.screenshot_calls == []
+    assert req.screenshot_b64 is None
