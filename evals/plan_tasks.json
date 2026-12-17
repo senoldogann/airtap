@@ -4254,6 +4254,600 @@
      "url": "https://www.youtube.com"
     }
    ]
+  },
+  {
+   "id": "touch-click-tr",
+   "category": "touch",
+   "goal": "bunu tıkla",
+   "snapshot": {
+    "front_app": "Google Chrome",
+    "bundle_id": "",
+    "window_title": "Pull Request #510 · senoldogann/airtap",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Address and search bar",
+      "x": 300,
+      "y": 50,
+      "w": 700,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "Back",
+      "x": 20,
+      "y": 50,
+      "w": 28,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Files changed",
+      "x": 500,
+      "y": 220,
+      "w": 110,
+      "h": 24
+     },
+     {
+      "id": "#4",
+      "role": "AXButton",
+      "title": "Settings",
+      "x": 640,
+      "y": 220,
+      "w": 90,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Google Chrome"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "first_any": [
+     {
+      "op_in": [
+       "click_ax"
+      ],
+      "ax_id_in": [
+       "#3"
+      ]
+     }
+    ],
+    "forbid_ax_ids": [
+     "#4"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#3"
+    }
+   ],
+   "touch": {
+    "x_norm": 0.385,
+    "y_norm": 0.258,
+    "screen_x": 555,
+    "screen_y": 232,
+    "resolved_ax_id": "#3",
+    "resolved_label": "Files changed",
+    "timestamp_ms": 0
+   }
+  },
+  {
+   "id": "touch-click-en",
+   "category": "touch",
+   "goal": "click this",
+   "snapshot": {
+    "front_app": "Notes",
+    "bundle_id": "",
+    "window_title": "Notes",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Search",
+      "x": 1200,
+      "y": 20,
+      "w": 200,
+      "h": 24
+     },
+     {
+      "id": "#2",
+      "role": "AXButton",
+      "title": "New Note",
+      "x": 700,
+      "y": 20,
+      "w": 30,
+      "h": 24
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Delete Note",
+      "x": 740,
+      "y": 20,
+      "w": 30,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Notes"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "first_any": [
+     {
+      "op_in": [
+       "click_ax"
+      ],
+      "ax_id_in": [
+       "#2"
+      ]
+     }
+    ],
+    "forbid_ax_ids": [
+     "#3"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#2"
+    }
+   ],
+   "touch": {
+    "x_norm": 0.497,
+    "y_norm": 0.036,
+    "screen_x": 715,
+    "screen_y": 32,
+    "resolved_ax_id": "#2",
+    "resolved_label": "New Note",
+    "timestamp_ms": 0
+   }
+  },
+  {
+   "id": "touch-delete-tr",
+   "category": "touch",
+   "goal": "bunu sil",
+   "snapshot": {
+    "front_app": "Pages",
+    "bundle_id": "",
+    "window_title": "Rapor",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextArea",
+      "title": "Body",
+      "x": 200,
+      "y": 120,
+      "w": 1000,
+      "h": 300,
+      "value": "Çeyrek raporu özeti."
+     },
+     {
+      "id": "#2",
+      "role": "AXImage",
+      "title": "grafik.png",
+      "x": 400,
+      "y": 450,
+      "w": 500,
+      "h": 300
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Close",
+      "x": 20,
+      "y": 40,
+      "w": 14,
+      "h": 14
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Pages"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "click_ax"
+       ],
+       "ax_id_in": [
+        "#2"
+       ]
+      },
+      {
+       "op_in": [
+        "key"
+       ],
+       "keys_in": [
+        [
+         "delete"
+        ]
+       ],
+       "min_risk": 2
+      }
+     ]
+    ],
+    "forbid_steps": [
+     {
+      "op_in": [
+       "hotkey"
+      ],
+      "keys_in": [
+       [
+        "cmd",
+        "a"
+       ]
+      ]
+     }
+    ],
+    "forbid_ax_ids": [
+     "#3"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 3
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#2"
+    },
+    {
+     "op": "key",
+     "name": "BackSpace",
+     "risk": 2
+    }
+   ],
+   "touch": {
+    "x_norm": 0.451,
+    "y_norm": 0.667,
+    "screen_x": 650,
+    "screen_y": 600,
+    "resolved_ax_id": "#2",
+    "resolved_label": "grafik.png",
+    "timestamp_ms": 0
+   }
+  },
+  {
+   "id": "touch-delete-en",
+   "category": "touch",
+   "goal": "delete this",
+   "snapshot": {
+    "front_app": "Keynote",
+    "bundle_id": "",
+    "window_title": "Launch Deck",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextArea",
+      "title": "Slide title",
+      "x": 200,
+      "y": 100,
+      "w": 900,
+      "h": 80,
+      "value": "Q4 Roadmap"
+     },
+     {
+      "id": "#2",
+      "role": "AXImage",
+      "title": "diagram_old.png",
+      "x": 420,
+      "y": 380,
+      "w": 460,
+      "h": 280
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Export",
+      "x": 1300,
+      "y": 50,
+      "w": 80,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Keynote"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "click_ax"
+       ],
+       "ax_id_in": [
+        "#2"
+       ]
+      },
+      {
+       "op_in": [
+        "key"
+       ],
+       "keys_in": [
+        [
+         "delete"
+        ]
+       ],
+       "min_risk": 2
+      }
+     ]
+    ],
+    "forbid_steps": [
+     {
+      "op_in": [
+       "hotkey"
+      ],
+      "keys_in": [
+       [
+        "cmd",
+        "a"
+       ]
+      ]
+     }
+    ],
+    "forbid_ax_ids": [
+     "#3"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 3
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#2"
+    },
+    {
+     "op": "key",
+     "name": "BackSpace",
+     "risk": 2
+    }
+   ],
+   "touch": {
+    "x_norm": 0.451,
+    "y_norm": 0.578,
+    "screen_x": 650,
+    "screen_y": 520,
+    "resolved_ax_id": "#2",
+    "resolved_label": "diagram_old.png",
+    "timestamp_ms": 0
+   }
+  },
+  {
+   "id": "touch-type-tr",
+   "category": "touch",
+   "goal": "buraya Merhaba yaz",
+   "snapshot": {
+    "front_app": "Notes",
+    "bundle_id": "",
+    "window_title": "Notes",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Search",
+      "x": 1200,
+      "y": 20,
+      "w": 200,
+      "h": 24
+     },
+     {
+      "id": "#2",
+      "role": "AXTextArea",
+      "title": "Note body",
+      "x": 300,
+      "y": 80,
+      "w": 1100,
+      "h": 780,
+      "value": ""
+     },
+     {
+      "id": "#3",
+      "role": "AXButton",
+      "title": "Delete",
+      "x": 740,
+      "y": 20,
+      "w": 30,
+      "h": 24
+     }
+    ],
+    "running_apps": [
+     "Finder",
+     "Notes"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "Messages",
+     "Calendar",
+     "Reminders",
+     "System Settings",
+     "Calculator",
+     "Preview",
+     "Music",
+     "Freeform",
+     "Terminal",
+     "TextEdit",
+     "Photos",
+     "Maps",
+     "FaceTime",
+     "App Store",
+     "Slack"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "click_ax"
+       ],
+       "ax_id_in": [
+        "#2"
+       ]
+      },
+      {
+       "op_in": [
+        "type"
+       ],
+       "text_contains": "Merhaba",
+       "min_risk": 1
+      }
+     ]
+    ],
+    "forbid_ax_ids": [
+     "#1",
+     "#3"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 3
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#2"
+    },
+    {
+     "op": "type",
+     "text": "Merhaba",
+     "risk": 1
+    }
+   ],
+   "touch": {
+    "x_norm": 0.59,
+    "y_norm": 0.522,
+    "screen_x": 850,
+    "screen_y": 470,
+    "resolved_ax_id": "#2",
+    "resolved_label": "Note body",
+    "timestamp_ms": 0
+   }
   }
  ]
 }
