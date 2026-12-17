@@ -855,6 +855,16 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
 
                         runtime._spawn_bg(_do_type())
 
+                elif etype == "pointer_where":
+                    if runtime.direct_input is None:
+                        continue
+                    try:
+                        px, py = await runtime.direct_input.pointer_norm()
+                    except DirectInputError as exc:
+                        logger.warning("pointer position unavailable", extra={"reason": str(exc)})
+                        continue
+                    await ws.send_text(WSEnvelope(type="pointer_at", payload={"x_norm": px, "y_norm": py}).model_dump_json())
+
                 elif etype in _DIRECT_MODELS:
                     try:
                         direct: DirectEvent = _DIRECT_MODELS[etype].model_validate(payload)

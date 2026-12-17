@@ -13,7 +13,16 @@ from fastapi.testclient import TestClient
 from airtap.config import AirtapConfig
 from airtap.os.native_bridge import NativeDaemonClient, has_native_binary
 from airtap.server.app import AirtapRuntime, create_app
-from airtap.server.direct_input import DirectKeys, DirectPointer, DirectScroll, DirectText, merge_backlog, scroll_pixels
+from airtap.server.direct_input import (
+    DirectInput,
+    DirectInputError,
+    DirectKeys,
+    DirectPointer,
+    DirectScroll,
+    DirectText,
+    merge_backlog,
+    scroll_pixels,
+)
 
 
 def _ptr(phase: str, x: float) -> DirectPointer:
@@ -83,3 +92,35 @@ def test_dry_run_server_refuses_direct_input_with_a_reason(tmp_path: Path) -> No
         ws.send_text(json.dumps({"type": "pointer_direct", "payload": {**press, "x_norm": 1.4}}))
         ws.send_text(json.dumps({"type": "ping", "payload": {}}))
         assert json.loads(ws.receive_text())["type"] == "pong"
+
+
+def test_hover_moves_collapse_to_the_last_one_but_never_merge_into_a_drag() -> None:
+    def ev(phase: str, x: float) -> DirectPointer:
+        return DirectPointer.model_validate({"phase": phase, "x_norm": x, "y_norm": 0.5, "button": "left", "click_state": 1})
+
+    merged = merge_backlog([ev("move", 0.1), ev("move", 0.2), ev("press", 0.2), ev("drag", 0.3), ev("move", 0.4)])
+    assert [(e.phase, e.x_norm) for e in merged if isinstance(e, DirectPointer)] == [
+        ("move", 0.2),
+        ("press", 0.2),
+        ("drag", 0.3),
+        ("move", 0.4),
+    ]
+
+
+@pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS airtap-mac daemon")
+def test_trackpad_start_reads_the_real_pointer_inside_the_view() -> None:
+    """Read-only: the pointer is asked for, never moved."""
+
+    async def run() -> tuple[float, float]:
+        client = NativeDaemonClient()
+
+        async def no_error(exc: DirectInputError) -> None:
+            raise exc
+
+        try:
+            return await DirectInput(client, lambda: (1710, 1112), no_error).pointer_norm()
+        finally:
+            await client.close()
+
+    x, y = asyncio.run(run())
+    assert 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0

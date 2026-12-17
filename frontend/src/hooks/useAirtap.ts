@@ -179,6 +179,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [hasFrame, setHasFrame] = useState(false)
   const [steps, setSteps] = useState<StepItem[]>([])
   const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
+  // Where the Mac's pointer was when the phone last asked (trackpad mode starts from it).
+  const [macPointer, setMacPointer] = useState<{ x: number; y: number } | null>(null)
   const [approval, setApproval] = useState<ApprovalItem | null>(null)
   const [approvalRemain, setApprovalRemain] = useState(45)
   const [listening, setListening] = useState(false)
@@ -498,6 +500,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           } else if (st === 'reconnecting') {
             showRibbon('Ses oturumu yenileniyor...', false)
           }
+        } else if (msg.type === 'pointer_at') {
+          setMacPointer({ x: Number(p.x_norm), y: Number(p.y_norm) })
         } else if (msg.type === 'touch_resolved') {
           setPinnedTouch(p as unknown as TouchTarget)
         } else if (msg.type === 'telemetry') {
@@ -822,7 +826,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
 
   // Direct control: the finger is the Mac's mouse; no model in between.
   const sendPointer = useCallback(
-    (phase: 'press' | 'drag' | 'release', xNorm: number, yNorm: number, button: 'left' | 'right', clickState: number) => {
+    (phase: 'press' | 'drag' | 'release' | 'move', xNorm: number, yNorm: number, button: 'left' | 'right', clickState: number) => {
       sendCtrl('pointer_direct', { phase, x_norm: xNorm, y_norm: yNorm, button, click_state: clickState })
     },
     [sendCtrl],
@@ -834,6 +838,10 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     },
     [sendCtrl],
   )
+
+  const askPointer = useCallback(() => {
+    sendCtrl('pointer_where', {})
+  }, [sendCtrl])
 
   // Live keyboard: text and keys share the pointer's ordered queue on the Mac.
   const sendLiveText = useCallback(
@@ -1046,6 +1054,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     sendDirectKey,
     sendLiveText,
     sendKeys,
+    askPointer,
+    macPointer,
     sendPointer,
     sendScroll,
     previewTouch,

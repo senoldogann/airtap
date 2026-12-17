@@ -23,9 +23,12 @@ logger = logging.getLogger("airtap.server")
 
 
 class DirectPointer(BaseModel):
-    """One finger edge on the live view, in the shared screen's normalized space."""
+    """One finger edge on the live view, in the shared screen's normalized space.
 
-    phase: Literal["press", "drag", "release"]
+    "move" moves the pointer with no button held (trackpad mode hovering, e.g. to reveal the Dock).
+    """
+
+    phase: Literal["press", "drag", "release", "move"]
     x_norm: float = Field(ge=0.0, le=1.0)
     y_norm: float = Field(ge=0.0, le=1.0)
     button: Literal["left", "right"]
@@ -65,13 +68,18 @@ def to_screen_point(x_norm: float, y_norm: float, screen_size: tuple[int, int]) 
     return (x_norm * screen_size[0], y_norm * screen_size[1])
 
 
+def to_norm_point(x: float, y: float, screen_size: tuple[int, int]) -> tuple[float, float]:
+    """Global screen points to the live view's normalized space, clamped to the view."""
+    return (min(1.0, max(0.0, x / screen_size[0])), min(1.0, max(0.0, y / screen_size[1])))
+
+
 def scroll_pixels(ev: DirectScroll, screen_size: tuple[int, int]) -> tuple[int, int]:
     """A swipe's share of the view in Mac screen points, so the content moves as far as the finger did."""
     return (round(ev.dx_norm * screen_size[0]), round(ev.dy_norm * screen_size[1]))
 
 
 def merge_backlog(events: list[DirectEvent]) -> list[DirectEvent]:
-    """Drop drag moves that a later move of the same drag replaces, sum back-to-back scrolls and join
+    """Drop drag or hover moves that a later move replaces, sum back-to-back scrolls and join
     back-to-back typed text into one typing call.
 
     Presses, releases and keys are never dropped or reordered.
@@ -79,7 +87,7 @@ def merge_backlog(events: list[DirectEvent]) -> list[DirectEvent]:
     merged: list[DirectEvent] = []
     for ev in events:
         last = merged[-1] if merged else None
-        if isinstance(ev, DirectPointer) and ev.phase == "drag" and isinstance(last, DirectPointer) and last.phase == "drag":
+        if isinstance(ev, DirectPointer) and ev.phase in ("drag", "move") and isinstance(last, DirectPointer) and last.phase == ev.phase:
             merged[-1] = ev
         elif isinstance(ev, DirectScroll) and isinstance(last, DirectScroll):
             merged[-1] = DirectScroll(
@@ -127,6 +135,14 @@ class DirectInput:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
+    async def pointer_norm(self) -> tuple[float, float]:
+        """Where the Mac's pointer is now, in the live view's normalized space (trackpad mode starts here)."""
+        res = await self._daemon.pointer_get()
+        x, y = res.get("x"), res.get("y")
+        if not res.get("ok") or not isinstance(x, int | float) or not isinstance(y, int | float):
+            raise DirectInputError(f"pointer position: {res.get('reason') or res.get('error') or res}")
+        return to_norm_point(float(x), float(y), self._screen_size())
+
     async def _run(self) -> None:
         while True:
             await self._wake.wait()
@@ -162,6 +178,8 @@ class DirectInput:
             res = await self._daemon.mouse_press(x, y, ev.button, ev.click_state)
         elif ev.phase == "release":
             res = await self._daemon.mouse_release(x, y, ev.button, ev.click_state)
+        elif ev.phase == "move":
+            res = await self._daemon.pointer_move(x, y)
         else:
             res = await self._daemon.mouse_drag_to(x, y, ev.button)
         if not res.get("ok"):
