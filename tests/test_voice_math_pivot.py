@@ -16,7 +16,7 @@ from airtap.engine.planner import MacroPlanner, RoutineCache
 from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.perception import AXInspector, ScreenCapture
-from airtap.server.app import classify_voice_control
+from airtap.server.app import is_voice_cancel_phrase
 
 
 def _snap() -> DesktopSnapshot:
@@ -78,15 +78,11 @@ def test_extract_mid_sentence_pivot_tr_and_en() -> None:
     assert pivoted_plan.steps[0].app == "Notes"
 
 
-def test_classify_voice_control_phrases() -> None:
-    for p in ("evet", "Evet!", "onayla", "yes", "Approve."):
-        assert classify_voice_control(p) == "approve"
-    for p in ("hayır", "Hayır.", "reddet", "no", "Deny"):
-        assert classify_voice_control(p) == "reject"
+def test_is_voice_cancel_phrase() -> None:
     for p in ("dur", "Dur!", "iptal", "iptal et", "vazgeç", "stop", "cancel", "never mind", "hold on"):
-        assert classify_voice_control(p) == "cancel"
-    for p in ("Safari'yi aç", "evet ama önce notları aç", "hayır Notlar'ı aç"):
-        assert classify_voice_control(p) == "none"
+        assert is_voice_cancel_phrase(p) is True
+    for p in ("evet", "onayla", "yes", "Safari'yi aç", "hayır Notlar'ı aç"):
+        assert is_voice_cancel_phrase(p) is False
 
 
 async def test_prewarm_snapshot_is_reused_by_handle_goal(tmp_path: Path) -> None:

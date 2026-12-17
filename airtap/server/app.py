@@ -91,23 +91,15 @@ class VoiceUtterance:
     abandoned: bool
 
 
-_VOICE_APPROVE_PHRASES: frozenset[str] = frozenset({"evet", "onayla", "onaylıyorum", "onayliyorum", "yes", "approve", "confirm"})
-_VOICE_REJECT_PHRASES: frozenset[str] = frozenset({"hayır", "hayir", "reddet", "no", "deny", "reject"})
 _VOICE_CANCEL_PHRASES: frozenset[str] = frozenset(
     {"dur", "durdur", "iptal", "iptal et", "vazgeç", "vazgec", "boşver", "bosver", "stop", "cancel", "never mind", "nevermind", "hold on"}
 )
 
 
-def classify_voice_control(text: str) -> str:
-    """Classify a short voice utterance as 'approve', 'reject', 'cancel', or 'none'."""
+def is_voice_cancel_phrase(text: str) -> bool:
+    """True when a short voice utterance is an explicit stop/cancel command."""
     cleaned = re.sub(r"[.!?…,:;]+$", "", re.sub(r"\s+", " ", text.strip())).strip().replace("İ", "i").lower()
-    if cleaned in _VOICE_APPROVE_PHRASES:
-        return "approve"
-    if cleaned in _VOICE_REJECT_PHRASES:
-        return "reject"
-    if cleaned in _VOICE_CANCEL_PHRASES:
-        return "cancel"
-    return "none"
+    return cleaned in _VOICE_CANCEL_PHRASES
 
 
 class AirtapRuntime:
@@ -523,14 +515,7 @@ class AirtapRuntime:
             )
             return
         await self.broadcast("user_heard", {"text": text, "final": True})
-        ctrl = classify_voice_control(text)
-        if self._pending_approvals and ctrl in ("approve", "reject", "cancel"):
-            pending_id = next(reversed(self._pending_approvals))
-            approved = ctrl == "approve"
-            self.resolve_approval(pending_id, approved)
-            await self.broadcast("assistant_say", {"text": "Onaylandı." if approved else "Reddedildi.", "audio_b64": None})
-            return
-        if ctrl == "cancel":
+        if is_voice_cancel_phrase(text) and not self._pending_approvals:
             self.trigger_stop()
             await self.broadcast("assistant_say", {"text": "Durduruldu.", "audio_b64": None})
             return
