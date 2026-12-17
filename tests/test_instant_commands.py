@@ -449,3 +449,17 @@ async def test_the_planner_sees_an_app_quit_at_once(tmp_path: Path) -> None:
     second = _apps_snap([])
     await orch._attach_installed_apps(second)
     assert second.running_apps == ["Finder"]
+
+
+@pytest.mark.parametrize(("phrase", "app"), [("Blender'ı aç", "Blender"), ("Antigravity'yi aç", "Antigravity"), ("ollamayı aç", "Ollama")])
+def test_opening_an_installed_app_by_its_exact_name_is_instant(phrase: str, app: str) -> None:
+    snap = _apps_snap(["Finder"])
+    snap.installed_apps = ["Blender", "Antigravity", "Ollama", ".OmniAgent.stage"]
+    plan = _try_local_instant_plan(phrase, snap, None, None)
+    assert plan is not None and [(s.op, s.app) for s in plan.steps] == [("focus_app", app)]
+
+
+def test_an_installed_app_is_never_guessed_from_a_near_name() -> None:
+    snap = _apps_snap(["Finder"])
+    snap.installed_apps = ["Defter"]
+    assert _try_local_instant_plan("Not defterini aç", snap, None, None) is None

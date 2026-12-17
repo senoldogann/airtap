@@ -491,16 +491,20 @@ def _app_name_candidates(raw: str) -> list[str]:
     return [c for c in dict.fromkeys((name, with_apostrophe_removed, bare_removed)) if len(c) >= 3]
 
 
-def resolve_app_name(raw: str, running_apps: list[str]) -> str | None:
-    """The app a spoken name means: an alias or a running app, exact first, then the closest one.
+def resolve_app_name(raw: str, running_apps: list[str], installed_apps: list[str]) -> str | None:
+    """The app a spoken name means: an alias, a running or an installed app, exact first, then the closest
+    alias or running app (installed names are many, so they only match exactly).
 
     Speech and phone keyboards garble names ("Cgçhrome", "googke chrome", "cheome"); each used to fall
     through to the cloud planner (2.7-7 s) instead of the instant lane (live use, 2026-12-17)."""
     choices: dict[str, str] = {**_APP_LAUNCH_ALIASES, **{app.lower(): app for app in running_apps}}
+    installed = {app.lower(): app for app in installed_apps if not app.startswith(".")}
     candidates = _app_name_candidates(raw)
     for candidate in candidates:
         if candidate in choices:
             return choices[candidate]
+        if candidate in installed:
+            return installed[candidate]
     for candidate in candidates:
         close = difflib.get_close_matches(candidate, list(choices), n=1, cutoff=_APP_MATCH_CUTOFF)
         if close:
@@ -647,7 +651,7 @@ def _try_local_instant_plan(
     m_app = _OPEN_APP_RE.match(cleaned)
     if m_app and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned):
         raw_app = (m_app.group(1) or m_app.group(2) or m_app.group(3) or "").strip().replace("İ", "i").lower()
-        canonical = resolve_app_name(raw_app, snap.running_apps) if raw_app not in _SITE_ALIASES else None
+        canonical = resolve_app_name(raw_app, snap.running_apps, snap.installed_apps) if raw_app not in _SITE_ALIASES else None
         if canonical:
             return MacroPlan(
                 goal=goal,
@@ -691,7 +695,7 @@ def _try_local_instant_plan(
     # 6b. Quit an app by name ("Chrome'u kapat", "quit Slack"), typos included; a site name closed its tab above
     quit_name = _quit_target(cleaned) if not _MULTI_STEP_CONJUNCTION_RE.search(cleaned) else None
     if quit_name is not None:
-        quit_app = resolve_app_name(quit_name, snap.running_apps)
+        quit_app = resolve_app_name(quit_name, snap.running_apps, [])
         if quit_app is not None:
             return _quit_app_plan(goal, quit_app, snap.running_apps)
 
