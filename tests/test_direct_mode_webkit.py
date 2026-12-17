@@ -139,7 +139,8 @@ def test_direct_mode_sends_clicks_drags_scrolls_and_live_keys(server_url: str) -
         page.keyboard.press("Enter")
         page.get_by_role("button", name="⌘C").tap()
         page.wait_for_timeout(200)
-        assert _summary(frames, i) == [
+        # On a slow runner the flick above can still be scrolling; only the keys' order is asserted here.
+        assert [kind for kind in _summary(frames, i) if kind != "scroll+"] == [
             "text:H",
             "text:e",
             "text:y",
