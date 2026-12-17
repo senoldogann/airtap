@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -16,13 +16,26 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useAirtap } from '@/hooks/useAirtap'
 import { useDirectGestures } from '@/hooks/useDirectGestures'
+import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
 import { LiveKeyboard } from './LiveKeyboard'
 
 type Theme = 'dark' | 'light'
 type RunMode = 'dry' | 'live' | 'yolo'
 
 const THEME_KEY = 'airtap_mobile_theme_v2'
-const DIRECT_KEY = 'airtap_direct_v1'
+const CONTROL_KEY = 'airtap_control_v1'
+type ControlMode = 'ai' | 'direct' | 'trackpad'
+const SCREEN_MIDDLE = { x: 0.5, y: 0.5 }
+
+function loadControl(): ControlMode {
+  try {
+    const v = localStorage.getItem(CONTROL_KEY)
+    if (v === 'direct' || v === 'trackpad') return v
+    return localStorage.getItem('airtap_direct_v1') === '1' ? 'direct' : 'ai'
+  } catch {
+    return 'ai'
+  }
+}
 const CHROME_COLOR: Record<Theme, string> = { dark: '#0e0e10', light: '#e9ebef' }
 const ZOOM_IN_SCALE = 1.85
 
@@ -159,13 +172,9 @@ export function MobileApp() {
   const [zoomScale, setZoomScale] = useState(1)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [landInputOpen, setLandInputOpen] = useState(false)
-  const [directMode, setDirectMode] = useState(() => {
-    try {
-      return localStorage.getItem(DIRECT_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
+  const [control, setControl] = useState<ControlMode>(loadControl)
+  // Both direct and trackpad drive the Mac's own input: live keyboard and key bar in both.
+  const directMode = control !== 'ai'
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [inputText, setInputText] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -186,11 +195,27 @@ export function MobileApp() {
     sendScroll: air.sendScroll,
   })
 
-  const chooseDirect = (on: boolean) => {
-    setDirectMode(on)
+  const trackpadStart = useMemo(() => air.macPointer ?? SCREEN_MIDDLE, [air.macPointer])
+  const trackpad = useTrackpadGestures({
+    canvasRef: air.canvasRef,
+    zoomScale,
+    setZoomScale,
+    start: trackpadStart,
+    sendPointer: air.sendPointer,
+    sendScroll: air.sendScroll,
+  })
+
+  // Trackpad mode starts from wherever the Mac's pointer really is.
+  const { askPointer, connected } = air
+  useEffect(() => {
+    if (control === 'trackpad' && connected) askPointer()
+  }, [control, connected, askPointer])
+
+  const chooseControl = (next: ControlMode) => {
+    setControl(next)
     air.clearTouch()
     try {
-      localStorage.setItem(DIRECT_KEY, on ? '1' : '0')
+      localStorage.setItem(CONTROL_KEY, next)
     } catch {
       // Private mode: the choice lasts for this page only.
     }
@@ -382,6 +407,14 @@ export function MobileApp() {
     </div>
   )
 
+  // Defined after the assistant-mode handlers above, which it references.
+  const gestures =
+    control === 'trackpad'
+      ? trackpad
+      : control === 'direct'
+        ? direct
+        : { onPointerDown: handlePointerDown, onPointerMove: handlePointerMove, onPointerUp: handlePointerUp, onPointerCancel: handlePointerUp }
+
   const canvasViewport = (
     <div
       ref={stageRef}
@@ -390,10 +423,10 @@ export function MobileApp() {
       <div
         className="direct-surface relative inline-flex items-center justify-center"
         style={{ touchAction: zoomed && !directMode ? 'pan-x pan-y' : 'none' }}
-        onPointerDown={directMode ? direct.onPointerDown : handlePointerDown}
-        onPointerMove={directMode ? direct.onPointerMove : handlePointerMove}
-        onPointerUp={directMode ? direct.onPointerUp : handlePointerUp}
-        onPointerCancel={directMode ? direct.onPointerCancel : handlePointerUp}
+        onPointerDown={gestures.onPointerDown}
+        onPointerMove={gestures.onPointerMove}
+        onPointerUp={gestures.onPointerUp}
+        onPointerCancel={gestures.onPointerCancel}
       >
         {!air.hasFrame && (
           <div
@@ -422,7 +455,18 @@ export function MobileApp() {
           }`}
         />
 
-        {directMode && direct.mark && (
+        {control === 'trackpad' && air.hasFrame && (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className={`trackpad-cursor pointer-events-none absolute z-20 ${trackpad.holding ? 'is-holding' : ''}`}
+            style={{ left: `${trackpad.spot.x * 100}%`, top: `${trackpad.spot.y * 100}%` }}
+          >
+            <path d="M3 2 L3 19 L7.5 14.5 L10.5 21 L13.5 19.7 L10.6 13.3 L17 13.3 Z" />
+          </svg>
+        )}
+
+        {control === 'direct' && direct.mark && (
           <div
             key={direct.mark.kind === 'hold' ? 'hold' : direct.mark.id}
             className={`finger-mark finger-mark-${direct.mark.kind} pointer-events-none absolute z-20`}
@@ -592,18 +636,25 @@ export function MobileApp() {
               </SheetSection>
 
               <SheetSection title="Kontrol">
-                <Segmented<'ai' | 'mac'>
-                  value={directMode ? 'mac' : 'ai'}
-                  onChange={(next) => chooseDirect(next === 'mac')}
+                <Segmented<ControlMode>
+                  value={control}
+                  onChange={chooseControl}
                   options={[
                     { value: 'ai', label: 'Asistan' },
-                    { value: 'mac', label: 'Doğrudan' },
+                    { value: 'direct', label: 'Doğrudan' },
+                    { value: 'trackpad', label: 'Trackpad' },
                   ]}
                 />
-                {directMode && (
+                {control === 'direct' && (
                   <p className="text-[12px] leading-snug opacity-60">
                     Dokun: tıkla · Hızlı iki dokunuş: çift tık · Basılı tut: uzun bas, tutarken kaydır: sürükle · Kaydır: kaydır ·
-                    İki parmakla dokun: sağ tık · Yazı kutusu doğrudan Mac'e yazar.
+                    İki parmakla dokun: sağ tık · Yazı kutusu canlı klavye.
+                  </p>
+                )}
+                {control === 'trackpad' && (
+                  <p className="text-[12px] leading-snug opacity-60">
+                    Parmağını kaydır: imleç gider (hızlı kaydırınca daha uzağa) · Dokun: imlecin olduğu yere tıkla · Basılı tut ve
+                    kaydır: sürükle · İki parmakla dokun: sağ tık · İki parmakla kaydır: kaydır · Dock için imleci alt kenara götür.
                   </p>
                 )}
               </SheetSection>

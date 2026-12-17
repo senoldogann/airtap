@@ -18,7 +18,7 @@ const TWO_FINGER_TAP_MS = 320
 const TWO_FINGER_SLOP_PX = 12
 const MAX_ZOOM = 2.6
 
-export type PointerPhase = 'press' | 'drag' | 'release'
+export type PointerPhase = 'press' | 'drag' | 'release' | 'move'
 export type MouseButton = 'left' | 'right'
 export type FingerMark = { xNorm: number; yNorm: number; kind: 'tap' | 'hold' | 'menu'; id: number }
 

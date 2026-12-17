@@ -102,6 +102,8 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   phone sends `pointer_direct` press / drag / release and `scroll_direct`, the server feeds them to the
   daemon in order through one queue (a drag backlog keeps only the last move) and never restores the
   pointer. A cancelled touch must still send the release, or the Mac's button stays held.
+  Trackpad mode sends `pointer_where` once (the server answers `pointer_at`), then moves its own
+  cursor on the phone and sends absolute points; hover moves are `pointer_direct` phase `move`.
 - The daemon walks only what is inside the focused window (off-window subtrees are skipped) and keeps
   up to 150 visible controls; every prompt shows a goal-ranked 40 of them (`airtap/engine/ui_select.py`).
 - `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so

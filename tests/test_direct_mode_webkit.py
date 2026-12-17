@@ -140,3 +140,59 @@ def test_direct_mode_sends_clicks_drags_scrolls_and_live_keys(server_url: str) -
             "keys:cmd+c",
         ]
         browser.close()
+
+
+def test_trackpad_mode_moves_the_pointer_then_clicks_and_drags_where_it_is(server_url: str) -> None:
+    from playwright.sync_api import WebSocket, sync_playwright
+
+    frames: list[dict[str, dict[str, object]]] = []
+
+    def on_ws(ws: WebSocket) -> None:
+        if "/ws/control" in ws.url:
+            ws.on("framesent", lambda payload: frames.append(json.loads(payload)) if isinstance(payload, str) else None)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.on("websocket", on_ws)
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'trackpad')")
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_timeout(300)
+        assert any(m["type"] == "pointer_where" for m in frames), "trackpad mode must ask where the Mac's pointer is"
+        box = page.locator("canvas").bounding_box()
+        assert box is not None
+        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+        # A slow finger move to the right moves the pointer right of the middle, no button held.
+        i = len(frames)
+        page.mouse.move(cx, cy)
+        page.mouse.down()
+        page.mouse.move(cx + 60, cy, steps=20)
+        page.mouse.up()
+        page.wait_for_timeout(200)
+        moves = [m["payload"] for m in frames[i:] if m["type"] == "pointer_direct"]
+        assert moves and all(m["phase"] == "move" for m in moves)
+        last_x = float(str(moves[-1]["x_norm"]))
+        assert last_x > 0.5
+
+        # A tap clicks where the pointer is, not where the finger is.
+        i = len(frames)
+        page.touchscreen.tap(box["x"] + 10, box["y"] + 10)
+        page.wait_for_timeout(200)
+        clicks = [m["payload"] for m in frames[i:] if m["type"] == "pointer_direct"]
+        assert [c["phase"] for c in clicks] == ["press", "release"]
+        assert float(str(clicks[0]["x_norm"])) == last_x
+
+        # Hold, then move: press, drag, release.
+        page.wait_for_timeout(500)
+        i = len(frames)
+        page.mouse.move(cx, cy)
+        page.mouse.down()
+        page.wait_for_timeout(500)
+        page.mouse.move(cx, cy + 40, steps=5)
+        page.mouse.up()
+        page.wait_for_timeout(200)
+        phases = [m["payload"]["phase"] for m in frames[i:] if m["type"] == "pointer_direct"]
+        assert phases[0] == "press" and phases[-1] == "release" and "drag" in phases
+        browser.close()
