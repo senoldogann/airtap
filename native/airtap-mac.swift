@@ -638,6 +638,8 @@ final class KeyboardDriver {
         "return": 36, "enter": 36, "tab": 48, "space": 49,
         "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
         "left": 123, "right": 124, "down": 125, "up": 126,
+        "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "page_up": 116, "page_down": 121,
+        "forwarddelete": 117,
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
         "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
     ]
@@ -1054,18 +1056,96 @@ func captureFreshScreenshot(maxWidth: Int = 1152, quality: Int = 68) -> [String:
 
 // MARK: - 6. Persistent JSON-RPC Daemon (`serve`)
 
+/// The app in front right now, read on the main thread. `NSWorkspace.frontmostApplication` only updates
+/// when the main run loop delivers activation notifications; with the main thread parked in `dispatchMain()`
+/// it kept answering with the app that was in front when the daemon started: every launch waited out its
+/// 2.2 s deadline and `open_url` picked the browser by a stale front app (2026-12-17). `serve` now runs the
+/// main run loop; call this only from the serve queue, never from the main thread.
+func liveFrontmostApplication() -> NSRunningApplication? {
+    DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication }
+}
+
+/// Whether `app` is the one `open -a target` opened. The localized name alone misses on a non-English
+/// Mac ("Calculator" is "Hesap Makinesi" in Turkish), which made every such launch wait out the full
+/// 2.2 s deadline (action eval, 2026-12-17); the bundle's file name ("Calculator.app") is not localized.
+func appMatches(_ app: NSRunningApplication, target: String) -> Bool {
+    let names = [app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent].compactMap { $0 }
+    let wanted = (target as NSString).lastPathComponent.replacingOccurrences(of: ".app", with: "", options: .caseInsensitive)
+    return names.contains { name in
+        !name.isEmpty && (name.localizedCaseInsensitiveContains(wanted) || wanted.localizedCaseInsensitiveContains(name))
+    }
+}
+
+private let appDirectories = [
+    "/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications",
+]
+
+/// The bundle path of the installed app whose localized name is `name` ("Hesap Makinesi" →
+/// /System/Applications/Calculator.app). `open -a` only knows bundle file names, and the planner names apps
+/// the way the user sees them: "Hesap Makinesi" failed with app_not_found and cost a 2.7 s re-plan (2026-12-17).
+func appPathForLocalizedName(_ name: String) -> String? {
+    let fm = FileManager.default
+    let languages = userLanguageCodes()
+    for dir in appDirectories {
+        guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+        for item in items where item.hasSuffix(".app") {
+            let path = dir + "/" + item
+            let hit = localizedAppNames(appPath: path, languages: languages).contains {
+                $0.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+            }
+            if hit { return path }
+        }
+    }
+    return nil
+}
+
+/// The user's languages as bundle localization keys ("tr-TR" → "tr-TR", "tr"). A command-line tool has no
+/// localizations of its own, so `FileManager.displayName` answers in English; the user's names come from here.
+func userLanguageCodes() -> [String] {
+    Locale.preferredLanguages.flatMap { code -> [String] in
+        let base = String(code.split(separator: "-").first ?? Substring(code))
+        return base == code ? [code] : [code, base]
+    }
+}
+
+/// The app's display names in `languages`, from `InfoPlist.loctable` (system apps) or
+/// `<lang>.lproj/InfoPlist.strings` (most other apps).
+func localizedAppNames(appPath: String, languages: [String]) -> [String] {
+    let res = appPath + "/Contents/Resources"
+    let keys = ["CFBundleDisplayName", "CFBundleName"]
+    var tables: [[String: Any]] = []
+    if let data = FileManager.default.contents(atPath: res + "/InfoPlist.loctable"),
+       let table = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+        tables += languages.compactMap { table[$0] as? [String: Any] }
+    }
+    for lang in languages {
+        if let data = FileManager.default.contents(atPath: "\(res)/\(lang).lproj/InfoPlist.strings"),
+           let strings = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+            tables.append(strings)
+        }
+    }
+    return tables.flatMap { t in keys.compactMap { t[$0] as? String } }
+}
+
+/// Runs `open -a <app>` and returns its exit status.
+func openApp(_ app: String) throws -> Int32 {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    proc.arguments = ["-a", app]
+    try proc.run()
+    proc.waitUntilExit()
+    return proc.terminationStatus
+}
+
 func focusMacOSApp(name: String, waitForWindow: Bool = true) -> [String: Any] {
     let target = name.trimmingCharacters(in: .whitespacesAndNewlines)
     if target.isEmpty { return ["ok": false, "reason": "empty_app"] }
 
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    proc.arguments = ["-a", target]
     do {
-        try proc.run()
-        proc.waitUntilExit()
-        if proc.terminationStatus != 0 {
-            return ["ok": false, "reason": "app_not_found:\(target)"]
+        if try openApp(target) != 0 {
+            guard let path = appPathForLocalizedName(target), try openApp(path) == 0 else {
+                return ["ok": false, "reason": "app_not_found:\(target)"]
+            }
         }
     } catch {
         return ["ok": false, "reason": error.localizedDescription]
@@ -1074,14 +1154,11 @@ func focusMacOSApp(name: String, waitForWindow: Bool = true) -> [String: Any] {
     if waitForWindow {
         let deadline = Date().addingTimeInterval(2.2)
         while Date() < deadline {
-            if let front = NSWorkspace.shared.frontmostApplication {
-                let lname = front.localizedName ?? ""
-                if lname.localizedCaseInsensitiveContains(target) || target.localizedCaseInsensitiveContains(lname) {
-                    usleep(120_000)
-                    return ["ok": true, "method": "launch_wait", "app": lname]
-                }
+            if let front = liveFrontmostApplication(), appMatches(front, target: target) {
+                usleep(120_000)
+                return ["ok": true, "method": "launch_wait", "app": front.localizedName ?? target]
             }
-            usleep(60_000)
+            usleep(40_000)
         }
     }
     return ["ok": true, "method": "open_a", "app": target]
@@ -1096,7 +1173,7 @@ func openHttpUrl(urlStr: String) -> [String: Any] {
     }
     // Open in the browser the user is looking at, not the system default: in Safari, a search opened in
     // Chrome looked like nothing happened (action eval, 2026-12-17).
-    if let front = NSWorkspace.shared.frontmostApplication,
+    if let front = liveFrontmostApplication(),
        let bundle = front.bundleIdentifier, browserBundleIds.contains(bundle),
        let appURL = front.bundleURL {
         let sem = DispatchSemaphore(value: 0)
@@ -1302,7 +1379,9 @@ case "serve":
         runServeLoop()
         exit(0)
     }
-    dispatchMain()
+    // A real main run loop (not `dispatchMain()`): NSWorkspace delivers app activations through it, so
+    // `frontmostApplication` stays current. It also drains the main queue like `dispatchMain()` did.
+    RunLoop.main.run()
 
 case "stream":
     let fps = args.count > 2 ? (Int(args[2]) ?? 12) : 12

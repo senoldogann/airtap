@@ -183,7 +183,7 @@ All messages over `/ws/control` use a typed envelope:
 - `planner_changed`: `{"planner_choice", "planner_model", "smart_planner_model"}`, after `set_planner`.
 - `run_accepted`: `{"goal": str}` (instant acknowledgment before snapshot/reflex)
 - `touch_resolved`: `{"x_norm", "y_norm", "ax_id", "label", "role"}`
-- `telemetry`: `{"phase": "reflex|plan|exec|checkpoint|cache|live", "latency_ms": int, "cache_hit_pct": float, "model": str, "cost_usd": float}`
+- `telemetry`: `{"phase": "reflex|plan|replan|exec|checkpoint|cache|live", "latency_ms": int, "cache_hit_pct": float, "model": str, "cost_usd": float}`
 - `plan_started`: `{"plan_id", "goal", "summary", "lane", "steps": [...]}`
 - `step_update`: `{"plan_id", "step_id", "status": "running|done|paused|skipped|failed|aborted", "detail": str, "duration_ms": int}`
 - `approval_required`: `{"approval_id", "plan_id", "step_id", "title", "detail", "risk": 2, "op": str, "timeout_s": 45}`
