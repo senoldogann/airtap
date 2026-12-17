@@ -64,7 +64,7 @@ from airtap.os.browser import (
 )
 from airtap.os.host import host_processes
 from airtap.os.perception import AXInspector, _redact_value
-from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url, stops_host, yolo_guard
+from airtap.os.safety import EDITABLE_ROLES, PASSIVE_OPS, evaluate_step_risk, is_safe_url, stops_host, yolo_guard
 
 if TYPE_CHECKING:
     from airtap.os.native_bridge import NativeDaemonClient
@@ -378,6 +378,9 @@ _MAC_KEYCODES: dict[str, int] = {
     "f11": 103,
     "f12": 111,
 }
+
+
+_CLICK_OPS: frozenset[str] = frozenset({"click_ax", "click_xy", "double_click", "right_click"})
 
 
 class SpeculativeExecutor:
@@ -1131,7 +1134,7 @@ class SpeculativeExecutor:
     async def _approval_screenshot(self, snap: DesktopSnapshot) -> tuple[str | None, str]:
         """The screen as it is at the approval, for the phone; none while a secure text field is on screen.
 
-        The step's ``snap`` can be several steps old (it is refreshed only before ``click_ax``) and its
+        The step's ``snap`` can be several steps old (it is refreshed only before a click) and its
         planner frame shows the screen before the plan ran, so neither decides: fresh AX snapshots taken
         just before and just after the capture do, and a secure field in either drops the picture. The
         approval itself never waits on the picture: a failed capture is logged and the request goes out
@@ -1173,6 +1176,11 @@ class SpeculativeExecutor:
         snap = initial_snapshot
         completed = 0
         step_logs: list[str] = []
+        # Whether a step since `snap` was taken may have changed the screen: a click then resolves its target
+        # on a fresh snapshot, or the safety gate would read the old screen's control at that point.
+        screen_changed = False
+        # The last step that did something (passive steps skipped): what a select-all + Delete check looks back at.
+        last_active: MacroStep | None = None
 
         for idx, step in enumerate(plan.steps):
             if abort_event.is_set():
@@ -1186,10 +1194,9 @@ class SpeculativeExecutor:
                     step_logs=step_logs,
                 )
 
-            # Refresh snapshot before click_ax steps after a UI-changing step (not between rapid draw_path strokes!)
-            prev_op = plan.steps[idx - 1].op if idx > 0 else ""
-            if not run_dry and idx > 0 and step.op == "click_ax" and prev_op not in ("draw_path", "drag", "say"):
+            if not run_dry and screen_changed and step.op in _CLICK_OPS:
                 snap = await self.inspector.snapshot_async((snap.screen_w, snap.screen_h), daemon=self.daemon, allow_ocr=False)
+                screen_changed = False
 
             live_front_app = snap.front_app
             live_bundle_id = snap.bundle_id
@@ -1206,7 +1213,7 @@ class SpeculativeExecutor:
             elif step.op in ("click_xy", "double_click", "right_click") and step.x is not None and step.y is not None:
                 mx, my = self._map_xy(step.x, step.y, resolve_space(step), snap)
                 in_canvas = self._is_point_in_canvas(mx, my, snap)
-            unresolved_click = (not run_dry) and step.op in ("click_ax", "click_xy") and (resolved_node is None)
+            unresolved_click = (not run_dry) and step.op in _CLICK_OPS and (resolved_node is None)
 
             eff_risk, risk_reason = evaluate_step_risk(
                 step,
@@ -1217,9 +1224,7 @@ class SpeculativeExecutor:
                 unresolved_click=unresolved_click,
                 in_canvas=in_canvas,
             )
-            guard_reason = stops_host(step, live_front_app, self.host) or yolo_guard(
-                step, plan.steps[idx - 1] if idx > 0 else None, live_bundle_id
-            )
+            guard_reason = stops_host(step, live_front_app, self.host) or yolo_guard(step, last_active, live_bundle_id)
             if guard_reason is not None:
                 eff_risk, risk_reason = 2, guard_reason
             yolo_skips = self.yolo_mode and not run_dry and not self.inspector.demo_mode
@@ -1267,10 +1272,17 @@ class SpeculativeExecutor:
                     )
 
                 # TOCTOU re-verification after approval in live mode
-                if not run_dry and resolved_node is not None and step.op in ("click_ax", "click_xy"):
+                if not run_dry and resolved_node is not None and step.op in _CLICK_OPS:
                     post_snap = await self.inspector.snapshot_async((snap.screen_w, snap.screen_h), daemon=self.daemon, allow_ocr=False)
                     rechecked = self._resolve_target_node(step, post_snap)
-                    if rechecked is None or (rechecked.fingerprint != resolved_node.fingerprint and rechecked.title != resolved_node.title):
+                    # The approved control is the same only in the same app, with the same title and role: an
+                    # "OK" of another window passed when only one of fingerprint and title had to match.
+                    if (
+                        rechecked is None
+                        or post_snap.bundle_id != snap.bundle_id
+                        or rechecked.title != resolved_node.title
+                        or rechecked.role != resolved_node.role
+                    ):
                         if on_step:
                             await on_step(step, "failed", "Target changed during approval", 0)
                         return ExecutionResult(
@@ -1289,6 +1301,9 @@ class SpeculativeExecutor:
                 await on_step(step, "running", (resolved_node.title if resolved_node else step.label) or step.op, 0)
 
             step_ok, detail = await self._run_single_step(step, resolved_node, abort_event, run_dry=run_dry, snap=snap)
+            if step.op not in PASSIVE_OPS:
+                screen_changed = True
+                last_active = step
             if step_ok and not run_dry and posted_hid_input(step.op, detail):
                 self._last_hid_input_t = time.perf_counter()
             step_logs.append(f"{step.op}: {'OK' if step_ok else 'FAIL'} -> {detail}")

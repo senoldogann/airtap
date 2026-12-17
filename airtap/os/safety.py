@@ -66,22 +66,21 @@ TERMINAL_OR_CODE_BUNDLE_PREFIXES: tuple[str, ...] = (
     "com.apple.dt.xcode",
 )
 
+# A shortcut is dangerous when it holds one of these key sets (after `_normalize_hotkey_set`), whatever other
+# modifiers come with it: ⌘⇧⌥Q logs out at once, ⌘⌥⌫ deletes Finder items for good, ⌘⇧⌥⌫ empties the Trash
+# without asking. Exact-set matching let every such variant through (audit, 2026-12-17).
 DANGEROUS_HOTKEYS: frozenset[frozenset[str]] = frozenset(
     {
-        frozenset({"cmd", "q"}),
-        frozenset({"cmd", "shift", "delete"}),
-        frozenset({"cmd", "shift", "backspace"}),
-        frozenset({"cmd", "alt", "esc"}),
-        frozenset({"cmd", "alt", "escape"}),
-        frozenset({"cmd", "opt", "esc"}),
-        frozenset({"cmd", "opt", "escape"}),
-        frozenset({"cmd", "option", "esc"}),
-        frozenset({"cmd", "ctrl", "q"}),
-        frozenset({"cmd", "return"}),
+        frozenset({"cmd", "q"}),  # quit; with ⇧ / ⇧⌥ log out, with ⌃ lock the screen
+        frozenset({"cmd", "shift", "delete"}),  # Finder: empty the Trash; browsers: clear history
+        frozenset({"cmd", "opt", "delete"}),  # Finder: delete immediately, past the Trash
+        frozenset({"cmd", "opt", "esc"}),  # Force Quit
+        frozenset({"cmd", "return"}),  # send in mail and chat apps
         frozenset({"cmd", "enter"}),
     }
 )
 
+_CLICK_OPS: frozenset[str] = frozenset({"click_ax", "click_xy", "double_click", "right_click"})
 _MUTATING_OPS: frozenset[str] = frozenset({"click_ax", "click_xy", "double_click", "right_click", "type", "key", "hotkey", "shell"})
 ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 # Roles whose click only moves keyboard focus.
@@ -106,9 +105,39 @@ def _is_terminal_or_ide(app_name: str, bundle_id: str = "") -> bool:
     return any(blow.startswith(p) for p in TERMINAL_OR_CODE_BUNDLE_PREFIXES)
 
 
+_KEY_ALIASES: dict[str, str] = {
+    "command": "cmd",
+    "meta": "cmd",
+    "control": "ctrl",
+    "option": "opt",
+    "alt": "opt",
+    # The Mac's ⌫ key is "delete"; planners also call it backspace.
+    "backspace": "delete",
+    "escape": "esc",
+}
+
+
 def _normalize_hotkey_set(keys: list[str] | None) -> frozenset[str]:
-    aliases = {"command": "cmd", "meta": "cmd", "control": "ctrl", "option": "opt"}
-    return frozenset(aliases.get(k.strip().lower(), k.strip().lower()) for k in (keys or []) if k.strip())
+    return frozenset(_KEY_ALIASES.get(k.strip().lower(), k.strip().lower()) for k in (keys or []) if k.strip())
+
+
+def is_dangerous_hotkey(keys: list[str] | None) -> bool:
+    hk = _normalize_hotkey_set(keys)
+    return any(core <= hk for core in DANGEROUS_HOTKEYS)
+
+
+# In a terminal, ⌃M is a carriage return and ⌃J a line feed: both run the typed command like Return.
+_SUBMIT_HOTKEYS: tuple[frozenset[str], ...] = (
+    frozenset({"return"}),
+    frozenset({"enter"}),
+    frozenset({"ctrl", "m"}),
+    frozenset({"ctrl", "j"}),
+)
+
+
+def submits_command(keys: list[str] | None) -> bool:
+    hk = _normalize_hotkey_set(keys)
+    return any(core <= hk for core in _SUBMIT_HOTKEYS)
 
 
 def inherits_goal_risk(step: MacroStep, resolved_node: AXNode | None) -> bool:
@@ -142,10 +171,29 @@ def keyword_check_applies(step: MacroStep) -> bool:
     return step.op in _MUTATING_OPS or step.op == "open_url"
 
 
-_DELETE_KEYS: frozenset[str] = frozenset({"delete", "backspace"})
+# Keys that erase a selection: ⌫, ⌦, and cut.
+_ERASE_KEYS: frozenset[str] = frozenset({"delete", "forwarddelete"})
+_ERASE_HOTKEYS: frozenset[frozenset[str]] = frozenset({frozenset({"delete"}), frozenset({"forwarddelete"}), frozenset({"cmd", "x"})})
 _SELECT_ALL: frozenset[str] = frozenset({"cmd", "a"})
-_FINDER_TRASH_HOTKEYS: frozenset[frozenset[str]] = frozenset({frozenset({"cmd", "delete"}), frozenset({"cmd", "backspace"})})
 _FINDER_BUNDLE = "com.apple.finder"
+# Steps that change nothing on screen: a select-all followed by one of these and then Delete still erases all.
+PASSIVE_OPS: frozenset[str] = frozenset({"wait_ui", "observe", "say", "list_apps", "done"})
+# Shell commands that destroy data or the session: still asked in YOLO.
+_DESTRUCTIVE_SHELL: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\brm\s+(-\w*[rRf]|--recursive|--force)"),
+    re.compile(r"\b(sudo|doas|mkfs\w*|dd|srm|shred|fdisk|diskutil\s+(erase\w*|partition\w*|zero\w*))\b"),
+    re.compile(r"\bfind\b.*\s-delete\b"),
+    re.compile(r"\bgit\s+(reset\s+--hard|clean\s+-\w*f|push\s+.*(--force|-f\b))"),
+    re.compile(r"\b(shutdown|reboot|halt)\b"),
+    re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z)?sh\b"),
+    re.compile(r">\s*/dev/(disk|rdisk)"),
+)
+
+
+def erases_selection(step: MacroStep) -> bool:
+    if step.op == "key":
+        return _KEY_ALIASES.get((step.name or "").strip().lower(), (step.name or "").strip().lower()) in _ERASE_KEYS
+    return step.op == "hotkey" and _normalize_hotkey_set(step.keys) in _ERASE_HOTKEYS
 
 
 @dataclass(frozen=True)
@@ -185,15 +233,23 @@ def stops_host(step: MacroStep, front_app: str, host: HostProcesses) -> str | No
 def yolo_guard(step: MacroStep, previous: MacroStep | None, bundle_id: str) -> str | None:
     """Why this step asks even in YOLO mode, or None.
 
-    YOLO skips approvals for what the user asked for. These steps destroy more than a spoken request
-    can name: "Ekrandaki resmi siler misin?" (delete the picture on screen) was planned as select-all +
-    Delete and wiped the front document in YOLO although the reflex rated the goal risk 2 / clarify
-    (live use, 2026-12-17)."""
+    `previous` is the last step before this one that is not in `PASSIVE_OPS` (a wait between select-all
+    and Delete changes nothing). YOLO skips approvals for what the user asked for. These steps destroy
+    more than a spoken request can name: "Ekrandaki resmi siler misin?" (delete the picture on screen) was
+    planned as select-all + Delete and wiped the front document in YOLO although the reflex rated the goal
+    risk 2 / clarify (live use, 2026-12-17)."""
     previous_select_all = previous is not None and previous.op == "hotkey" and _normalize_hotkey_set(previous.keys) == _SELECT_ALL
-    if step.op == "key" and (step.name or "").strip().lower() in _DELETE_KEYS and previous_select_all:
-        return "Select-all followed by Delete erases everything in the front window"
-    if step.op == "hotkey" and _normalize_hotkey_set(step.keys) in _FINDER_TRASH_HOTKEYS and bundle_id.strip().lower() == _FINDER_BUNDLE:
-        return "Moves the selected Finder items to the Trash"
+    if previous_select_all and erases_selection(step):
+        return "Select-all followed by Delete or Cut erases everything in the front window"
+    hk = _normalize_hotkey_set(step.keys) if step.op == "hotkey" else frozenset()
+    if {"cmd", "delete"} <= hk and bundle_id.strip().lower() == _FINDER_BUNDLE:
+        return "Deletes the selected Finder items or empties the Trash"
+    if {"cmd", "shift", "q"} <= hk:
+        return "Logs out of macOS"
+    if step.op == "shell":
+        command = step.command or ""
+        if any(p.search(command) for p in _DESTRUCTIVE_SHELL):
+            return f"Destructive shell command: {command[:70]}"
     return None
 
 
@@ -221,7 +277,7 @@ def evaluate_step_risk(
         risk = 2
         reasons.append(f"Blocked non-http(s) URL scheme: {step.url}")
 
-    if unresolved_click and not in_canvas and step.op in ("click_ax", "click_xy"):
+    if unresolved_click and not in_canvas and step.op in _CLICK_OPS:
         risk = 2
         reasons.append(f"UNRESOLVED @({step.x},{step.y}) target requires confirmation")
 
@@ -231,16 +287,19 @@ def evaluate_step_risk(
     if is_term and (
         (step.op == "type" and (step.enter or has_newline))
         or (step.op == "key" and (step.name or "").strip().lower() in ("return", "enter"))
-        or (step.op == "hotkey" and bool(_normalize_hotkey_set(step.keys) & {"return", "enter"}))
+        or (step.op == "hotkey" and submits_command(step.keys))
     ):
         risk = 2
         reasons.append(f"Command submission inside {front_app or step.app} requires approval")
 
-    if step.op == "hotkey":
-        hk = _normalize_hotkey_set(step.keys)
-        if hk in DANGEROUS_HOTKEYS:
-            risk = 2
-            reasons.append(f"Sensitive shortcut {'+'.join(sorted(hk))} requires approval")
+    if step.op == "hotkey" and is_dangerous_hotkey(step.keys):
+        risk = 2
+        reasons.append(f"Sensitive shortcut {'+'.join(sorted(_normalize_hotkey_set(step.keys)))} requires approval")
+
+    # ⌘⌫ in Finder moves the selection to the Trash: a delete, like the keyword rule's "trash".
+    if step.op == "hotkey" and {"cmd", "delete"} <= _normalize_hotkey_set(step.keys) and bundle_id.strip().lower() == _FINDER_BUNDLE:
+        risk = 2
+        reasons.append("Deleting Finder items requires approval")
 
     if resolved_node is not None and resolved_node.role == "AXSecureTextField":
         risk = 2
