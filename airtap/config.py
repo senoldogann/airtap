@@ -37,6 +37,8 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
     "deepseek-flash": {"input": 0.15, "cached_input": 0.003, "output": 0.60},
     "deepseek-chat": {"input": 0.15, "cached_input": 0.003, "output": 0.60},
     "gemini-3.1-flash-lite": {"input": 0.25, "cached_input": 0.025, "output": 1.50},
+    # Verified 2026-12-17: https://aistudio.google.com/docs/models/gemini-3.5-flash-lite (via https://ai.google.dev/gemini-api/docs/pricing)
+    "gemini-3.5-flash-lite": {"input": 0.30, "cached_input": 0.03, "output": 2.50},
     "gemini-3.8-flash": {"input": 0.75, "cached_input": 0.075, "output": 3.75},
     "gemini-4-hydrogen": {"input": 1.50, "cached_input": 0.15, "output": 7.50},
     "demo": {"input": 0.0, "cached_input": 0.0, "output": 0.0},
@@ -157,7 +159,8 @@ class AirtapConfig(BaseModel):
         openrouter_key = os.environ.get("OPENROUTER_API_KEY")
 
         resolved_planner = planner_spec
-        if demo_mode:
+        if demo_mode or planner_spec == "demo":
+            demo_mode = True
             resolved_planner = "demo"
         elif planner_spec == "auto":
             if opencode_key:
