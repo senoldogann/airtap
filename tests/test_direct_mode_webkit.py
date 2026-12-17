@@ -759,3 +759,28 @@ def test_agent_cursor_draws_over_the_live_view_and_leaves_after_the_run(server_u
         push("run_finished", {"status": "completed", "total_ms": 900})
         page.wait_for_selector(AGENT_CURSOR, state="detached", timeout=4000)
         browser.close()
+
+
+def test_resting_glass_pointer_redraws_when_the_keyboard_resizes_the_page(server_url: str) -> None:
+    """The resting trackpad pointer keeps its last frame; a resize (the keyboard opening) must draw it again at the
+    new size, or the browser stretches the old frame (seen on the owner's iPhone, 2026-12-17)."""
+    from playwright.sync_api import sync_playwright
+
+    backing = (
+        "(() => { const c = document.querySelector('canvas.agent-cursor'); return [c.width / c.clientWidth, c.height / c.clientHeight] })()"
+    )
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'trackpad')")
+        page.goto(server_url)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        page.wait_for_selector(AGENT_CURSOR, timeout=5000)
+        page.wait_for_timeout(500)
+        sx, sy = page.evaluate(backing)
+        assert abs(sx - sy) < 0.02, "a fresh frame is drawn at the canvas's own size"
+        page.set_viewport_size({"width": 393, "height": 420})
+        page.wait_for_timeout(500)
+        sx, sy = page.evaluate(backing)
+        assert abs(sx - sy) < 0.02, f"after the resize the frame is stretched: {sx:.2f} x {sy:.2f}"
+        browser.close()

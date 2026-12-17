@@ -120,7 +120,8 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   (launchd restarts it; `launchctl kickstart` is blocked by SIP). Avoid capture tests and rebuilds on the Mac
   while the phone is in use.
 - The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002): one `stream-h264`
-  daemon process per client, every access unit decoded in order (never drop one), a client that falls
+  daemon process per client, every access unit decoded in order (never drop one; a frame VideoToolbox itself drops in
+  real time is skipped, never fatal), a client that falls
   behind is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s; a clean minute
   doubles it back). The process's kind-2 JPEGs keep the planner's
   frame cache fresh. The demo refuses it (4415) and the page streams JPEG; the iOS app and desktop page

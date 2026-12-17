@@ -511,9 +511,24 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
       raf = requestAnimationFrame(frame)
     }
     wakeRef.current = wake
+    // A resting cursor keeps its last frame, drawn for the old size and place: when the keyboard opens or
+    // closes, the phone turns or the zoomed stage scrolls, draw again, or the frame is stretched and misplaced.
+    const relayout = new ResizeObserver(wake)
+    relayout.observe(canvas)
+    const stream = streamRef.current
+    const stage = stageRef.current
+    if (stream) relayout.observe(stream)
+    if (stage) relayout.observe(stage)
+    stage?.addEventListener('scroll', wake, { passive: true })
+    window.visualViewport?.addEventListener('resize', wake)
+    window.visualViewport?.addEventListener('scroll', wake)
     wake()
     return () => {
       wakeRef.current = null
+      relayout.disconnect()
+      stage?.removeEventListener('scroll', wake)
+      window.visualViewport?.removeEventListener('resize', wake)
+      window.visualViewport?.removeEventListener('scroll', wake)
       cancelAnimationFrame(raf)
       renderer.dispose()
     }
