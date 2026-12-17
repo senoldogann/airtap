@@ -114,7 +114,7 @@ _CLICK_LABEL_RE = re.compile(
     r")$",
     re.I,
 )
-_GENERIC_CLICK_TARGETS: frozenset[str] = frozenset({"buna", "buraya", "şuna", "suna", "oraya", "this", "here", "that", "it"})
+_GENERIC_CLICK_TARGETS: frozenset[str] = frozenset({"buna", "bunu", "buraya", "şuna", "suna", "oraya", "this", "here", "that", "it"})
 _LABEL_PUNCT_RE = re.compile(r"[^\w\sçğıöşü]", re.I)
 _DIRECT_CLICK_GOAL_RE = re.compile(
     r"^(?:click\s+.+|tap\s+.+|buraya\s+tıkla|buna\s+tıkla|tıkla|tikla|bas|seç|sec)$",
@@ -126,6 +126,34 @@ _TRAILING_PUNCT_RE = re.compile(r"[.!?…,:;]+$")
 _POLITE_PREFIX_RE = re.compile(r"^(?:lütfen|lutfen|please)[\s,]+", re.I)
 _POLITE_SUFFIX_RE = re.compile(r"[\s,]+(?:lütfen|lutfen|please)$", re.I)
 _REPEAT_PHRASES: frozenset[str] = frozenset({"tekrar", "tekrarla", "bir daha", "again", "repeat", "do it again"})
+_DEICTIC_CLICK_PHRASES: frozenset[str] = frozenset(
+    {
+        "bunu tıkla",
+        "bunu tikla",
+        "buna tıkla",
+        "buna tikla",
+        "buraya tıkla",
+        "buraya tikla",
+        "bunu aç",
+        "bunu ac",
+        "click this",
+        "tap this",
+        "open this",
+        "press this",
+    }
+)
+_DEICTIC_DELETE_PHRASES: frozenset[str] = frozenset(
+    {
+        "bunu sil",
+        "bunu kaldır",
+        "bunu kaldir",
+        "sil bunu",
+        "delete this",
+        "remove this",
+    }
+)
+_DEICTIC_TYPE_TR_RE = re.compile(r"^(?:buraya|buna)\s+(.+?)\s+yaz$", re.I)
+_DEICTIC_TYPE_EN_RE = re.compile(r"^(?:type|write)\s+(.+?)\s+here$", re.I)
 
 _INSTANT_HOTKEYS: dict[str, tuple[str, list[str] | None, str | None, int]] = {
     "yeni sekme": ("Yeni sekme açılıyor.", ["cmd", "t"], None, 0),
@@ -322,6 +350,96 @@ def screen_settled(before_hash: str, previous_hash: str, current_hash: str) -> b
     return current_hash != before_hash and current_hash == previous_hash
 
 
+def _resolve_touch_target(touch: TouchPoint, snap: DesktopSnapshot) -> tuple[str, str, str | None] | None:
+    """Return (ax_id, label, fingerprint) when touch resolved to a concrete AX node id."""
+    ax_id = touch.resolved_ax_id
+    if not ax_id:
+        return None
+    node = next((e for e in snap.elements if e.id == ax_id), None)
+    label = (node.title if node else touch.resolved_label) or ax_id
+    fp = node.fingerprint if node else None
+    return ax_id, label, fp
+
+
+def _strip_outer_quotes(text: str) -> str:
+    stripped = text.strip()
+    if len(stripped) >= 2 and (
+        (stripped[0] == stripped[-1] and stripped[0] in ("'", '"'))
+        or (stripped[0] == "“" and stripped[-1] == "”")
+        or (stripped[0] == "‘" and stripped[-1] == "’")
+    ):
+        return stripped[1:-1].strip()
+    return stripped
+
+
+def _extract_deictic_type_text(cleaned: str) -> str | None:
+    match = _DEICTIC_TYPE_TR_RE.match(cleaned) or _DEICTIC_TYPE_EN_RE.match(cleaned)
+    if match is None:
+        return None
+    text = _strip_outer_quotes(match.group(1))
+    return text if text else None
+
+
+def _try_deictic_touch_plan(
+    goal: str,
+    cleaned: str,
+    low: str,
+    snap: DesktopSnapshot,
+    touch: TouchPoint,
+) -> MacroPlan | None:
+    """Point-and-speak fast-path when a concrete touch AX target is resolved.
+
+    Returns None whenever touch.resolved_ax_id is missing or the phrasing is not an
+    exact single-step deictic click/open, delete, or type-here command.
+    """
+    target = _resolve_touch_target(touch, snap)
+    if target is None:
+        return None
+    ax_id, label, fp = target
+
+    if low in _DEICTIC_CLICK_PHRASES and not _CLICK_CONJUNCTION_RE.search(cleaned):
+        return MacroPlan(
+            goal=goal,
+            summary=f'"{label}" üzerine anında tıklanıyor.',
+            lane="instant_1click",
+            steps=[MacroStep(op="click_ax", ax_id=ax_id, ax_fingerprint=fp, label=label, risk=0)],
+            latency_ms=0,
+            model="local-touch-fastpath",
+            cost_usd=0.0,
+        )
+
+    if low in _DEICTIC_DELETE_PHRASES and not _CLICK_CONJUNCTION_RE.search(cleaned):
+        return MacroPlan(
+            goal=goal,
+            summary=f'"{label}" siliniyor (onay gerektirir).',
+            lane="instant_1click",
+            steps=[
+                MacroStep(op="click_ax", ax_id=ax_id, ax_fingerprint=fp, label=label, risk=0),
+                MacroStep(op="key", name="BackSpace", label=f'"{label}" sil', risk=2),
+            ],
+            latency_ms=0,
+            model="local-touch-delete",
+            cost_usd=0.0,
+        )
+
+    type_text = _extract_deictic_type_text(cleaned)
+    if type_text is not None:
+        return MacroPlan(
+            goal=goal,
+            summary=f'"{label}" alanına yazılıyor.',
+            lane="instant_1click",
+            steps=[
+                MacroStep(op="click_ax", ax_id=ax_id, ax_fingerprint=fp, label=label, risk=0),
+                MacroStep(op="type", text=type_text, label=type_text, risk=1),
+            ],
+            latency_ms=0,
+            model="local-touch-type",
+            cost_usd=0.0,
+        )
+
+    return None
+
+
 def _try_local_instant_plan(
     goal: str,
     snap: DesktopSnapshot,
@@ -336,7 +454,13 @@ def _try_local_instant_plan(
     effective_goal = extract_mid_sentence_pivot(goal) if touch is None else goal
     cleaned, low = _normalize_instant_goal(effective_goal)
 
-    # 1. Explicit Phone Touch-to-Click ("Tıkla" button or single-word click)
+    # 1a. Point-and-speak deictic touch+voice commands when a concrete AX node is resolved
+    if touch is not None:
+        deictic_plan = _try_deictic_touch_plan(goal, cleaned, low, snap, touch)
+        if deictic_plan is not None:
+            return deictic_plan
+
+    # 1b. Explicit Phone Touch-to-Click ("Tıkla" button or single-word click)
     if touch is not None and (not cleaned or (_DIRECT_CLICK_GOAL_RE.match(cleaned) and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned))):
         if touch.resolved_ax_id:
             node = next((e for e in snap.elements if e.id == touch.resolved_ax_id), None)
