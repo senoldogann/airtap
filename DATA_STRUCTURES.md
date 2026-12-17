@@ -199,3 +199,41 @@ All messages over `/ws/control` use a typed envelope:
 
 ### Binary Screen Stream (`/ws/stream`)
 - Server pushes GPU `ScreenCaptureKit` JPEG (or WebP fallback) frame bytes with `dirtyRects` diff-skipping and per-client `ack` backpressure (max 2 frames in-flight, latest-wins canvas decode on mobile).
+
+---
+
+## 5. Personal AI OS Wire Protocol
+
+Personal OS 1.0 extends `/ws/control` with typed events routed through `airtap/personal_os.py` (`PersonalOSRuntime`).
+All payloads strictly match the Liquid Glass PWA TypeScript contracts in `frontend/src/personal-os/types.ts` and the native iOS views in `ios/Airtap/Sources/PersonalOSViews.swift`.
+
+### Security Invariants on the Wire
+- **Zero raw secrets**: No WebSocket event, snapshot, or error payload may ever contain raw secret values, passwords, API keys, or card numbers. Credentials are represented exclusively as opaque `vault://<category>/<alias>` URIs (`VaultRefItem`).
+- **Hard approval floor**: Vault secret fills and payment actions always require explicit user confirmation (`vault_approval_required` → `vault_approve` via Slide-to-Confirm + Touch ID / Face ID).
+- **No bot-protection bypass**: CAPTCHA, Cloudflare, and 2FA challenges pause automation and emit `handoff_required` to the user's iPhone.
+
+### Client → Server Events (`/ws/control`)
+- `personal_os_snapshot`: `{}` — requests the full Personal OS state snapshot (`subsystems`, `scheduled_jobs`, `vault_refs`, `pending_handoffs`, `memory_skills`, `agents`).
+- `schedule_toggle`: `{"job_id": str, "enabled": bool}` — enables or pauses a persistent scheduled job in `SQLiteSchedulerStore` (or demo state).
+- `handoff_complete`: `{"handoff_id": str}` — signals that the user completed the Cloudflare, reCAPTCHA, 2FA, or manual login challenge and resumes `HumanHandoffEngine`.
+- `handoff_cancel`: `{"handoff_id": str}` — cancels the paused browser handoff and aborts the waiting step safely.
+- `vault_approve`: `{"approval_id": str, "refUri": "vault://...", "targetDomain": str, "approved": bool, "biometricVerified": bool}` — submits an explicit user approval or denial for a domain-scoped trusted-sink vault fill.
+- `memory_search`: `{"query": str, "layer?": "episodic|semantic|skill", "limit?": int}` — searches the 6-layer SQLite FTS5 memory store and verified skill library.
+
+### Server → Client Events (`/ws/control`)
+- `personal_os_snapshot`: `{"demo_mode": bool, "ts_ms": int, "subsystems": {"core": bool, "hyperspeed": bool, "vault": bool, "browser": bool, "scheduler": bool, "memory": bool, "agents": bool}, "scheduled_jobs": ScheduledJobItem[], "vault_refs": VaultRefItem[], "pending_handoffs": HandoffRequestItem[], "memory_skills": MemorySkillItem[], "agents": AgentStatusItem[]}`
+- `handoff_required`: `{"id": str, "domain": str, "reason": "cloudflare|recaptcha|two_factor|manual_login", "title": str, "instructions": str, "remainS?": int}` — opens the Liquid Glass `HandoffSheet` / iOS `HandoffBannerView` when `ChallengeDetector` pauses execution.
+- `vault_approval_required`: `{"id": str, "refUri": "vault://...", "label": str, "targetDomain": str, "scope": str}` — prompts Slide-to-Confirm + biometric approval before `VaultBroker.resolve_for_trusted_sink(...)` fills a trusted form field.
+- `task_update`: `{"task_id": str, "status": "queued|running|waiting_handoff|waiting_approval|completed|failed|cancelled", "lane": str, "tier?": str, "detail?": str, "updated_ms": int}` — streams persistent task lifecycle updates from `airtap/core` (`SQLiteTaskStore` + `AsyncEventBus`).
+- `agent_status`: `{"role": str, "displayName": str, "responsibility": str, "lane": "zero_model|fast|reasoning|vision", "effectiveModel": str, "byomOverride": str | null, "requiresVerifier": bool, "activeTasks": int}` — publishes real-time multi-agent coordinator status and BYOM model assignments.
+
+### Wave 1 → Wave 2 Merge Order
+All Wave 1 branches touch 100% disjoint files and can be merged cleanly into `main` in the following architectural dependency order before Wave 2 integration:
+1. **PR #33** (`docs/airtap-personal-os-vision`) — Vision, roadmap, and ADRs 0003–0007
+2. **PR #34** (`feat/airtap-core-engine`) — SQLite task store, event bus, permission engine, and metrics
+3. **PR #35** (`feat/hyperspeed-engine`) — TR/EN local router, verified workflow cache, and tiered dispatcher
+4. **PR #38** (`feat/airtap-vault`) — Zero-leakage VaultBroker, domain policies, and Swift Keychain bridge
+5. **PR #37** (`feat/browser-workspace-handoff`) — Isolated BrowserWorkspace, HumanHandoffEngine, and vault-aware forms
+6. **PR #39** (`feat/scheduler-memory-skills`) — Persistent SQLite scheduler and 6-layer memory/skill library
+7. **PR #36** (`feat/multi-agent-and-liquid-glass-ui`) — 9-role BYOM coordinator and Liquid Glass Personal OS UI (PWA + iOS)
+8. **Wave 2 Integration PR** (`feat/personal-os-v1-integration`) — Unified `PersonalOSRuntime` facade (`airtap/personal_os.py`), wire protocol docs (`DATA_STRUCTURES.md` Section 5), and integration tests
