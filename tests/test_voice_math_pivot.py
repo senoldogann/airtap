@@ -68,6 +68,16 @@ def test_extract_mid_sentence_pivot_tr_and_en() -> None:
     assert extract_mid_sentence_pivot("Safari'yi aç yok boşver Spotify'ı aç") == "Spotify'ı aç"
     assert extract_mid_sentence_pivot("open Chess, no wait, open Notes instead") == "open Notes"
     assert extract_mid_sentence_pivot("open Safari, I mean Chrome") == "Chrome"
+    # "hayır" / "yok" inside a goal is content, not a change of mind: the goal is kept whole.
+    for kept in (
+        "Mesaja hayır yaz ve gönder",
+        "Notlar'a yaz: hayır bugün yok",
+        "Ankete hayır cevabı ver",
+        "Ahmet'e 'hayır, gelemiyorum' yaz",
+        "Notlara sorun yok yaz",
+        "the answer is actually 42, type it",
+    ):
+        assert extract_mid_sentence_pivot(kept) == kept
     # Standalone "hayır" / "no" must NOT be stripped.
     assert extract_mid_sentence_pivot("hayır") == "hayır"
     assert extract_mid_sentence_pivot("no") == "no"
