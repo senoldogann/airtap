@@ -104,6 +104,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   pointer. A cancelled touch must still send the release, or the Mac's button stays held.
   Trackpad mode sends `pointer_where` once (the server answers `pointer_at`), then moves its own
   cursor on the phone and sends absolute points; hover moves are `pointer_direct` phase `move`.
+  Both modes: three-finger swipes send ⌃↑ / ⌃↓ / ⌃← / ⌃→ as `keys_direct`, a flicked scroll keeps
+  going on the phone (`lib/motion.ts`), and the key bar's sticky ⌃⌥⇧⌘ prefix the next key or typed
+  character (`lib/modifiers.ts`). E2E tests drive multi-touch with synthetic PointerEvents and stub
+  `setPointerCapture`, which throws for pointers the browser did not create.
 - The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002): one `stream-h264`
   daemon process per client, every access unit decoded in order (never drop one), a client that falls
   behind is closed (4408) and reconnects on a keyframe. The process's kind-2 JPEGs keep the planner's

@@ -125,6 +125,7 @@ def test_direct_mode_sends_clicks_drags_scrolls_and_live_keys(server_url: str) -
         page.wait_for_timeout(200)
         swipe = _summary(frames, i)
         assert swipe and set(swipe) == {"scroll+"}
+        page.wait_for_timeout(1500)  # a flicked swipe keeps scrolling for about a second
 
         i = len(frames)
         page.get_by_label("Mac klavyesi").tap()
@@ -435,4 +436,94 @@ def test_pinch_zooms_about_the_fingers_up_to_ten_times_and_the_button_zooms_into
         width = page.evaluate("document.querySelector('canvas').getBoundingClientRect().width")
         vw = page.evaluate("window.innerWidth")
         assert abs(width - 10 * vw) < 2, (width, vw)
+        browser.close()
+
+
+_SWIPE_JS = """async ([fingers, x0, y0, dx, dy, steps, stepMs]) => {
+    // `fingers` synthetic touches 40 px apart, moved together by (dx, dy) in `steps` steps, then lifted.
+    const el = document.querySelector('.direct-surface')
+    const fire = (type, id, x, y) => el.dispatchEvent(new PointerEvent(type, {
+        pointerId: id, pointerType: 'touch', isPrimary: id === 21, clientX: x, clientY: y, bubbles: true, cancelable: true }))
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+    for (let f = 0; f < fingers; f++) fire('pointerdown', 21 + f, x0 + f * 40, y0)
+    for (let i = 1; i <= steps; i++) {
+        await wait(stepMs)
+        for (let f = 0; f < fingers; f++) fire('pointermove', 21 + f, x0 + f * 40 + dx * i / steps, y0 + dy * i / steps)
+    }
+    for (let f = 0; f < fingers; f++) fire('pointerup', 21 + f, x0 + f * 40 + dx, y0 + dy)
+    return performance.now()
+}"""
+
+
+def test_sticky_modifiers_three_finger_swipes_and_flung_scrolls(server_url: str) -> None:
+    from playwright.sync_api import WebSocket, sync_playwright
+
+    frames: list[dict[str, dict[str, object]]] = []
+    sent_at: list[float] = []
+
+    def on_ws(ws: WebSocket) -> None:
+        if "/ws/control" in ws.url:
+
+            def record(payload: str | bytes) -> None:
+                if isinstance(payload, str):
+                    frames.append(json.loads(payload))
+                    sent_at.append(time.monotonic())
+
+            ws.on("framesent", record)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.on("websocket", on_ws)
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
+        page.add_init_script("Element.prototype.setPointerCapture = function () {}")  # synthetic pointers
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_timeout(500)
+        mods = page.locator(".key-mod")  # ⌃ ⌥ ⇧ ⌘
+
+        # ⌘ once: the next typed letter is ⌘T, the one after is plain text.
+        i = len(frames)
+        mods.nth(3).tap()
+        page.get_by_label("Mac klavyesi").tap()
+        page.keyboard.type("ta")
+        page.wait_for_timeout(200)
+        assert _summary(frames, i) == ["keys:cmd+t", "text:a"]
+
+        # ⌥ double-tapped locks: every key gets it until ⌥ is tapped again.
+        i = len(frames)
+        mods.nth(1).tap()
+        mods.nth(1).tap()
+        page.get_by_role("button", name="←").tap()
+        page.get_by_role("button", name="←").tap()
+        mods.nth(1).tap()
+        page.get_by_role("button", name="←").tap()
+        page.wait_for_timeout(200)
+        assert _summary(frames, i) == ["keys:alt+left", "keys:alt+left", "keys:left"]
+
+        box = page.locator("canvas").bounding_box()
+        assert box is not None
+        cx, cy = box["x"] + box["width"] / 2 - 40, box["y"] + box["height"] / 2
+
+        # Three fingers up = Mission Control, left = the next Space.
+        i = len(frames)
+        page.evaluate(_SWIPE_JS, [3, cx, cy, 0, -90, 6, 16])
+        page.evaluate(_SWIPE_JS, [3, cx, cy, -90, 0, 6, 16])
+        page.wait_for_timeout(200)
+        assert _summary(frames, i) == ["keys:ctrl+up", "keys:ctrl+right"]
+
+        # A flick keeps scrolling after the finger lifts; a slow drag stops with it.
+        def scrolls_after_release(dy: int, step_ms: int) -> int:
+            page.wait_for_timeout(300)
+            start = len(frames)
+            page.evaluate(_SWIPE_JS, [1, cx, cy, 0, dy, 6, step_ms])
+            lifted = time.monotonic()
+            page.wait_for_timeout(600)
+            return len(
+                [t for t, m in zip(sent_at[start:], frames[start:], strict=True) if m["type"] == "scroll_direct" and t > lifted + 0.05]
+            )
+
+        fast = scrolls_after_release(-150, 12)
+        assert fast >= 5
+        assert scrolls_after_release(-60, 60) == 0
         browser.close()

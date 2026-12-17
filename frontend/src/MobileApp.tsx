@@ -18,6 +18,17 @@ import { useAirtap } from '@/hooks/useAirtap'
 import { type MouseButton, type PointerPhase, useDirectGestures } from '@/hooks/useDirectGestures'
 import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
 import { type ZoomAnchor, clampZoom, pointOnCanvas, scrollToAnchor } from '@/lib/zoom'
+import {
+  MODIFIERS,
+  type ModState,
+  type Modifier,
+  NO_MODIFIERS,
+  afterKey,
+  anyModifier,
+  charKey,
+  tapModifier,
+  withModifiers,
+} from '@/lib/modifiers'
 import { LiveKeyboard } from './LiveKeyboard'
 
 type Theme = 'dark' | 'light'
@@ -43,7 +54,7 @@ const ZOOM_IN_SCALE = 1.85
 const loadApprovalSheet = () => import('./ApprovalSheet')
 const ApprovalSheet = lazy(loadApprovalSheet)
 
-// Daemon key names; one key goes as key_direct, a combination as hotkey_direct.
+// Daemon key names, sent as keys_direct; sticky modifiers (the bar's first chips) go in front.
 const DIRECT_KEYS: ReadonlyArray<{ label: string; keys: string[] }> = [
   { label: 'Esc', keys: ['escape'] },
   { label: 'Tab', keys: ['tab'] },
@@ -52,12 +63,26 @@ const DIRECT_KEYS: ReadonlyArray<{ label: string; keys: string[] }> = [
   { label: '↓', keys: ['down'] },
   { label: '→', keys: ['right'] },
   { label: '⌫', keys: ['delete'] },
+  { label: '↩', keys: ['return'] },
   { label: '⌘C', keys: ['cmd', 'c'] },
   { label: '⌘V', keys: ['cmd', 'v'] },
   { label: '⌘Z', keys: ['cmd', 'z'] },
   { label: '⌘A', keys: ['cmd', 'a'] },
   { label: '⌘Tab', keys: ['cmd', 'tab'] },
+  { label: 'Spotlight', keys: ['cmd', 'space'] },
+  { label: '⌘F', keys: ['cmd', 'f'] },
+  { label: '⌘T', keys: ['cmd', 't'] },
+  { label: '⌘W', keys: ['cmd', 'w'] },
+  { label: '⌘Q', keys: ['cmd', 'q'] },
+  { label: '⌦', keys: ['forwarddelete'] },
+  { label: 'Home', keys: ['home'] },
+  { label: 'End', keys: ['end'] },
+  { label: 'PgUp', keys: ['pageup'] },
+  { label: 'PgDn', keys: ['pagedown'] },
+  ...Array.from({ length: 12 }, (_, i) => ({ label: `F${i + 1}`, keys: [`f${i + 1}`] })),
 ]
+/** A second tap on a modifier within this locks it. */
+const MOD_LOCK_MS = 350
 
 function loadTheme(): Theme {
   try {
@@ -227,12 +252,45 @@ export function MobileApp() {
     if (anchor && stage && canvas) scrollToAnchor(stage, canvas, anchor)
   }, [zoomScale, canvasRef])
 
+  // Sticky modifiers apply to the next key from the bar, the live keyboard or a gesture shortcut.
+  const [mods, setMods] = useState<ModState>(NO_MODIFIERS)
+  const modsRef = useRef<ModState>(NO_MODIFIERS)
+  const lastModTap = useRef<{ mod: Modifier; t: number } | null>(null)
+  const updateMods = useCallback((next: ModState) => {
+    modsRef.current = next
+    setMods(next)
+  }, [])
+  const tapMod = (mod: Modifier) => {
+    const now = performance.now()
+    const quick = lastModTap.current?.mod === mod && now - lastModTap.current.t < MOD_LOCK_MS
+    lastModTap.current = { mod, t: now }
+    updateMods(tapModifier(modsRef.current, mod, quick))
+  }
+  const { sendKeys: sendRawKeys, sendLiveText } = air
+  const sendKeysMod = useCallback(
+    (keys: string[]) => {
+      const state = modsRef.current
+      sendRawKeys(withModifiers(state, keys))
+      if (anyModifier(state)) updateMods(afterKey(state))
+    },
+    [sendRawKeys, updateMods],
+  )
+  // A single typed character with a modifier armed is a shortcut (⌘ then "t" = ⌘T); anything else is text.
+  const sendTyped = useCallback(
+    (text: string) => {
+      if (anyModifier(modsRef.current) && [...text].length === 1) sendKeysMod([charKey(text)])
+      else sendLiveText(text)
+    },
+    [sendKeysMod, sendLiveText],
+  )
+
   const direct = useDirectGestures({
     canvasRef: air.canvasRef,
     zoomScale,
     zoomAt,
     sendPointer: sendPointerTracked,
     sendScroll: air.sendScroll,
+    sendKeys: sendKeysMod,
   })
 
   const trackpadStart = useMemo(() => air.macPointer ?? SCREEN_MIDDLE, [air.macPointer])
@@ -243,6 +301,7 @@ export function MobileApp() {
     start: trackpadStart,
     sendPointer: sendPointerTracked,
     sendScroll: air.sendScroll,
+    sendKeys: sendKeysMod,
   })
 
   // Trackpad mode starts from wherever the Mac's pointer really is.
@@ -487,12 +546,27 @@ export function MobileApp() {
 
   const directKeys = directMode && (
     <div data-touch-controls="" className="key-bar flex w-full max-w-[540px] gap-1.5 overflow-x-auto pb-1.5">
+      {MODIFIERS.map(({ mod, label }) => (
+        <button
+          key={mod}
+          type="button"
+          aria-label={`${label} ${mods[mod] === 'lock' ? 'kilitli' : mods[mod] === 'once' ? 'açık' : 'kapalı'}`}
+          aria-pressed={mods[mod] !== 'off'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => tapMod(mod)}
+          className={`key-chip key-mod h-8 w-9 shrink-0 text-[14px] font-semibold ${
+            mods[mod] === 'lock' ? 'is-locked' : mods[mod] === 'once' ? 'is-armed' : ''
+          }`}
+        >
+          {label}
+        </button>
+      ))}
       {DIRECT_KEYS.map((k) => (
         <button
           key={k.label}
           type="button"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => air.sendKeys(k.keys)}
+          onClick={() => sendKeysMod(k.keys)}
           className="key-chip h-8 shrink-0 px-2.5 text-[12px] font-semibold"
         >
           {k.label}
@@ -631,7 +705,7 @@ export function MobileApp() {
               {landInputOpen && (
                 <form onSubmit={handleSubmit} className="composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1.5 pr-1.5 pl-4">
                   {directMode && <div className="absolute right-0 bottom-14 left-0">{directKeys}</div>}
-                  {directMode ? <LiveKeyboard sendText={air.sendLiveText} sendKeys={air.sendKeys} /> : composerInput(true)}
+                  {directMode ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(true)}
                   <button type="submit" aria-label="Gönder" className="send-button size-9">
                     <HugeiconsIcon icon={ArrowUp02Icon} className="size-[18px]" strokeWidth={2.2} />
                   </button>
@@ -671,7 +745,7 @@ export function MobileApp() {
                 <span className="wave" />
                 <span className="wave" />
                 <form onSubmit={handleSubmit} className="composer relative flex h-[52px] w-full items-center gap-1.5 pr-1.5 pl-4">
-                  {directMode ? <LiveKeyboard sendText={air.sendLiveText} sendKeys={air.sendKeys} /> : composerInput(false)}
+                  {directMode ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(false)}
                   {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} />}
                   {hasText || directMode ? (
                     <button type="submit" aria-label="Gönder" className="send-button size-10">
