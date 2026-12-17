@@ -542,6 +542,25 @@ class SpeculativeExecutor:
 
         return None
 
+    async def _spawn_shell(self, cmd: str) -> asyncio.subprocess.Process:
+        """Start a shell in its own process group, and kill it if a STOP cancels the start.
+
+        The shell already runs before `create_subprocess_shell` returns; a cancel in that window left it and
+        its children running with no handle to kill them."""
+        spawn = asyncio.ensure_future(
+            asyncio.create_subprocess_shell(
+                cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        )
+        try:
+            return await asyncio.shield(spawn)
+        except asyncio.CancelledError:
+            await self._kill_process_group(await spawn)
+            raise
+
     async def _kill_process_group(self, proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -863,12 +882,7 @@ class SpeculativeExecutor:
             cmd = step.command or ""
             if run_dry:
                 return True, f"{prefix}Would run shell: {cmd}"
-            proc = await asyncio.create_subprocess_shell(
-                cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-            )
+            proc = await self._spawn_shell(cmd)
             self._active_proc = proc
             comm_task = asyncio.create_task(proc.communicate())
             abort_task = asyncio.create_task(abort_event.wait())
