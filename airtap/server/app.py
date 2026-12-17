@@ -735,7 +735,7 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                 "short_name": "Airtap",
                 "display": "standalone",
                 "background_color": "#272523",
-                "theme_color": "#0b0b0d",
+                "theme_color": "#272523",
                 "start_url": f"/m?token={quote(token)}" if valid and token else "/m",
                 "scope": "/",
             },

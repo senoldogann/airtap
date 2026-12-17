@@ -5,7 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#9e9990" />
+  <meta name="theme-color" content="#272523" />
+  <!-- The page's colour from the first paint: iOS takes the colour of a Home Screen app's bottom strip from it
+       when the app starts (index.css explains). -->
+  <style>html, body { background: #272523; } html.light, html.light body { background: #dde1e8; }</style>
+  <script>
+    if (localStorage.getItem("airtap_mobile_theme_v2") === "light") document.documentElement.classList.add("light");
+  </script>
   <link rel="manifest" href="/manifest.webmanifest?token=__AIRTAP_TOKEN__" />
   <title>Airtap</title>
   <script>

@@ -150,13 +150,17 @@ body:has(.mobile-root),
 }
 
 /* A Home Screen app with a translucent status bar gets a layout viewport one status bar short of the screen
-   (iOS, measured 2026-12-17: a 55 pt strip under the page). The strip shows the canvas, so the canvas takes
-   the backdrop's bottom colour and the backdrop fades into it. */
-html:has(.mobile-root[data-theme="dark"]) {
+   (iOS 26, measured 2026-12-17: a 55 pt strip under the page). WebKit draws that strip itself, outside the
+   page, in a colour it takes from the page's background colours when the app starts (WebKit bug 301994):
+   the canvas, the body and the page root all carry the backdrop's bottom colour, mobile.html sets it before
+   the first paint, and the backdrop fades into it. */
+html:has(.mobile-root[data-theme="dark"]),
+body:has(.mobile-root[data-theme="dark"]) {
   background: #272523;
 }
 
-html:has(.mobile-root[data-theme="light"]) {
+html:has(.mobile-root[data-theme="light"]),
+body:has(.mobile-root[data-theme="light"]) {
   background: #dde1e8;
 }
 
@@ -165,8 +169,16 @@ html:has(.mobile-root[data-theme="light"]) {
     linear-gradient(180deg, transparent calc(100% - 140px), #272523 100%),
     radial-gradient(120% 60% at 50% -10%, rgba(255, 255, 255, 0.1), transparent 60%),
     linear-gradient(180deg, rgba(8, 8, 10, 0.55) 0%, rgba(8, 8, 10, 0.78) 100%),
-    url('/studio-concrete.jpg') center / cover no-repeat,
-    #0b0b0d;
+    url('/studio-concrete.jpg') 50% 100% / cover no-repeat,
+    #272523;
+}
+
+/* The photo's top is a smooth ceiling; in portrait, `cover` puts its edge right behind the top bar's glass,
+   which bends it into a blur. Taller than the screen and anchored to the floor, the ceiling stays off screen. */
+@media (orientation: portrait) {
+  #root:has(.mobile-root[data-theme="dark"]) {
+    background-size: auto, auto, auto, auto 114%;
+  }
 }
 
 #root:has(.mobile-root[data-theme="light"]) {
@@ -356,21 +368,6 @@ html:has(.mobile-root[data-theme="light"]) {
 
 /* Trackpad mode: the pointer is drawn on the phone at once; the Mac's own pointer follows in the
    stream. The tip of the arrow sits on the point. */
-.trackpad-cursor {
-  width: 22px;
-  height: 22px;
-  margin: -2px 0 0 -3px;
-  fill: #fff;
-  stroke: #000;
-  stroke-width: 1.4;
-  stroke-linejoin: round;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
-}
-
-.trackpad-cursor.is-holding {
-  fill: var(--accent);
-}
-
 .finger-mark {
   width: 34px;
   height: 34px;
