@@ -134,14 +134,40 @@ body,
 .mobile-root {
   position: fixed;
   inset: 0;
-  background: var(--bg);
   color: var(--fg);
   --accent: #0a84ff;
   --danger: #ff453a;
 }
 
+/* The glass needs something to bend: a dim concrete texture under a soft light from the top. It is the
+   page root's own background (#root paints over the body's): the glass pictures the page from the body
+   down, and a fixed box's background is not in that picture. */
+/* Everything on the phone is fixed, so the body has no height of its own: give it the viewport's. */
+html:has(.mobile-root),
+body:has(.mobile-root),
+#root:has(.mobile-root) {
+  height: 100%;
+}
+
+#root:has(.mobile-root[data-theme="dark"]) {
+  background:
+    radial-gradient(120% 60% at 50% -10%, rgba(255, 255, 255, 0.1), transparent 60%),
+    linear-gradient(180deg, rgba(8, 8, 10, 0.55) 0%, rgba(8, 8, 10, 0.78) 100%),
+    url('/studio-concrete.jpg') center / cover no-repeat,
+    #0b0b0d;
+}
+
+#root:has(.mobile-root[data-theme="light"]) {
+  background:
+    radial-gradient(110% 70% at 15% 0%, rgba(255, 255, 255, 0.95), transparent 60%),
+    radial-gradient(90% 60% at 90% 100%, rgba(170, 182, 200, 0.45), transparent 65%),
+    linear-gradient(160deg, #eef0f4 0%, #dde1e8 100%);
+}
+
 .mobile-root[data-theme="dark"] {
-  --bg: #0e0e10;
+  --glass-fill: rgba(22, 22, 25, 0.55);
+  --glass-line: rgba(255, 255, 255, 0.16);
+  --bg: #0b0b0d;
   --fg: #f5f5f7;
   --panel: #1c1c1f;
   --line: rgba(255, 255, 255, 0.09);
@@ -151,6 +177,8 @@ body,
 }
 
 .mobile-root[data-theme="light"] {
+  --glass-fill: rgba(255, 255, 255, 0.6);
+  --glass-line: rgba(255, 255, 255, 0.85);
   --bg: #e9ebef;
   --fg: #111114;
   --panel: #ffffff;
@@ -166,9 +194,8 @@ body,
   justify-content: center;
   width: 40px;
   height: 40px;
-  border-radius: 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--chip);
   color: var(--fg);
   transition: transform 120ms ease;
 }
@@ -185,15 +212,17 @@ body,
   border-radius: 14px;
   border: 1px solid var(--line);
   background: #000;
-  box-shadow: var(--shadow);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
 }
 
-.composer {
-  border-radius: 18px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+/* The look before the glass draws, and without WebGL2: frosted CSS glass. */
+.composer,
+.key-strip {
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-line);
   box-shadow: var(--shadow);
-  transition: box-shadow 90ms linear;
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
 }
 
 .composer-input {
@@ -212,7 +241,7 @@ body,
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  border-radius: 12px;
+  border-radius: 999px;
   touch-action: none;
   -webkit-touch-callout: none;
   user-select: none;
@@ -220,19 +249,37 @@ body,
   transition: transform 120ms ease, background-color 120ms ease;
 }
 
+/* In the composer the mic is a bare icon on the glass; alone (landscape) it is a round of frosted glass. */
 .mic-button {
-  background: var(--chip);
+  background: transparent;
   color: var(--fg);
+  opacity: 0.85;
 }
 
-.mic-button.is-listening {
+.voice-anchor-round .mic-button {
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-line);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  opacity: 1;
+}
+
+.mic-button.is-listening,
+.voice-anchor-round .mic-button.is-listening {
   background: var(--accent);
   color: #fff;
+  opacity: 1;
 }
 
 .send-button {
   background: var(--fg);
   color: var(--bg);
+}
+
+/* Return to the Mac is a key like the others, not the composer's send. */
+.send-button.is-return {
+  background: var(--chip);
+  color: var(--fg);
 }
 
 .stop-button {
@@ -242,7 +289,7 @@ body,
 
 .key-chip,
 .sheet-button {
-  border-radius: 10px;
+  border-radius: 999px;
   background: var(--chip);
   color: var(--fg);
 }
@@ -291,7 +338,7 @@ body,
   caret-color: transparent;
   outline: none;
   padding: 0;
-  line-height: 52px;
+  line-height: 56px;
   overflow: hidden;
 }
 
@@ -355,9 +402,11 @@ body,
 }
 
 .sheet {
-  border-radius: 22px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  border-radius: 28px;
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  border: 1px solid var(--glass-line);
+  -webkit-backdrop-filter: blur(30px) saturate(160%);
+  backdrop-filter: blur(30px) saturate(160%);
   color: var(--fg);
   box-shadow: var(--shadow);
 }
@@ -385,13 +434,14 @@ body,
    audio worklet) widens the glow with the voice. */
 .voice-anchor {
   position: relative;
+  border-radius: 999px;
   --lvl: 0;
 }
 
 .voice-anchor .wave {
   position: absolute;
   inset: 0;
-  border-radius: 18px;
+  border-radius: 999px;
   border: 2px solid var(--accent);
   opacity: 0;
   pointer-events: none;
@@ -409,11 +459,8 @@ body,
   animation-delay: 1s;
 }
 
-.voice-anchor.is-listening .composer,
-.voice-anchor-round.is-listening .mic-button {
-  box-shadow:
-    0 0 0 calc(1px + var(--lvl) * 7px) color-mix(in srgb, var(--accent) 38%, transparent),
-    var(--shadow);
+.voice-anchor.is-listening {
+  box-shadow: 0 0 0 calc(1px + var(--lvl) * 7px) color-mix(in srgb, var(--accent) 38%, transparent);
 }
 
 @keyframes composer-wave {
@@ -425,10 +472,6 @@ body,
     transform: scale(1.06, 1.75);
     opacity: 0;
   }
-}
-
-.voice-anchor-round .wave {
-  border-radius: 14px;
 }
 
 .voice-anchor-round.is-listening .wave {

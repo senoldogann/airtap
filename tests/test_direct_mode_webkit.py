@@ -24,6 +24,9 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get("AIRTAP_E2E") != "1", reason="set AIRTAP_E2E=1 (needs Playwright WebKit)")
 
 _TOKEN = "e2e-direct-token"
+# The live view's canvas: every glass control draws on a canvas of its own.
+STREAM = ".stage canvas"
+STREAM_READY = ".stage canvas:not(.hidden)"
 _SERVER = """
 import sys
 import uvicorn
@@ -94,8 +97,8 @@ def test_direct_mode_sends_clicks_drags_scrolls_and_live_keys(server_url: str) -
         page.on("websocket", on_ws)
         page.add_init_script("localStorage.setItem('airtap_direct_v1', '1')")
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
-        box = page.locator("canvas").bounding_box()
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        box = page.locator(STREAM).bounding_box()
         assert box is not None
         cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
@@ -162,10 +165,10 @@ def test_trackpad_mode_moves_the_pointer_then_clicks_and_drags_where_it_is(serve
         page.on("websocket", on_ws)
         page.add_init_script("localStorage.setItem('airtap_control_v1', 'trackpad')")
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         page.wait_for_timeout(300)
         assert any(m["type"] == "pointer_where" for m in frames), "trackpad mode must ask where the Mac's pointer is"
-        box = page.locator("canvas").bounding_box()
+        box = page.locator(STREAM).bounding_box()
         assert box is not None
         cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
@@ -235,17 +238,17 @@ def test_phone_decodes_the_h264_stream_and_acks_every_frame(server_url: str) -> 
         page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
         page.route_web_socket(re.compile(r".*/ws/stream\?.*codec=h264.*"), serve)
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         deadline = time.monotonic() + 10.0
         while len(acks) < len(messages) and time.monotonic() < deadline:
             page.wait_for_timeout(50)
         assert len(acks) == len(messages)
         # Sized by the display size, not the 16-px-padded coded size (260 rows, not 272).
-        size = page.evaluate("(() => { const c = document.querySelector('canvas'); return [c.width, c.height] })()")
+        size = page.evaluate("(() => { const c = document.querySelector('.stage canvas'); return [c.width, c.height] })()")
         assert size == [400, 260]
         # testsrc2 is colourful: a decoded frame is not a black canvas.
         rgb = page.evaluate(
-            "(() => { const c = document.querySelector('canvas');"
+            "(() => { const c = document.querySelector('.stage canvas');"
             " return Array.from(c.getContext('2d').getImageData(100, 100, 1, 1).data.slice(0, 3)) })()"
         )
         assert sum(rgb) > 60
@@ -267,7 +270,7 @@ def test_demo_server_refuses_h264_and_the_phone_streams_jpeg(server_url: str) ->
         page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
         page.on("websocket", on_ws)
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         assert "codec=h264" in stream_urls[0]
         assert all("codec=" not in u for u in stream_urls[1:]) and len(stream_urls) >= 2
         browser.close()
@@ -277,7 +280,7 @@ _EDGES_JS = """(edge) => {
     const s = document.querySelector('.stage')
     s.scrollLeft = edge
     s.scrollTop = edge
-    const c = document.querySelector('canvas').getBoundingClientRect()
+    const c = document.querySelector('.stage canvas').getBoundingClientRect()
     const v = s.getBoundingClientRect()
     return { left: c.left - v.left, top: c.top - v.top, right: c.right - v.right, bottom: c.bottom - v.bottom }
 }"""
@@ -301,7 +304,7 @@ def test_zoomed_view_reaches_every_edge_and_keeps_the_tapped_point_when_the_keyb
         page.on("websocket", on_ws)
         page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         page.wait_for_timeout(500)
         page.get_by_label("Yakınlaştır").click()
         page.wait_for_timeout(300)
@@ -325,7 +328,7 @@ def test_zoomed_view_reaches_every_edge_and_keeps_the_tapped_point_when_the_keyb
         page.wait_for_timeout(500)
         where = page.evaluate(
             """([x, y]) => {
-                const c = document.querySelector('canvas').getBoundingClientRect()
+                const c = document.querySelector('.stage canvas').getBoundingClientRect()
                 const s = document.querySelector('.stage').getBoundingClientRect()
                 return { px: c.left + x * c.width, py: c.top + y * c.height,
                          left: s.left, top: s.top, right: s.right, bottom: s.bottom }
@@ -354,14 +357,14 @@ def test_rotating_the_phone_keeps_the_last_h264_picture(server_url: str) -> None
         page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
         page.route_web_socket(re.compile(r".*/ws/stream\?.*codec=h264.*"), serve)
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         deadline = time.monotonic() + 10.0
         while len(acks) < len(messages) and time.monotonic() < deadline:
             page.wait_for_timeout(50)
         page.set_viewport_size({"width": 659, "height": 393})
         page.wait_for_timeout(400)
         state = page.evaluate(
-            "(() => { const c = document.querySelector('canvas');"
+            "(() => { const c = document.querySelector('.stage canvas');"
             " return [c.width, c.height, ...Array.from(c.getContext('2d').getImageData(100, 100, 1, 1).data.slice(0, 3))] })()"
         )
         assert state[:2] == [400, 260]
@@ -390,7 +393,7 @@ _PINCH_JS = """async ([x0, y0, gap0, x1, y1, gap1]) => {
 }"""
 
 _CANVAS_POINT_JS = """([clientX, clientY]) => {
-    const c = document.querySelector('canvas').getBoundingClientRect()
+    const c = document.querySelector('.stage canvas').getBoundingClientRect()
     return { u: (clientX - c.left) / c.width, v: (clientY - c.top) / c.height, width: c.width }
 }"""
 
@@ -405,11 +408,11 @@ def test_pinch_zooms_about_the_fingers_up_to_ten_times_and_the_button_zooms_into
         # Synthetic pointers are not active pointers, so capturing them throws NotFoundError; real touches can.
         page.add_init_script("Element.prototype.setPointerCapture = function () {}")
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         page.wait_for_timeout(500)
 
         # The button zooms into the spot last tapped and puts it in the middle of the view.
-        c = page.locator("canvas").bounding_box()
+        c = page.locator(STREAM).bounding_box()
         assert c is not None
         page.touchscreen.tap(c["x"] + c["width"] * 0.65, c["y"] + c["height"] * 0.5)
         page.wait_for_timeout(500)  # past the double-tap window
@@ -433,7 +436,7 @@ def test_pinch_zooms_about_the_fingers_up_to_ten_times_and_the_button_zooms_into
         # It goes up to 10x the phone's width, no further.
         for _ in range(4):
             page.evaluate(_PINCH_JS, [x0, y0, 40, x0, y0, 240])
-        width = page.evaluate("document.querySelector('canvas').getBoundingClientRect().width")
+        width = page.evaluate("document.querySelector('.stage canvas').getBoundingClientRect().width")
         vw = page.evaluate("window.innerWidth")
         assert abs(width - 10 * vw) < 2, (width, vw)
         browser.close()
@@ -478,7 +481,7 @@ def test_sticky_modifiers_three_finger_swipes_and_flung_scrolls(server_url: str)
         page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
         page.add_init_script("Element.prototype.setPointerCapture = function () {}")  # synthetic pointers
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         page.wait_for_timeout(500)
         mods = page.locator(".key-mod")  # ⌃ ⌥ ⇧ ⌘
 
@@ -501,7 +504,7 @@ def test_sticky_modifiers_three_finger_swipes_and_flung_scrolls(server_url: str)
         page.wait_for_timeout(200)
         assert _summary(frames, i) == ["keys:alt+left", "keys:alt+left", "keys:left"]
 
-        box = page.locator("canvas").bounding_box()
+        box = page.locator(STREAM).bounding_box()
         assert box is not None
         cx, cy = box["x"] + box["width"] / 2 - 40, box["y"] + box["height"] / 2
 
@@ -546,7 +549,7 @@ def test_mac_control_keeps_the_mic_and_can_write_to_the_assistant(server_url: st
         page.on("websocket", on_ws)
         page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
         page.goto(server_url)
-        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
         assert page.get_by_label("Basılı tut ve konuş").is_visible()
 
         page.get_by_label(re.compile("ajana yazmak için dokun")).tap()
