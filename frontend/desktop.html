@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#9e9990" />
+  <title>Airtap — macOS Companion</title>
+  <script>
+    window.__AIRTAP_TOKEN__ = "__AIRTAP_TOKEN__";
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.getRegistrations().then(function(rs) {
+        rs.forEach(function(r) { r.unregister(); });
+      }).catch(function() {});
+    }
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/desktop-main.tsx"></script>
+</body>
+</html>

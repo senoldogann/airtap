@@ -1,0 +1,181 @@
+"""Code-enforced Safety Gate (Law 5 — Hardened).
+
+Safety is enforced deterministically in Python on the REAL resolved OS target,
+never trusting the LLM's self-reported label, app name, or risk level.
+"""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import urlparse
+
+from airtap.models import AXNode, MacroStep, RiskLevel
+
+# Destructive, external-communication, financial, or credential-touching patterns (EN + TR)
+CRITICAL_LABEL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(send|submit|publish|post|tweet|reply|comment|share|invite|merge|deploy)\b", re.I),
+    re.compile(r"\b(delete|remove|trash|erase|wipe|purge|destroy|reset|revoke|cancel|terminate|uninstall)\b", re.I),
+    re.compile(r"\b(pay|buy|purchase|checkout|order|confirm payment|transfer|wire|charge|subscribe|withdraw)\b", re.I),
+    re.compile(r"\b(password|passkey|2fa|otp|secret|api key|token|credit card|cvv|keychain)\b", re.I),
+    re.compile(r"\b(approve|allow|always allow|trust|authorize|accept|install|sign in)\b", re.I),
+    re.compile(r"\b(rm|curl|chmod|kill)\b", re.I),
+    re.compile(r"\b(gönder|yayınla|paylaş|sil|kaldır|sıfırla|öde|satın al|ödeme|havale|şifre|onayla|kabul et|izin ver)\b", re.I),
+)
+
+TERMINAL_OR_CODE_APPS: frozenset[str] = frozenset(
+    {
+        "terminal",
+        "iterm",
+        "iterm2",
+        "warp",
+        "alacritty",
+        "kitty",
+        "ghostty",
+        "wezterm",
+        "hyper",
+        "visual studio code",
+        "code",
+        "code - insiders",
+        "cursor",
+        "windsurf",
+        "zed",
+        "xcode",
+        "intellij idea",
+        "pycharm",
+        "webstorm",
+        "goland",
+        "clion",
+        "jetbrains",
+    }
+)
+
+TERMINAL_OR_CODE_BUNDLE_PREFIXES: tuple[str, ...] = (
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.",
+    "com.mitchellh.ghostty",
+    "org.alacritty",
+    "net.kovidgoyal.kitty",
+    "dev.zed.",
+    "com.microsoft.vscode",
+    "com.todesktop.230313mzl4w4u92",  # Cursor
+    "com.exafunction.windsurf",
+    "com.jetbrains.",
+    "com.apple.dt.xcode",
+)
+
+DANGEROUS_HOTKEYS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"cmd", "q"}),
+        frozenset({"cmd", "shift", "delete"}),
+        frozenset({"cmd", "shift", "backspace"}),
+        frozenset({"cmd", "alt", "esc"}),
+        frozenset({"cmd", "alt", "escape"}),
+        frozenset({"cmd", "opt", "esc"}),
+        frozenset({"cmd", "opt", "escape"}),
+        frozenset({"cmd", "option", "esc"}),
+        frozenset({"cmd", "ctrl", "q"}),
+        frozenset({"cmd", "return"}),
+        frozenset({"cmd", "enter"}),
+    }
+)
+
+_MUTATING_OPS: frozenset[str] = frozenset({"click_ax", "click_xy", "double_click", "right_click", "type", "key", "hotkey", "shell"})
+ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
+
+
+def is_safe_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url.strip())
+        return parsed.scheme.lower() in ALLOWED_URL_SCHEMES and bool(parsed.netloc)
+    except Exception:
+        return False
+
+
+def _is_terminal_or_ide(app_name: str, bundle_id: str = "") -> bool:
+    alow = app_name.strip().lower()
+    if alow in TERMINAL_OR_CODE_APPS or any(t in alow for t in ("terminal", "iterm", "jetbrains", "intellij", "pycharm")):
+        return True
+    blow = bundle_id.strip().lower()
+    return any(blow.startswith(p) for p in TERMINAL_OR_CODE_BUNDLE_PREFIXES)
+
+
+def _normalize_hotkey_set(keys: list[str] | None) -> frozenset[str]:
+    aliases = {"command": "cmd", "meta": "cmd", "control": "ctrl", "option": "opt"}
+    return frozenset(aliases.get(k.strip().lower(), k.strip().lower()) for k in (keys or []) if k.strip())
+
+
+def evaluate_step_risk(
+    step: MacroStep,
+    *,
+    reflex_risk: RiskLevel = 0,
+    resolved_node: AXNode | None = None,
+    front_app: str = "",
+    bundle_id: str = "",
+    unresolved_click: bool = False,
+    in_canvas: bool = False,
+) -> tuple[RiskLevel, str]:
+    """Return deterministic effective risk (0..2) and human-readable reason."""
+    inherited = int(reflex_risk) if step.op in _MUTATING_OPS else 0
+    risk: int = max(int(step.risk), inherited)
+    reasons: list[str] = []
+
+    if step.op == "shell":
+        risk = 2
+        reasons.append(f"Shell execution always requires approval: {(step.command or '')[:70]}")
+
+    if step.op == "open_url" and (not step.url or not is_safe_url(step.url)):
+        risk = 2
+        reasons.append(f"Blocked non-http(s) URL scheme: {step.url}")
+
+    if unresolved_click and not in_canvas and step.op in ("click_ax", "click_xy"):
+        risk = 2
+        reasons.append(f"UNRESOLVED @({step.x},{step.y}) target requires confirmation")
+
+    # Check UNION of actual OS frontmost app/bundle AND step.app (prevents step.app spoofing)
+    is_term = _is_terminal_or_ide(front_app, bundle_id) or (bool(step.app) and _is_terminal_or_ide(step.app or ""))
+    has_newline = bool(step.text and ("\n" in step.text or "\r" in step.text))
+    if is_term and (
+        (step.op == "type" and (step.enter or has_newline))
+        or (step.op == "key" and (step.name or "").strip().lower() in ("return", "enter"))
+        or (step.op == "hotkey" and bool(_normalize_hotkey_set(step.keys) & {"return", "enter"}))
+    ):
+        risk = 2
+        reasons.append(f"Command submission inside {front_app or step.app} requires approval")
+
+    if step.op == "hotkey":
+        hk = _normalize_hotkey_set(step.keys)
+        if hk in DANGEROUS_HOTKEYS:
+            risk = 2
+            reasons.append(f"Sensitive shortcut {'+'.join(sorted(hk))} requires approval")
+
+    if resolved_node is not None and resolved_node.role == "AXSecureTextField":
+        risk = 2
+        reasons.append("Interacting with password/secure field requires approval")
+
+    # Inspect BOTH real OS target AND planner fields (never trust planner label alone!)
+    inspect_parts = [
+        resolved_node.title if resolved_node else "",
+        resolved_node.value or "" if resolved_node else "",
+        step.label or "",
+        step.text or "",
+        step.command or "",
+        step.url or "",
+    ]
+    inspect_text = " ".join(p for p in inspect_parts if p)
+    if inspect_text:
+        for pat in CRITICAL_LABEL_PATTERNS:
+            m = pat.search(inspect_text)
+            if m:
+                risk = 2
+                target_desc = f' on real UI "{resolved_node.title}"' if (resolved_node and resolved_node.title) else ""
+                reasons.append(f"Sensitive keyword '{m.group(0)}'{target_desc}")
+                break
+
+    if step.risk >= 2 and not reasons:
+        reasons.append("Planner flagged step as high-risk")
+    elif inherited >= 2 and not reasons:
+        reasons.append("Decision 2 flagged request as high-risk")
+
+    final_risk: RiskLevel = 2 if risk >= 2 else (1 if risk == 1 else 0)
+    return final_risk, ("; ".join(reasons) if reasons else "Safe navigation / local action")

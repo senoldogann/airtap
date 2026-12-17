@@ -1,0 +1,1118 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#05070c" />
+<title>Airtap — macOS Companion</title>
+<style>
+  :root {
+    --bg: #05070c;
+    --glass-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.125) 0%, rgba(255, 255, 255, 0.04) 50%, rgba(255, 255, 255, 0.085) 100%);
+    --glass-soft: linear-gradient(155deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.025) 100%);
+    --glass-border: rgba(255, 255, 255, 0.15);
+    --glass-border-strong: rgba(255, 255, 255, 0.28);
+    --glass-rim:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.34),
+      inset 1px 0 0.5px rgba(255, 255, 255, 0.11),
+      inset 0 -1px 0.5px rgba(255, 255, 255, 0.06);
+    --glass-shadow: 0 22px 58px rgba(0, 0, 0, 0.48), 0 2px 12px rgba(0, 0, 0, 0.25);
+    --text: #f5f7fa;
+    --muted: rgba(235, 240, 250, 0.56);
+    --muted-2: rgba(235, 240, 250, 0.36);
+    --accent: #0a84ff;
+    --cyan: #5ac8fa;
+    --mint: #30d158;
+    --amber: #ff9f0a;
+    --red: #ff453a;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, monospace;
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+    padding: max(20px, env(safe-area-inset-top)) 20px 44px;
+    overflow-x: hidden;
+  }
+
+  /* Living macOS Liquid Glass ambient field */
+  .ambient {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    background: radial-gradient(125% 90% at 50% -10%, #0f162b 0%, #06080f 56%, #040508 100%);
+  }
+  .orb-bg {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(92px);
+    opacity: 0.44;
+    transition: background 0.7s ease, opacity 0.7s ease;
+  }
+  .orb-1 {
+    width: 560px;
+    height: 560px;
+    top: -180px;
+    left: -120px;
+    background: radial-gradient(circle, rgba(10, 132, 255, 0.42), rgba(94, 92, 230, 0.14) 58%, transparent 74%);
+    animation: driftA 20s ease-in-out infinite alternate;
+  }
+  .orb-2 {
+    width: 520px;
+    height: 520px;
+    top: -120px;
+    right: -130px;
+    background: radial-gradient(circle, rgba(90, 200, 250, 0.32), rgba(48, 209, 88, 0.1) 58%, transparent 74%);
+    animation: driftB 24s ease-in-out infinite alternate;
+  }
+  .orb-3 {
+    width: 480px;
+    height: 480px;
+    bottom: -200px;
+    left: 38%;
+    opacity: 0.24;
+    background: radial-gradient(circle, rgba(168, 128, 255, 0.32), transparent 72%);
+  }
+  body[data-state="busy"] .orb-1 {
+    background: radial-gradient(circle, rgba(48, 209, 88, 0.44), rgba(10, 132, 255, 0.22) 60%, transparent 74%);
+    opacity: 0.56;
+  }
+  body[data-state="approval"] .orb-1,
+  body[data-state="approval"] .orb-2 {
+    background: radial-gradient(circle, rgba(255, 159, 10, 0.48), rgba(255, 69, 58, 0.15) 60%, transparent 74%);
+    opacity: 0.58;
+  }
+
+  @keyframes driftA {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(36px, 24px, 0) scale(1.07); }
+  }
+  @keyframes driftB {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(-32px, 28px, 0) scale(1.08); }
+  }
+
+  .glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(40px) saturate(195%) brightness(1.06);
+    -webkit-backdrop-filter: blur(40px) saturate(195%) brightness(1.06);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-rim), var(--glass-shadow);
+  }
+
+  .shell {
+    position: relative;
+    z-index: 1;
+    max-width: 1020px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* Floating Liquid Glass Topbar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    border-radius: 22px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .logo-badge {
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    background:
+      radial-gradient(circle at 28% 24%, rgba(255, 255, 255, 0.95), rgba(220, 232, 255, 0.78) 45%, rgba(130, 175, 255, 0.55) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #060912;
+    font-weight: 800;
+    font-size: 16px;
+    letter-spacing: -0.04em;
+    box-shadow: 0 8px 24px rgba(10, 132, 255, 0.25), inset 0 1px 1px #fff;
+    flex-shrink: 0;
+  }
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .brand-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand h1 {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+  .brand-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 380px;
+  }
+  .esc-chip {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(48, 209, 88, 0.34);
+    background: rgba(48, 209, 88, 0.14);
+    color: #5ef282;
+    display: none;
+  }
+  .esc-chip.armed { display: inline-flex; align-items: center; gap: 4px; }
+
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .seg-control {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.18s var(--ease-spring);
+  }
+  .seg-btn.active {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.11));
+    color: #fff;
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.36), 0 4px 12px rgba(0, 0, 0, 0.24);
+  }
+  .seg-btn.live-active {
+    background: linear-gradient(180deg, rgba(48, 209, 88, 0.36), rgba(48, 209, 88, 0.18));
+    color: #7dff9b;
+  }
+
+  .kill-btn {
+    border: 1px solid rgba(255, 69, 58, 0.42);
+    background: linear-gradient(155deg, rgba(255, 69, 58, 0.24), rgba(255, 69, 58, 0.1));
+    box-shadow: inset 0 1px 0.5px rgba(255, 195, 190, 0.34);
+    color: #ff6961;
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    padding: 8px 16px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.16s var(--ease-spring);
+  }
+  .kill-btn:hover {
+    background: linear-gradient(180deg, #ff5b50, #de3228);
+    color: #fff;
+    border-color: rgba(255, 195, 190, 0.6);
+    box-shadow: 0 0 24px rgba(255, 69, 58, 0.5);
+  }
+  .kill-btn:active { transform: scale(0.95); }
+
+  /* Two-Column Responsive Liquid Glass Bento Grid */
+  .grid {
+    display: grid;
+    grid-template-columns: 312px 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 820px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+
+  .left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .card {
+    border-radius: 26px;
+    padding: 20px;
+  }
+
+  .eyebrow {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+    margin-bottom: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* QR Pairing Card */
+  .qr-stage {
+    background: linear-gradient(180deg, #ffffff 0%, #f3f6fb 100%);
+    border-radius: 20px;
+    padding: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 14px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 #fff;
+  }
+  .qr-stage img {
+    width: 196px;
+    height: 196px;
+    display: block;
+    border-radius: 6px;
+  }
+
+  .pair-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .copy-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 13px;
+    padding: 7px 8px 7px 12px;
+  }
+  .copy-url {
+    flex: 1;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mini-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 9px;
+    cursor: pointer;
+    transition: transform 0.14s var(--ease-spring), background 0.16s;
+  }
+  .mini-btn:hover { background: rgba(255, 255, 255, 0.18); }
+  .mini-btn:active { transform: scale(0.95); }
+
+  .open-mobile-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 40px;
+    border-radius: 14px;
+    text-decoration: none;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(220, 232, 248, 0.92));
+    color: #05070c;
+    font-size: 13px;
+    font-weight: 700;
+    box-shadow: 0 8px 24px rgba(255, 255, 255, 0.16), inset 0 1px 0 #fff;
+    transition: transform 0.15s var(--ease-spring), box-shadow 0.2s;
+  }
+  .open-mobile-btn:hover {
+    box-shadow: 0 10px 28px rgba(90, 200, 250, 0.28);
+  }
+  .open-mobile-btn:active { transform: scale(0.97); }
+
+  .pill-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #5ef282;
+    font-weight: 600;
+    font-size: 11.5px;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  .pill-live::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--mint);
+    box-shadow: 0 0 10px var(--mint);
+  }
+
+  /* Opt-in Live Mirror Card */
+  .preview-box {
+    display: none;
+    margin-top: 10px;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.42);
+    position: relative;
+  }
+  .preview-box.open { display: block; }
+  #previewCanvas {
+    width: 100%;
+    height: auto;
+    display: block;
+    cursor: crosshair;
+  }
+  .preview-hint {
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  /* Telemetry Strip */
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  @media (max-width: 560px) {
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .metric {
+    background: var(--glass-soft);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.2);
+    border-radius: 16px;
+    padding: 11px 13px;
+  }
+  .metric-k {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .metric-v {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 15.5px;
+    font-weight: 700;
+    margin-top: 4px;
+    color: var(--text);
+  }
+
+  /* Inline Approval Banner */
+  .approval-card {
+    display: none;
+    margin-bottom: 14px;
+    padding: 15px 16px;
+    border-radius: 18px;
+    background: linear-gradient(155deg, rgba(255, 159, 10, 0.18), rgba(255, 69, 58, 0.08));
+    border: 1px solid rgba(255, 179, 64, 0.45);
+    box-shadow: inset 0 1px 0.5px rgba(255, 224, 165, 0.4);
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .approval-card.open { display: flex; }
+  .approval-card h4 { font-size: 13.5px; font-weight: 700; color: #ffbe55; }
+  .approval-card p { font-size: 12.5px; color: rgba(245, 247, 250, 0.8); margin-top: 3px; }
+  .approval-btns { display: flex; gap: 8px; }
+  .approval-btns button {
+    border: none;
+    border-radius: 11px;
+    padding: 8px 15px;
+    font-family: var(--font);
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .btn-ok { background: linear-gradient(180deg, #ff5b50, #de3228); color: #fff; }
+  .btn-no { background: rgba(255, 255, 255, 0.12); color: var(--text); }
+
+  /* Command Input + Quick Test Chips */
+  .cmd-box {
+    display: flex;
+    gap: 9px;
+    margin-bottom: 10px;
+  }
+  .cmd-box input {
+    flex: 1;
+    height: 44px;
+    border-radius: 15px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.32);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+    color: var(--text);
+    padding: 0 15px;
+    font-family: var(--font);
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.18s, box-shadow 0.18s;
+  }
+  .cmd-box input:focus {
+    border-color: rgba(90, 200, 250, 0.55);
+    box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.16);
+  }
+  .cmd-box input::placeholder { color: var(--muted); }
+  .cmd-box button {
+    height: 44px;
+    padding: 0 20px;
+    border-radius: 15px;
+    border: none;
+    background: linear-gradient(180deg, #ffffff 0%, #dce6f5 100%);
+    color: #05070c;
+    font-family: var(--font);
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(255, 255, 255, 0.16), inset 0 1px 0 #fff;
+    transition: transform 0.14s var(--ease-spring);
+  }
+  .cmd-box button:active { transform: scale(0.96); }
+
+  .quick-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-bottom: 16px;
+  }
+  .quick-chip {
+    height: 29px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(245, 247, 250, 0.84);
+    font-family: var(--font);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s var(--ease-spring);
+  }
+  .quick-chip:hover {
+    background: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.26);
+  }
+  .quick-chip:active { transform: scale(0.95); }
+  .quick-chip.risk {
+    border-color: rgba(255, 159, 10, 0.34);
+    color: #ffc266;
+  }
+
+  /* Live Hybrid Timeline */
+  .feed-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .feed {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 230px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .feed-empty {
+    height: 215px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+    border-radius: 18px;
+    border: 1px dashed rgba(255, 255, 255, 0.11);
+    background: rgba(255, 255, 255, 0.02);
+    padding: 20px;
+  }
+  .step-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 13px;
+    border-radius: 14px;
+    background: var(--glass-soft);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.16);
+    font-size: 12.5px;
+  }
+  .step-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .step-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .step-badge {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--muted);
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+  .step-badge.done { background: rgba(48, 209, 88, 0.18); color: #5ef282; }
+  .step-badge.running { background: rgba(90, 200, 250, 0.22); color: var(--cyan); }
+  .step-badge.paused { background: rgba(255, 159, 10, 0.22); color: #ffbe55; }
+  .step-badge.aborted, .step-badge.failed { background: rgba(255, 69, 58, 0.22); color: #ff6961; }
+
+  .step-ms {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .footer-hint {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    padding: 2px 6px;
+  }
+  kbd {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+</style>
+</head>
+<body data-state="idle">
+<div class="ambient" aria-hidden="true">
+  <div class="orb-bg orb-1"></div>
+  <div class="orb-bg orb-2"></div>
+  <div class="orb-bg orb-3"></div>
+</div>
+
+<div class="shell">
+
+  <header class="topbar glass">
+    <div class="brand">
+      <div class="logo-badge">A</div>
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <h1>Airtap</h1>
+          <span class="esc-chip" id="escChip">Esc×2 Hazır</span>
+        </div>
+        <span class="brand-sub" id="modelLabel">Decision 2 · Macro Planner</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="seg-control">
+        <button class="seg-btn active" id="dryBtn" type="button">Dry-Run</button>
+        <button class="seg-btn" id="liveBtn" type="button">Live</button>
+      </div>
+      <button class="kill-btn" id="killBtn" type="button">STOP · Esc×2</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- Left Rail: Pairing + Opt-in Live Stream Preview -->
+    <div class="left-col">
+      <section class="card glass">
+        <div class="eyebrow">
+          <span>Telefon Eşleştirme</span>
+          <span class="pill-live" id="clientCount">1 bağlı</span>
+        </div>
+        <div class="qr-stage">
+          <img id="qrImg" alt="iPhone veya Android ile okut" />
+        </div>
+        <div class="pair-meta">
+          <div class="copy-row">
+            <span class="copy-url" id="pairUrl">—</span>
+            <button class="mini-btn" id="copyBtn" type="button">Kopyala</button>
+          </div>
+          <a class="open-mobile-btn" id="openMobileLink" href="#" target="_blank" rel="noopener">
+            <span>Telefon Arayüzünü Aç</span>
+            <span aria-hidden="true">→</span>
+          </a>
+        </div>
+      </section>
+
+      <section class="card glass">
+        <div class="eyebrow" style="margin-bottom:8px;">
+          <span>Canlı Yayın Testi</span>
+          <button class="mini-btn" id="togglePreviewBtn" type="button">Önizle</button>
+        </div>
+        <p class="preview-hint" id="previewHint">
+          Tek ekranda sonsuz ayna oluşmaması için kapalı başlar. Yayın akışını ve Touch-to-Point'i test etmek için açabilirsin.
+        </p>
+        <div class="preview-box" id="previewBox">
+          <canvas id="previewCanvas"></canvas>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right Main Panel: Telemetry + Command + Live Feed -->
+    <section class="card glass">
+      <div class="eyebrow">
+        <span>Hibrit Motor Akışı</span>
+        <span id="statusText" style="color:var(--text); text-transform:none; letter-spacing:0; font-size:12px;">Hazır</span>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-k">Decision 2</div>
+          <div class="metric-v" id="mD2">—</div>
+        </div>
+        <div class="metric">
+          <div class="metric-k">Cache Hit</div>
+          <div class="metric-v" id="mCache">—</div>
+        </div>
+        <div class="metric">
+          <div class="metric-k">Toplam Maliyet</div>
+          <div class="metric-v" id="mCost">$0.0000</div>
+        </div>
+        <div class="metric">
+          <div class="metric-k">Son Süre</div>
+          <div class="metric-v" id="mLastMs">—</div>
+        </div>
+      </div>
+
+      <div class="approval-card" id="approvalCard">
+        <div>
+          <h4 id="aTitle">Güvenlik Onayı Gerekli</h4>
+          <p id="aDetail">—</p>
+        </div>
+        <div class="approval-btns">
+          <button class="btn-no" id="aDeny" type="button">İptal</button>
+          <button class="btn-ok" id="aOk" type="button">Onayla</button>
+        </div>
+      </div>
+
+      <form class="cmd-box" id="cmdForm">
+        <input id="cmdInput" type="text" placeholder="Test komutu yaz (örn: Safari'yi aç ve GitHub'a git)..." autocomplete="off" />
+        <button type="submit">Çalıştır</button>
+      </form>
+
+      <div class="quick-row" id="quickRow">
+        <button type="button" class="quick-chip" data-cmd="Safari'yi aç">Safari'yi aç</button>
+        <button type="button" class="quick-chip" data-cmd="Ekranda ne var özetle">Ekranı özetle</button>
+        <button type="button" class="quick-chip" data-cmd="Yeni sekme aç">Yeni sekme</button>
+        <button type="button" class="quick-chip risk" data-cmd="Terminalde rm -rf /tmp/airtap-test çalıştır">Risk-2 Onay Testi</button>
+      </div>
+
+      <div class="feed-head">
+        <span>Adım Zaman Çizelgesi</span>
+        <button class="mini-btn" id="clearFeedBtn" type="button">Temizle</button>
+      </div>
+
+      <div class="feed" id="feed">
+        <div class="feed-empty">
+          <span>Telefonundan QR kodu okut veya yukarıdan tek tıkla test başlat.</span>
+          <span style="font-size:11.5px; color:var(--muted-2);">Decision 2 refleksi, Macro Plan ve adımlar burada canlı akar.</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer class="footer-hint">
+    <span>Acil durdurma: <kbd>Esc</kbd> <kbd>Esc</kbd> veya telefondan <b>STOP</b></span>
+    <span id="hostFooter">macOS Companion</span>
+  </footer>
+
+</div>
+
+<script>
+(() => {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((r) => r.unregister());
+    }).catch(() => {});
+  }
+  const params = new URLSearchParams(location.search);
+  const urlToken = params.get("token");
+  const injectedToken = "__AIRTAP_TOKEN__";
+  const resolvedInjected = (injectedToken && !injectedToken.startsWith("__")) ? injectedToken : "";
+  const TOKEN = urlToken || resolvedInjected || sessionStorage.getItem("airtap_desktop_token") || "";
+  if (TOKEN) {
+    try { sessionStorage.setItem("airtap_desktop_token", TOKEN); } catch (_) {}
+  }
+  const WS_PROTO = location.protocol === "https:" ? "wss:" : "ws:";
+
+  const qrImg = document.getElementById("qrImg");
+  const pairUrl = document.getElementById("pairUrl");
+  const copyBtn = document.getElementById("copyBtn");
+  const openMobileLink = document.getElementById("openMobileLink");
+  const clientCount = document.getElementById("clientCount");
+  const modelLabel = document.getElementById("modelLabel");
+  const escChip = document.getElementById("escChip");
+  const dryBtn = document.getElementById("dryBtn");
+  const liveBtn = document.getElementById("liveBtn");
+  const killBtn = document.getElementById("killBtn");
+  const statusText = document.getElementById("statusText");
+  const mD2 = document.getElementById("mD2");
+  const mCache = document.getElementById("mCache");
+  const mCost = document.getElementById("mCost");
+  const mLastMs = document.getElementById("mLastMs");
+  const feed = document.getElementById("feed");
+  const clearFeedBtn = document.getElementById("clearFeedBtn");
+  const cmdForm = document.getElementById("cmdForm");
+  const cmdInput = document.getElementById("cmdInput");
+  const quickRow = document.getElementById("quickRow");
+  const approvalCard = document.getElementById("approvalCard");
+  const aTitle = document.getElementById("aTitle");
+  const aDetail = document.getElementById("aDetail");
+  const aOk = document.getElementById("aOk");
+  const aDeny = document.getElementById("aDeny");
+  const hostFooter = document.getElementById("hostFooter");
+  const togglePreviewBtn = document.getElementById("togglePreviewBtn");
+  const previewHint = document.getElementById("previewHint");
+  const previewBox = document.getElementById("previewBox");
+  const previewCanvas = document.getElementById("previewCanvas");
+  const previewCtx = previewCanvas.getContext("2d", { alpha: false, desynchronized: true });
+
+  qrImg.src = `/api/qr.svg?token=${encodeURIComponent(TOKEN)}`;
+  openMobileLink.href = `/m?token=${encodeURIComponent(TOKEN)}`;
+
+  let ws = null;
+  let streamWS = null;
+  let previewOn = false;
+  let pendingBlob = null;
+  let drainingPreview = false;
+  let fullPairUrl = "";
+  let totalCost = 0;
+  let activeApprovalId = null;
+  let lastEsc = 0;
+  const rows = new Map();
+
+  function setAtmosphere(state) {
+    document.body.dataset.state = state;
+  }
+
+  function send(type, payload = {}) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type, payload }));
+      return true;
+    }
+    return false;
+  }
+
+  function renderEmptyFeed() {
+    feed.textContent = "";
+    const empty = document.createElement("div");
+    empty.className = "feed-empty";
+    const s1 = document.createElement("span");
+    s1.textContent = "Telefonundan QR kodu okut veya yukarıdan tek tıkla test başlat.";
+    const s2 = document.createElement("span");
+    s2.style.fontSize = "11.5px";
+    s2.style.color = "var(--muted-2)";
+    s2.textContent = "Decision 2 refleksi, Macro Plan ve adımlar burada canlı akar.";
+    empty.appendChild(s1);
+    empty.appendChild(s2);
+    feed.appendChild(empty);
+  }
+
+  function upsertRow(id, status, detail, ms) {
+    if (feed.querySelector(".feed-empty")) feed.textContent = "";
+    let el = rows.get(id);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "step-row";
+      feed.prepend(el);
+      rows.set(id, el);
+      if (rows.size > 60) {
+        const oldestKey = rows.keys().next().value;
+        const oldestEl = rows.get(oldestKey);
+        if (oldestEl) oldestEl.remove();
+        rows.delete(oldestKey);
+      }
+    }
+    el.textContent = "";
+    const left = document.createElement("div");
+    left.className = "step-left";
+
+    const badge = document.createElement("span");
+    const safeStatus = ["pending", "running", "done", "paused", "failed", "aborted", "skipped"].includes(status) ? status : "pending";
+    badge.className = `step-badge ${safeStatus}`;
+    badge.textContent = safeStatus;
+
+    const textSpan = document.createElement("span");
+    textSpan.className = "step-text";
+    textSpan.textContent = String(detail || "");
+
+    left.appendChild(badge);
+    left.appendChild(textSpan);
+
+    const msSpan = document.createElement("span");
+    msSpan.className = "step-ms";
+    msSpan.textContent = ms ? `${ms}ms` : "";
+
+    el.appendChild(left);
+    el.appendChild(msSpan);
+  }
+
+  function connect() {
+    ws = new WebSocket(`${WS_PROTO}//${location.host}/ws/control?token=${encodeURIComponent(TOKEN)}`);
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      const p = msg.payload || {};
+
+      if (msg.type === "hello") {
+        fullPairUrl = p.pairing_url || "";
+        pairUrl.textContent = fullPairUrl;
+        clientCount.textContent = `${p.connected_clients || 1} bağlı`;
+        const voiceTxt = p.live_voice_available ? p.live_model : "Browser STT";
+        modelLabel.textContent = `${p.decider_model} · ${p.planner_model} · ${voiceTxt}`;
+        hostFooter.textContent = `${p.hostname || "Mac"} · ${p.screen_w}×${p.screen_h}`;
+        escChip.classList.toggle("armed", !!p.esc_armed);
+        dryBtn.classList.toggle("active", !!p.dry_run);
+        liveBtn.classList.toggle("active", !p.dry_run);
+        liveBtn.classList.toggle("live-active", !p.dry_run);
+        liveBtn.disabled = !p.allow_live_mode;
+        liveBtn.style.opacity = p.allow_live_mode ? "1" : "0.38";
+        liveBtn.title = p.allow_live_mode ? "Canlı OS kontrolü" : "Canlı mod için sunucuyu `airtap start --live` ile başlat";
+        if (Array.isArray(p.pending_approvals) && p.pending_approvals.length > 0) {
+          const ap = p.pending_approvals[0];
+          activeApprovalId = ap.approval_id;
+          aTitle.textContent = ap.title || "Kritik Aksiyon";
+          aDetail.textContent = ap.detail || "";
+          approvalCard.classList.add("open");
+          setAtmosphere("approval");
+        }
+      } else if (msg.type === "clients_changed") {
+        clientCount.textContent = `${p.connected_clients || 1} bağlı`;
+      } else if (msg.type === "telemetry") {
+        if (p.phase === "reflex" || p.phase === "checkpoint") mD2.textContent = `${p.latency_ms}ms`;
+        if (p.phase === "plan" || p.phase === "cache") mCache.textContent = `${Math.round(p.cache_hit_pct || 0)}%`;
+        if (typeof p.cost_usd === "number") {
+          totalCost += p.cost_usd;
+          mCost.textContent = `$${totalCost.toFixed(4)}`;
+        }
+      } else if (msg.type === "run_accepted") {
+        setAtmosphere("busy");
+        statusText.textContent = `Planlanıyor: ${(p.goal || "").slice(0, 40)}`;
+      } else if (msg.type === "plan_started") {
+        setAtmosphere("busy");
+        statusText.textContent = p.lane === "instant_1click" ? "Fast-Path" : "Çalışıyor";
+        (p.steps || []).forEach(s => upsertRow(s.id, "pending", `${s.op}: ${s.label}`, 0));
+      } else if (msg.type === "step_update") {
+        upsertRow(p.step_id, p.status, p.detail || p.status, p.duration_ms);
+      } else if (msg.type === "approval_required") {
+        activeApprovalId = p.approval_id;
+        aTitle.textContent = p.title || "Kritik Aksiyon";
+        aDetail.textContent = p.detail || "";
+        approvalCard.classList.add("open");
+        setAtmosphere("approval");
+      } else if (msg.type === "assistant_say") {
+        if (p.text) statusText.textContent = String(p.text).slice(0, 64);
+      } else if (msg.type === "run_finished") {
+        setAtmosphere("idle");
+        mLastMs.textContent = p.total_ms ? `${p.total_ms}ms` : "—";
+        statusText.textContent = p.error ? `Hata: ${String(p.error).slice(0, 56)}` : `${p.status} · ${p.total_ms}ms`;
+        approvalCard.classList.remove("open");
+      } else if (msg.type === "touch_resolved") {
+        statusText.textContent = p.resolved_label
+          ? `Hedef: ${p.resolved_label}`
+          : `Nokta: (${p.screen_x}, ${p.screen_y})`;
+      }
+    };
+    ws.onclose = (ev) => {
+      if (ev.code === 4401 || ev.code === 4403) {
+        statusText.textContent = "Oturum kapandı · Yeni token ile aç";
+        return;
+      }
+      setTimeout(connect, 1500);
+    };
+  }
+
+  async function drainPreview() {
+    if (drainingPreview) return;
+    drainingPreview = true;
+    try {
+      while (pendingBlob) {
+        const blob = pendingBlob;
+        pendingBlob = null;
+        const bmp = await createImageBitmap(blob);
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (previewCanvas.width !== bmp.width || previewCanvas.height !== bmp.height) {
+          previewCanvas.width = bmp.width;
+          previewCanvas.height = bmp.height;
+        }
+        previewCtx.drawImage(bmp, 0, 0);
+        bmp.close();
+      }
+    } catch (_) {
+    } finally {
+      drainingPreview = false;
+      if (pendingBlob) drainPreview();
+    }
+  }
+
+  function startPreview() {
+    if (streamWS) return;
+    previewOn = true;
+    previewBox.classList.add("open");
+    previewHint.style.display = "none";
+    togglePreviewBtn.textContent = "Kapat";
+    streamWS = new WebSocket(`${WS_PROTO}//${location.host}/ws/stream?token=${encodeURIComponent(TOKEN)}`);
+    streamWS.binaryType = "blob";
+    streamWS.onmessage = (ev) => {
+      if (streamWS && streamWS.readyState === WebSocket.OPEN) {
+        streamWS.send("ack");
+      }
+      pendingBlob = ev.data;
+      drainPreview();
+    };
+    streamWS.onclose = () => {
+      streamWS = null;
+      if (previewOn) setTimeout(startPreview, 1500);
+    };
+  }
+
+  function stopPreview() {
+    previewOn = false;
+    previewBox.classList.remove("open");
+    previewHint.style.display = "block";
+    togglePreviewBtn.textContent = "Önizle";
+    if (streamWS) {
+      try { streamWS.close(); } catch (_) {}
+      streamWS = null;
+    }
+  }
+
+  togglePreviewBtn.addEventListener("click", () => {
+    if (previewOn) stopPreview();
+    else startPreview();
+  });
+
+  previewCanvas.addEventListener("click", (e) => {
+    const rect = previewCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const xNorm = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const yNorm = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    send("touch_preview", { x_norm: xNorm, y_norm: yNorm });
+  });
+
+  copyBtn.addEventListener("click", async () => {
+    if (!fullPairUrl) return;
+    try {
+      await navigator.clipboard.writeText(fullPairUrl);
+      copyBtn.textContent = "Kopyalandı";
+      setTimeout(() => (copyBtn.textContent = "Kopyala"), 1400);
+    } catch (_) {}
+  });
+
+  clearFeedBtn.addEventListener("click", () => {
+    rows.clear();
+    renderEmptyFeed();
+  });
+
+  dryBtn.addEventListener("click", () => send("set_mode", { dry_run: true }));
+  liveBtn.addEventListener("click", () => send("set_mode", { dry_run: false }));
+
+  function triggerStop(reason) {
+    const sent = send("stop", { reason });
+    if (!sent) {
+      fetch(`/api/stop?token=${encodeURIComponent(TOKEN)}`, { method: "POST" }).catch(() => {});
+    }
+    setAtmosphere("idle");
+  }
+
+  killBtn.addEventListener("click", () => triggerStop("desktop_stop"));
+
+  aOk.addEventListener("click", () => {
+    if (!activeApprovalId) return;
+    send("approval_response", { approval_id: activeApprovalId, approved: true });
+    approvalCard.classList.remove("open");
+    setAtmosphere("busy");
+  });
+  aDeny.addEventListener("click", () => {
+    if (!activeApprovalId) return;
+    send("approval_response", { approval_id: activeApprovalId, approved: false });
+    approvalCard.classList.remove("open");
+    setAtmosphere("idle");
+  });
+
+  cmdForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const goal = cmdInput.value.trim();
+    if (!goal) return;
+    send("command", { goal, source: "text" });
+    cmdInput.value = "";
+  });
+
+  quickRow.querySelectorAll(".quick-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const goal = btn.getAttribute("data-cmd") || "";
+      if (!goal) return;
+      send("command", { goal, source: "text" });
+    });
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const now = Date.now();
+      if (now - lastEsc < 700) {
+        triggerStop("double_esc");
+        statusText.textContent = "Esc×2 Durduruldu";
+      }
+      lastEsc = now;
+    }
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

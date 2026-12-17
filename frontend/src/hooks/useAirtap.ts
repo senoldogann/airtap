@@ -1,0 +1,1051 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+declare global {
+  interface Window {
+    __AIRTAP_TOKEN__?: string
+    webkitAudioContext?: typeof AudioContext
+    SpeechRecognition?: new () => SpeechRecognitionLike
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike
+  }
+}
+
+interface SpeechRecognitionLike {
+  lang: string
+  interimResults: boolean
+  onstart: (() => void) | null
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null
+  onerror: (() => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number
+  results: ArrayLike<{
+    isFinal: boolean
+    0: { transcript: string }
+  }>
+}
+
+export interface HelloState {
+  hostname: string
+  pairingUrl: string
+  screenW: number
+  screenH: number
+  connectedClients: number
+  escArmed: boolean
+  dryRun: boolean
+  allowLiveMode: boolean
+  yoloMode: boolean
+  demoMode: boolean
+  deciderModel: string
+  plannerModel: string
+  liveModel: string
+  liveVoiceAvailable: boolean
+}
+
+export interface TouchTarget {
+  x_norm: number
+  y_norm: number
+  screen_x: number
+  screen_y: number
+  resolved_ax_id?: string | null
+  resolved_label?: string | null
+  bbox_norm?: number[] | null
+}
+
+export interface StepItem {
+  id: string
+  status: 'pending' | 'running' | 'done' | 'paused' | 'failed' | 'aborted' | 'skipped'
+  detail: string
+  ms: number
+}
+
+export interface ApprovalItem {
+  approval_id: string
+  title: string
+  detail: string
+  timeout_s: number
+}
+
+const VALID_STATUSES = new Set(['pending', 'running', 'done', 'paused', 'failed', 'aborted', 'skipped'])
+
+const PCM_WORKLET_CODE = `
+class Pcm16kProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / 16000;
+    this.phase = 0;
+    this.prev = 0;
+    this.out = new Int16Array(640);
+    this.outIdx = 0;
+    this.sumSq = 0;
+  }
+  process(inputs) {
+    const input = inputs[0]?.[0];
+    if (!input || input.length === 0) return true;
+    while (this.phase < input.length) {
+      const i0 = Math.floor(this.phase);
+      const frac = this.phase - i0;
+      const s0 = i0 === 0 ? this.prev : input[i0 - 1];
+      const s1 = input[i0];
+      const interp = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+      this.sumSq += interp * interp;
+      this.out[this.outIdx++] = interp < 0 ? interp * 0x8000 : interp * 0x7fff;
+      if (this.outIdx >= 640) {
+        const rms = Math.sqrt(this.sumSq / 640);
+        const buf = this.out.buffer.slice(0);
+        this.port.postMessage({ pcm: buf, rms }, [buf]);
+        this.outIdx = 0;
+        this.sumSq = 0;
+      }
+      this.phase += this.ratio;
+    }
+    this.prev = input[input.length - 1];
+    this.phase -= input.length;
+    return true;
+  }
+}
+registerProcessor("pcm16k-processor", Pcm16kProcessor);
+`
+
+function resolveToken(storageKey: string, stripQuery: boolean): string {
+  const params = new URLSearchParams(window.location.search)
+  const urlToken = params.get('token')
+  const injected = window.__AIRTAP_TOKEN__ || ''
+  const resolvedInjected = injected && !injected.startsWith('__') ? injected : ''
+  let stored = ''
+  try {
+    stored = window.localStorage.getItem(storageKey) || ''
+  } catch {
+    stored = ''
+  }
+  const token = urlToken || resolvedInjected || stored || ''
+  if (token) {
+    try {
+      window.localStorage.setItem(storageKey, token)
+    } catch {
+      // ignore storage errors in private browsing
+    }
+  }
+  if (stripQuery && urlToken && window.history.replaceState) {
+    try {
+      window.history.replaceState({}, '', window.location.pathname)
+    } catch {
+      // ignore
+    }
+  }
+  return token
+}
+
+function abToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf)
+  let bin = ''
+  for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i])
+  return btoa(bin)
+}
+
+export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: boolean }) {
+  const [token] = useState(() =>
+    resolveToken(options.mode === 'mobile' ? 'airtap_token' : 'airtap_desktop_token', options.mode === 'mobile'),
+  )
+  const [connected, setConnected] = useState(false)
+  const [authError, setAuthError] = useState(false)
+  const [hello, setHello] = useState<HelloState>({
+    hostname: 'Mac',
+    pairingUrl: '',
+    screenW: 1710,
+    screenH: 1112,
+    connectedClients: 1,
+    escArmed: false,
+    dryRun: true,
+    allowLiveMode: false,
+    yoloMode: false,
+    demoMode: false,
+    deciderModel: 'gemini-decision-2',
+    plannerModel: 'gemini-3.1-flash-lite',
+    liveModel: 'browser-stt',
+    liveVoiceAvailable: false,
+  })
+  const [runActive, setRunActive] = useState(false)
+  const [statusMessage, setStatusMessage] = useState('Hazır')
+  const [ribbonVisible, setRibbonVisible] = useState(false)
+  const [d2Ms, setD2Ms] = useState<number | null>(null)
+  const [cachePct, setCachePct] = useState<number | null>(null)
+  const [totalCost, setTotalCost] = useState(0)
+  const [lastRunMs, setLastRunMs] = useState<number | null>(null)
+  const [fps, setFps] = useState(0)
+  const [hasFrame, setHasFrame] = useState(false)
+  const [steps, setSteps] = useState<StepItem[]>([])
+  const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
+  const [approval, setApproval] = useState<ApprovalItem | null>(null)
+  const [approvalRemain, setApprovalRemain] = useState(45)
+  const [listening, setListening] = useState(false)
+  const [speechDetected, setSpeechDetected] = useState(false)
+  const [interimVoice, setInterimVoice] = useState('')
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+  const [auraColor, setAuraColor] = useState('#2b2723')
+  const [voiceState, setVoiceState] = useState<'idle' | 'connected' | 'reconnecting' | 'error'>('idle')
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const shellRef = useRef<HTMLDivElement | null>(null)
+  const voiceOrbRef = useRef<HTMLDivElement | null>(null)
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const lastAuraTsRef = useRef(0)
+  const lastAuraRgbRef = useRef<[number, number, number]>([43, 39, 35])
+  const ctrlWSRef = useRef<WebSocket | null>(null)
+  const streamWSRef = useRef<WebSocket | null>(null)
+  const pendingBlobRef = useRef<Blob | null>(null)
+  const drainingRef = useRef(false)
+  const frameWindowRef = useRef(0)
+  const fpsTickRef = useRef(performance.now())
+  const ribbonTimerRef = useRef<number | null>(null)
+  const runActiveRef = useRef(false)
+  const liveVoiceRef = useRef(false)
+  const pinnedTouchRef = useRef<TouchTarget | null>(null)
+  const listeningRef = useRef(false)
+  const speechDetectedRef = useRef(false)
+
+  // Audio playback & capture refs
+  const playbackCtxRef = useRef<AudioContext | null>(null)
+  const playbackGainRef = useRef<GainNode | null>(null)
+  const nextPlayTimeRef = useRef(0)
+  const activeNodesRef = useRef<Set<AudioBufferSourceNode>>(new Set())
+  const micStreamRef = useRef<MediaStream | null>(null)
+  const micCtxRef = useRef<AudioContext | null>(null)
+  const micWorkletRef = useRef<AudioWorkletNode | null>(null)
+  const micGainRef = useRef<GainNode | null>(null)
+  const recRef = useRef<SpeechRecognitionLike | null>(null)
+
+  useEffect(() => {
+    runActiveRef.current = runActive
+  }, [runActive])
+
+  useEffect(() => {
+    liveVoiceRef.current = hello.liveVoiceAvailable
+  }, [hello.liveVoiceAvailable])
+
+  useEffect(() => {
+    pinnedTouchRef.current = pinnedTouch
+  }, [pinnedTouch])
+
+  const showRibbon = useCallback((text: string, persist = false) => {
+    setStatusMessage(text)
+    setRibbonVisible(true)
+    if (ribbonTimerRef.current) window.clearTimeout(ribbonTimerRef.current)
+    if (!persist && !runActiveRef.current) {
+      ribbonTimerRef.current = window.setTimeout(() => setRibbonVisible(false), 4500)
+    }
+  }, [])
+
+  const sendCtrl = useCallback((type: string, payload: Record<string, unknown> = {}) => {
+    const ws = ctrlWSRef.current
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type, payload }))
+      return true
+    }
+    return false
+  }, [])
+
+  const ensurePlaybackCtx = useCallback(() => {
+    const AC = window.AudioContext || window.webkitAudioContext
+    if (!AC) return null
+    if (!playbackCtxRef.current) {
+      const ctx = new AC()
+      const gain = ctx.createGain()
+      gain.gain.value = 1.0
+      gain.connect(ctx.destination)
+      playbackCtxRef.current = ctx
+      playbackGainRef.current = gain
+      nextPlayTimeRef.current = ctx.currentTime
+    }
+    if (playbackCtxRef.current.state === 'suspended') {
+      playbackCtxRef.current.resume().catch(() => {})
+    }
+    return playbackCtxRef.current
+  }, [])
+
+  const unlockAudioInGesture = useCallback(() => {
+    try {
+      const ctx = ensurePlaybackCtx()
+      if (!ctx) return
+      const buf = ctx.createBuffer(1, 1, ctx.sampleRate)
+      const src = ctx.createBufferSource()
+      src.buffer = buf
+      src.connect(playbackGainRef.current || ctx.destination)
+      src.start(0)
+    } catch {
+      // ignore
+    }
+  }, [ensurePlaybackCtx])
+
+  const flushAudioPlayback = useCallback(() => {
+    const ctx = playbackCtxRef.current
+    const gain = playbackGainRef.current
+    if (ctx && gain) {
+      try {
+        const now = ctx.currentTime
+        gain.gain.cancelScheduledValues(now)
+        gain.gain.setValueAtTime(gain.gain.value, now)
+        gain.gain.linearRampToValueAtTime(0.0, now + 0.015)
+      } catch {
+        // ignore
+      }
+    }
+    for (const src of activeNodesRef.current) {
+      try {
+        src.stop(ctx ? ctx.currentTime + 0.018 : 0)
+      } catch {
+        // ignore
+      }
+      try {
+        src.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+    activeNodesRef.current.clear()
+    if (ctx) {
+      nextPlayTimeRef.current = ctx.currentTime + 0.02
+      if (gain) {
+        try {
+          gain.gain.setValueAtTime(1.0, ctx.currentTime + 0.02)
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      nextPlayTimeRef.current = 0
+    }
+  }, [])
+
+  const playPcm24k = useCallback(
+    (base64Str: string) => {
+      try {
+        const pCtx = ensurePlaybackCtx()
+        if (!pCtx) return
+
+        const bin = atob(base64Str)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        const view = new DataView(bytes.buffer)
+        const samples = Math.floor(bytes.byteLength / 2)
+        if (samples === 0) return
+
+        const buf = pCtx.createBuffer(1, samples, 24000)
+        const ch = buf.getChannelData(0)
+        // Zero per-chunk fading: sample-accurate concatenation eliminates 25Hz crackling!
+        for (let i = 0; i < samples; i++) {
+          ch[i] = view.getInt16(i * 2, true) / 32768.0
+        }
+
+        const src = pCtx.createBufferSource()
+        src.buffer = buf
+        const dest = playbackGainRef.current || pCtx.destination
+        src.connect(dest)
+        activeNodesRef.current.add(src)
+        src.onended = () => activeNodesRef.current.delete(src)
+
+        const now = pCtx.currentTime
+        // 180ms initial jitter buffer for the first chunk of a turn; exact back-to-back thereafter
+        const startAt = nextPlayTimeRef.current <= now + 0.015 ? now + 0.18 : nextPlayTimeRef.current
+        if (playbackGainRef.current && nextPlayTimeRef.current <= now + 0.015) {
+          playbackGainRef.current.gain.setValueAtTime(1.0, startAt)
+        }
+        src.start(startAt)
+        nextPlayTimeRef.current = startAt + buf.duration
+      } catch {
+        // ignore audio decode error
+      }
+    },
+    [ensurePlaybackCtx],
+  )
+
+  const upsertStep = useCallback((id: string, statusRaw: string, detail: string, ms: number) => {
+    const safeStatus = (VALID_STATUSES.has(statusRaw) ? statusRaw : 'pending') as StepItem['status']
+    setSteps((prev) => {
+      const idx = prev.findIndex((s) => s.id === id)
+      if (idx >= 0) {
+        const next = [...prev]
+        next[idx] = { id, status: safeStatus, detail: detail || next[idx].detail, ms: ms || next[idx].ms }
+        return next
+      }
+      return [{ id, status: safeStatus, detail, ms }, ...prev].slice(0, 60)
+    })
+  }, [])
+
+  // Countdown timer for active Risk-2 approval
+  useEffect(() => {
+    if (!approval) return
+    setApprovalRemain(Math.max(1, Number(approval.timeout_s || 45)))
+    const id = window.setInterval(() => {
+      setApprovalRemain((r) => Math.max(0, r - 1))
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [approval])
+
+  // iOS soft-keyboard visualViewport lock: write CSS vars directly to shellRef (NEVER documentElement.style so Liquid Glass MutationObserver never invalidates!)
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const updateViewport = () => {
+      const kbOffset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop)
+      const el = shellRef.current
+      if (el) {
+        el.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
+        el.style.setProperty('--vvt', `${Math.max(0, Math.round(vv.offsetTop))}px`)
+        el.style.setProperty('--kb', `${Math.round(kbOffset)}px`)
+      }
+      setKeyboardOpen(window.innerHeight - vv.height > 120)
+    }
+    updateViewport()
+    vv.addEventListener('resize', updateViewport)
+    vv.addEventListener('scroll', updateViewport)
+    return () => {
+      vv.removeEventListener('resize', updateViewport)
+      vv.removeEventListener('scroll', updateViewport)
+    }
+  }, [])
+
+  // Control WebSocket lifecycle with 5s ping / 12s watchdog & instant Safari resume
+  useEffect(() => {
+    let closed = false
+    let retryMs = 600
+    let retryTimer: number | null = null
+    let lastActivityMs = performance.now()
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+
+    const connect = (forceReset = false) => {
+      if (closed) return
+      const existing = ctrlWSRef.current
+      if (existing) {
+        if (!forceReset && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
+          return
+        }
+        try {
+          existing.close()
+        } catch {
+          // ignore
+        }
+        ctrlWSRef.current = null
+      }
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/control?token=${encodeURIComponent(token)}`)
+      ctrlWSRef.current = ws
+      lastActivityMs = performance.now()
+
+      ws.onopen = () => {
+        retryMs = 600
+        lastActivityMs = performance.now()
+        setConnected(true)
+        setAuthError(false)
+      }
+
+      ws.onclose = (ev) => {
+        if (ctrlWSRef.current === ws) ctrlWSRef.current = null
+        setConnected(false)
+        if (ev.code === 4401 || ev.code === 4403) {
+          setAuthError(true)
+          showRibbon('Oturum sona erdi · Yeni QR okut', true)
+          return
+        }
+        if (!closed) {
+          if (retryTimer) window.clearTimeout(retryTimer)
+          retryTimer = window.setTimeout(() => connect(false), retryMs)
+          retryMs = Math.min(6000, Math.round(retryMs * 1.5))
+        }
+      }
+
+      ws.onmessage = (ev) => {
+        lastActivityMs = performance.now()
+        let msg: { type?: string; payload?: Record<string, unknown> }
+        try {
+          msg = JSON.parse(ev.data)
+        } catch {
+          return
+        }
+        if (msg.type === 'pong') return
+        const p = (msg.payload || {}) as Record<string, unknown>
+
+        if (msg.type === 'hello') {
+          setHello({
+            hostname: String(p.hostname || 'Mac').split('.')[0],
+            pairingUrl: String(p.pairing_url || ''),
+            screenW: Number(p.screen_w || 1710),
+            screenH: Number(p.screen_h || 1112),
+            connectedClients: Number(p.connected_clients || 1),
+            escArmed: Boolean(p.esc_armed),
+            dryRun: Boolean(p.dry_run),
+            allowLiveMode: Boolean(p.allow_live_mode),
+            yoloMode: Boolean(p.yolo_mode),
+            demoMode: Boolean(p.demo_mode),
+            deciderModel: String(p.decider_model || 'gemini-decision-2'),
+            plannerModel: String(p.planner_model || 'auto'),
+            liveModel: String(p.live_model || 'browser-stt'),
+            liveVoiceAvailable: Boolean(p.live_voice_available),
+          })
+          const pending = p.pending_approvals as ApprovalItem[] | undefined
+          if (Array.isArray(pending) && pending.length > 0) {
+            setApproval(pending[0])
+          }
+        } else if (msg.type === 'clients_changed') {
+          setHello((prev) => ({ ...prev, connectedClients: Number(p.connected_clients || 1) }))
+        } else if (msg.type === 'voice_state') {
+          const st = String(p.state || 'idle')
+          if (st === 'connected' || st === 'reconnecting' || st === 'error') {
+            setVoiceState(st)
+          }
+          if (st === 'error' && p.detail) {
+            showRibbon(String(p.detail), false)
+          } else if (st === 'reconnecting') {
+            showRibbon('Ses oturumu yenileniyor...', false)
+          }
+        } else if (msg.type === 'touch_resolved') {
+          setPinnedTouch(p as unknown as TouchTarget)
+        } else if (msg.type === 'telemetry') {
+          if (p.phase === 'reflex' || p.phase === 'checkpoint') {
+            setD2Ms(Number(p.latency_ms ?? 0))
+          }
+          if (p.phase === 'plan' || p.phase === 'cache') {
+            setCachePct(Math.round(Number(p.cache_hit_pct ?? 0)))
+          }
+          if (typeof p.cost_usd === 'number') {
+            setTotalCost((c) => c + (p.cost_usd as number))
+          }
+        } else if (msg.type === 'run_accepted') {
+          setRunActive(true)
+          showRibbon(String(p.goal || 'Planlanıyor...').slice(0, 56), true)
+        } else if (msg.type === 'plan_started') {
+          setRunActive(true)
+          const planSteps = (p.steps as Array<{ id: string; op: string; label?: string }>) || []
+          for (const s of planSteps) {
+            upsertStep(s.id, 'pending', `${s.op}: ${s.label || s.op}`, 0)
+          }
+          showRibbon(String(p.summary || p.goal || 'Çalışıyor...'), true)
+        } else if (msg.type === 'step_update') {
+          const st = String(p.status || 'pending')
+          const detail = String(p.detail || st)
+          upsertStep(String(p.step_id || ''), st, detail, Number(p.duration_ms || 0))
+          showRibbon(detail, runActiveRef.current || st === 'paused')
+        } else if (msg.type === 'approval_required') {
+          setApproval({
+            approval_id: String(p.approval_id || ''),
+            title: String(p.title || 'Kritik Aksiyon'),
+            detail: String(p.detail || ''),
+            timeout_s: Number(p.timeout_s || 45),
+          })
+          if (navigator.vibrate) navigator.vibrate([40, 30, 40])
+        } else if (msg.type === 'assistant_interrupted') {
+          flushAudioPlayback()
+        } else if (msg.type === 'user_heard') {
+          if (p.text) showRibbon(`Sen: ${String(p.text)}`, false)
+        } else if (msg.type === 'assistant_say') {
+          if (typeof p.audio_b64 === 'string' && p.audio_b64) playPcm24k(p.audio_b64)
+          if (p.text) showRibbon(String(p.text), false)
+        } else if (msg.type === 'run_finished') {
+          setRunActive(false)
+          setApproval(null)
+          const ms = Number(p.total_ms || 0)
+          setLastRunMs(ms)
+          const status = String(p.status || 'completed')
+          const suffix = p.saved_routine ? ' · $0 Rutin' : ''
+          const labels: Record<string, string> = {
+            aborted: 'Durduruldu',
+            denied: 'İptal edildi',
+            failed: p.error ? `Hata: ${String(p.error)}` : 'Başarısız',
+            needs_clarification: 'Netleştirme bekleniyor',
+            dry_run_done: 'Dry-Run Tamamlandı',
+            completed: 'Tamamlandı',
+          }
+          showRibbon(`${labels[status] || status} · ${ms}ms${suffix}`, status === 'failed')
+          setPinnedTouch(null)
+        }
+      }
+    }
+
+    connect(false)
+
+    // 5s heartbeat ping + 12s dead-socket watchdog
+    const pingInterval = window.setInterval(() => {
+      const ws = ctrlWSRef.current
+      if (!ws) return
+      if (ws.readyState === WebSocket.OPEN) {
+        if (performance.now() - lastActivityMs > 12000) {
+          connect(true)
+          return
+        }
+        try {
+          ws.send(JSON.stringify({ type: 'ping', payload: {} }))
+        } catch {
+          connect(true)
+        }
+      }
+    }, 5000)
+
+    const onResume = () => {
+      if (document.visibilityState === 'hidden') return
+      const stale = performance.now() - lastActivityMs > 8000
+      connect(stale)
+    }
+    document.addEventListener('visibilitychange', onResume)
+    window.addEventListener('online', onResume)
+    window.addEventListener('pageshow', onResume)
+
+    return () => {
+      closed = true
+      window.clearInterval(pingInterval)
+      document.removeEventListener('visibilitychange', onResume)
+      window.removeEventListener('online', onResume)
+      window.removeEventListener('pageshow', onResume)
+      if (retryTimer) window.clearTimeout(retryTimer)
+      ctrlWSRef.current?.close()
+      ctrlWSRef.current = null
+    }
+  }, [token, showRibbon, upsertStep, flushAudioPlayback, playPcm24k])
+
+  // Binary Live Stream WebSocket lifecycle (fixed GPU canvas size + post-draw ack + 10s ping/22s watchdog)
+  useEffect(() => {
+    if (!options.enableStream) {
+      setFps(0)
+      setHasFrame(false)
+      return
+    }
+    let closed = false
+    let retryMs = 600
+    let retryTimer: number | null = null
+    let lastStreamMs = performance.now()
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+
+    const drainCanvas = async () => {
+      if (drainingRef.current) return
+      drainingRef.current = true
+      try {
+        while (pendingBlobRef.current && !closed) {
+          const blob = pendingBlobRef.current
+          pendingBlobRef.current = null
+          const bmp = await createImageBitmap(blob)
+          await new Promise((r) => requestAnimationFrame(r))
+          const canvas = canvasRef.current
+          if (canvas) {
+            // Keep fixed backing store dimensions (max 1280px wide) to avoid Safari GPU memory reallocs between 960px & 1440px!
+            const targetW = Math.min(1280, Math.max(960, bmp.width))
+            const targetH = Math.max(1, Math.round((targetW * bmp.height) / Math.max(1, bmp.width)))
+            if (canvas.width === 0 || canvas.height === 0 || Math.abs(canvas.width / Math.max(1, canvas.height) - bmp.width / Math.max(1, bmp.height)) > 0.05) {
+              canvas.width = targetW
+              canvas.height = targetH
+            }
+            const c = canvas.getContext('2d', { alpha: false, desynchronized: true })
+            c?.drawImage(bmp, 0, 0, canvas.width, canvas.height)
+            setHasFrame(true)
+          }
+
+          // Ack AFTER drawImage for true render-paced backpressure
+          const sws = streamWSRef.current
+          if (sws && sws.readyState === WebSocket.OPEN) {
+            try {
+              sws.send('ack')
+            } catch {
+              // ignore
+            }
+          }
+
+          // Throttled ambient dominant color sampler (<= 1 update / 2s and RGB delta >= 18) — zero full-screen CSS blur!
+          const nowPerf = performance.now()
+          if (nowPerf - lastAuraTsRef.current >= 2000) {
+            lastAuraTsRef.current = nowPerf
+            try {
+              if (!sampleCanvasRef.current) {
+                const sc = document.createElement('canvas')
+                sc.width = 16
+                sc.height = 10
+                sampleCanvasRef.current = sc
+              }
+              const ac = sampleCanvasRef.current.getContext('2d', { alpha: false, willReadFrequently: true })
+              if (ac) {
+                ac.drawImage(bmp, 0, 0, 16, 10)
+                const data = ac.getImageData(0, 0, 16, 10).data
+                let r = 0, g = 0, b = 0
+                const n = data.length / 4
+                for (let i = 0; i < data.length; i += 4) {
+                  r += data[i]
+                  g += data[i + 1]
+                  b += data[i + 2]
+                }
+                const rf = Math.min(255, Math.round((r / n) * 0.48))
+                const gf = Math.min(255, Math.round((g / n) * 0.48))
+                const bf = Math.min(255, Math.round((b / n) * 0.48))
+                const [pr, pg, pb] = lastAuraRgbRef.current
+                if (Math.abs(rf - pr) + Math.abs(gf - pg) + Math.abs(bf - pb) >= 18) {
+                  lastAuraRgbRef.current = [rf, gf, bf]
+                  setAuraColor(`rgb(${rf}, ${gf}, ${bf})`)
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+          bmp.close()
+
+          frameWindowRef.current += 1
+          const now = performance.now()
+          if (now - fpsTickRef.current >= 1000) {
+            const measured = Math.round((frameWindowRef.current * 1000) / (now - fpsTickRef.current))
+            setFps(measured)
+            frameWindowRef.current = 0
+            fpsTickRef.current = now
+          }
+        }
+      } catch {
+        // ignore decode error
+      } finally {
+        drainingRef.current = false
+        if (pendingBlobRef.current && !closed) void drainCanvas()
+      }
+    }
+
+    const connectStream = (forceReset = false) => {
+      if (closed) return
+      const existing = streamWSRef.current
+      if (existing) {
+        if (!forceReset && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
+          return
+        }
+        try {
+          existing.close()
+        } catch {
+          // ignore
+        }
+        streamWSRef.current = null
+      }
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/stream?token=${encodeURIComponent(token)}`)
+      ws.binaryType = 'blob'
+      streamWSRef.current = ws
+      lastStreamMs = performance.now()
+
+      ws.onopen = () => {
+        retryMs = 600
+        lastStreamMs = performance.now()
+      }
+      ws.onmessage = (ev) => {
+        lastStreamMs = performance.now()
+        if (typeof ev.data === 'string') return // pong
+        pendingBlobRef.current = ev.data as Blob
+        void drainCanvas()
+      }
+      ws.onclose = (ev) => {
+        if (streamWSRef.current === ws) streamWSRef.current = null
+        setFps(0)
+        if (ev.code === 4401 || ev.code === 4403) return
+        if (!closed) {
+          if (retryTimer) window.clearTimeout(retryTimer)
+          retryTimer = window.setTimeout(() => connectStream(false), retryMs)
+          retryMs = Math.min(6000, Math.round(retryMs * 1.5))
+        }
+      }
+    }
+
+    connectStream(false)
+
+    const streamWatchdog = window.setInterval(() => {
+      const ws = streamWSRef.current
+      if (!ws) return
+      if (ws.readyState === WebSocket.OPEN) {
+        if (performance.now() - lastStreamMs > 22000) {
+          connectStream(true)
+          return
+        }
+        try {
+          ws.send('ping')
+        } catch {
+          connectStream(true)
+        }
+      }
+    }, 10000)
+
+    const onResume = () => {
+      if (document.visibilityState === 'hidden') return
+      const stale = performance.now() - lastStreamMs > 12000
+      connectStream(stale)
+    }
+    document.addEventListener('visibilitychange', onResume)
+    window.addEventListener('online', onResume)
+    window.addEventListener('pageshow', onResume)
+
+    return () => {
+      closed = true
+      window.clearInterval(streamWatchdog)
+      document.removeEventListener('visibilitychange', onResume)
+      window.removeEventListener('online', onResume)
+      window.removeEventListener('pageshow', onResume)
+      if (retryTimer) window.clearTimeout(retryTimer)
+      streamWSRef.current?.close()
+      streamWSRef.current = null
+      pendingBlobRef.current = null
+    }
+  }, [options.enableStream, token])
+
+  const sendCommand = useCallback(
+    (goal: string, source: 'text' | 'voice' | 'touch' = 'text', touchOverride?: TouchTarget | null) => {
+      unlockAudioInGesture()
+      const t = touchOverride !== undefined ? touchOverride : pinnedTouchRef.current
+      if (!goal.trim() && !t) return
+      sendCtrl('command', { goal: goal.trim(), touch: t, source })
+    },
+    [sendCtrl, unlockAudioInGesture],
+  )
+
+  const previewTouch = useCallback(
+    (xNorm: number, yNorm: number) => {
+      setPinnedTouch({
+        x_norm: xNorm,
+        y_norm: yNorm,
+        screen_x: Math.round(xNorm * hello.screenW),
+        screen_y: Math.round(yNorm * hello.screenH),
+        resolved_label: 'Çözümleniyor...',
+      })
+      if (navigator.vibrate) navigator.vibrate(12)
+      sendCtrl('touch_preview', { x_norm: xNorm, y_norm: yNorm })
+    },
+    [hello.screenH, hello.screenW, sendCtrl],
+  )
+
+  const clearTouch = useCallback(() => {
+    setPinnedTouch(null)
+    sendCtrl('touch_clear')
+  }, [sendCtrl])
+
+  const triggerStop = useCallback(
+    (reason = 'user_stop') => {
+      if (navigator.vibrate) navigator.vibrate(35)
+      flushAudioPlayback()
+      const sent = sendCtrl('stop', { reason })
+      if (!sent) {
+        fetch(`/api/stop?token=${encodeURIComponent(token)}`, { method: 'POST' }).catch(() => {})
+      }
+      setApproval(null)
+    },
+    [flushAudioPlayback, sendCtrl, token],
+  )
+
+  const respondApproval = useCallback(
+    (approved: boolean) => {
+      if (!approval) return
+      if (navigator.vibrate) navigator.vibrate(approved ? 16 : 25)
+      sendCtrl('approval_response', { approval_id: approval.approval_id, approved })
+      setApproval(null)
+    },
+    [approval, sendCtrl],
+  )
+
+  const setMode = useCallback(
+    (mode: 'dry' | 'live' | 'yolo') => {
+      sendCtrl('set_mode', { dry_run: mode === 'dry', yolo: mode === 'yolo' })
+    },
+    [sendCtrl],
+  )
+
+  const sendDirectText = useCallback(
+    (text: string, enter = false) => {
+      sendCtrl('type_direct', { text, enter })
+    },
+    [sendCtrl],
+  )
+
+  const sendDirectKey = useCallback(
+    (key: string) => {
+      sendCtrl('key_direct', { key })
+    },
+    [sendCtrl],
+  )
+
+  const clearSteps = useCallback(() => setSteps([]), [])
+
+  const stopLivePcmVoice = useCallback(() => {
+    listeningRef.current = false
+    speechDetectedRef.current = false
+    setListening(false)
+    setSpeechDetected(false)
+    if (voiceOrbRef.current) {
+      voiceOrbRef.current.style.transform = 'scale(1)'
+    }
+    sendCtrl('audio_end')
+    if (micWorkletRef.current) {
+      try { micWorkletRef.current.disconnect() } catch { /* ignore */ }
+      micWorkletRef.current = null
+    }
+    if (micGainRef.current) {
+      try { micGainRef.current.disconnect() } catch { /* ignore */ }
+      micGainRef.current = null
+    }
+    if (micCtxRef.current) {
+      try { void micCtxRef.current.close() } catch { /* ignore */ }
+      micCtxRef.current = null
+    }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop())
+      micStreamRef.current = null
+    }
+    showRibbon('Mikrofon kapatıldı.', false)
+  }, [sendCtrl, showRibbon])
+
+  const toggleVoice = useCallback(async () => {
+    unlockAudioInGesture()
+
+    if (listeningRef.current) {
+      if (micStreamRef.current) stopLivePcmVoice()
+      if (recRef.current) recRef.current.stop()
+      return
+    }
+
+    if (liveVoiceRef.current && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
+      const AC = window.AudioContext || window.webkitAudioContext
+      if (AC) {
+        const preCtx = new AC({ latencyHint: 'interactive' })
+        preCtx.resume().catch(() => {})
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          })
+          micStreamRef.current = stream
+          micCtxRef.current = preCtx
+          if (preCtx.state === 'suspended') await preCtx.resume()
+          const blobUrl = URL.createObjectURL(new Blob([PCM_WORKLET_CODE], { type: 'application/javascript' }))
+          await preCtx.audioWorklet.addModule(blobUrl)
+          URL.revokeObjectURL(blobUrl)
+
+          const src = preCtx.createMediaStreamSource(stream)
+          const worklet = new AudioWorkletNode(preCtx, 'pcm16k-processor')
+          const gain = preCtx.createGain()
+          gain.gain.value = 0
+          micWorkletRef.current = worklet
+          micGainRef.current = gain
+
+          // Stream continuous 16kHz PCM cleanly to Gemini Live's native VAD (zero client sentence-chopping & zero echo self-flush!)
+          let first = true
+          let noiseFloor = 0.008
+          let ringUntil = 0
+
+          worklet.port.onmessage = (ev) => {
+            if (!listeningRef.current) return
+            const { pcm, rms } = ev.data as { pcm: ArrayBuffer; rms: number }
+            const nowMs = performance.now()
+            if (first) {
+              first = false
+              showRibbon('Dinliyorum — konuşabilirsin', false)
+            }
+
+            // Always stream continuous PCM so Gemini's server-side VAD never gets chopped mid-sentence
+            sendCtrl('audio_chunk', { pcm_b64: abToBase64(pcm), sample_rate: 16000 })
+
+            // Purely visual orb feedback via direct DOM ref (0 React re-renders/sec!)
+            const assistantSpeaking = activeNodesRef.current.size > 0
+            if (!assistantSpeaking && rms < noiseFloor * 2.2) {
+              noiseFloor = Math.min(0.025, noiseFloor * 0.96 + rms * 0.04)
+            }
+            const visualActive = !assistantSpeaking && rms >= Math.max(0.018, noiseFloor * 2.6)
+            if (visualActive) ringUntil = nowMs + 320
+            const showRing = visualActive || nowMs < ringUntil
+            if (showRing !== speechDetectedRef.current) {
+              speechDetectedRef.current = showRing
+              setSpeechDetected(showRing)
+            }
+            if (voiceOrbRef.current) {
+              const lvl = showRing ? Math.min(1, rms * 5.0) : Math.min(0.18, rms * 1.8)
+              voiceOrbRef.current.style.transform = `scale(${(1 + lvl * 0.14).toFixed(3)})`
+            }
+          }
+          src.connect(worklet)
+          worklet.connect(gain)
+          gain.connect(preCtx.destination)
+          listeningRef.current = true
+          setListening(true)
+          if (navigator.vibrate) navigator.vibrate(15)
+          return
+        } catch {
+          try { void preCtx.close() } catch { /* ignore */ }
+          stopLivePcmVoice()
+          showRibbon('Live mikrofon başlatılamadı, tarayıcı sesine geçiliyor...', false)
+        }
+      }
+    }
+
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SpeechRec) {
+      showRibbon('Sesli giriş için HTTPS (--tunnel) kullan veya yazarak gönder.', false)
+      return
+    }
+    const rec = new SpeechRec()
+    recRef.current = rec
+    rec.lang = navigator.language?.startsWith('en') ? 'en-US' : 'tr-TR'
+    rec.interimResults = true
+    rec.onstart = () => {
+      listeningRef.current = true
+      setListening(true)
+      if (navigator.vibrate) navigator.vibrate(15)
+      showRibbon('Dinliyorum...', true)
+    }
+    rec.onresult = (ev) => {
+      let txt = ''
+      let isFinal = false
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        txt += ev.results[i][0].transcript
+        if (ev.results[i].isFinal) isFinal = true
+      }
+      setInterimVoice(txt)
+      if (isFinal && txt.trim()) {
+        sendCommand(txt.trim(), 'voice')
+        setInterimVoice('')
+      }
+    }
+    rec.onerror = () => {
+      listeningRef.current = false
+      setListening(false)
+      setInterimVoice('')
+    }
+    rec.onend = () => {
+      listeningRef.current = false
+      setListening(false)
+      setInterimVoice('')
+    }
+    rec.start()
+  }, [sendCommand, sendCtrl, showRibbon, stopLivePcmVoice, unlockAudioInGesture])
+
+  return {
+    token,
+    connected,
+    authError,
+    hello,
+    runActive,
+    statusMessage,
+    ribbonVisible,
+    d2Ms,
+    cachePct,
+    totalCost,
+    lastRunMs,
+    fps,
+    hasFrame,
+    steps,
+    pinnedTouch,
+    approval,
+    approvalRemain,
+    listening,
+    speechDetected,
+    voiceState,
+    interimVoice,
+    keyboardOpen,
+    auraColor,
+    canvasRef,
+    shellRef,
+    voiceOrbRef,
+    sendCommand,
+    sendDirectText,
+    sendDirectKey,
+    previewTouch,
+    clearTouch,
+    triggerStop,
+    respondApproval,
+    setMode,
+    clearSteps,
+    toggleVoice,
+  }
+}

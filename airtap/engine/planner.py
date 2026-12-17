@@ -1,0 +1,507 @@
+"""Law 2 + Law 3: Hardened Prompt-Cached Multi-Step Macro Planner + Atomic Routine Cache."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import httpx
+from pydantic import ValidationError
+
+from airtap.config import (
+    DEEPSEEK_BASE_URL,
+    OPENCODE_BASE_URL,
+    OPENROUTER_BASE_URL,
+    AirtapConfig,
+    estimate_cost_usd,
+)
+from airtap.engine.prompt_cache import PromptCacheBuilder
+from airtap.engine.routing import RouteInput, choose_planner_route
+from airtap.models import DesktopSnapshot, ExpectAssertion, MacroPlan, MacroStep, SavedRoutine, TouchPoint, now_ms
+
+logger = logging.getLogger("airtap.planner")
+
+_VALID_OPS_SUMMARY = (
+    "focus_app, launch_app, list_apps, open_url, click_ax, click_xy, double_click, "
+    "right_click, drag, draw_path, sketch_image, generate_image, type, hotkey, key, scroll, "
+    "wait_ui, observe, shell, say, done"
+)
+
+
+class PlannerError(RuntimeError):
+    """Raised when a real AI planner call fails or produces invalid output."""
+
+
+class _SchemaParseError(PlannerError):
+    """Raised when the LLM returned syntactically or schema-invalid JSON (eligible for 1 self-repair retry)."""
+
+
+def _normalize_goal_key(goal: str, app: str) -> str:
+    cleaned = re.sub(r"\s+", " ", goal.strip().lower())
+    return f"{app.lower()}::{cleaned}"
+
+
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    """Decode the first valid JSON object from arbitrary LLM text using raw_decode."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+
+    decoder = json.JSONDecoder()
+    idx = text.find("{")
+    while idx != -1:
+        try:
+            obj, _end = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        idx = text.find("{", idx + 1)
+
+    raise _SchemaParseError("Model response did not contain a valid JSON object")
+
+
+def _model_supports_vision(spec: str) -> bool:
+    low = spec.lower()
+    return any(k in low for k in ("gemini", "deepseek-v4.1-flash", "vl", "claude", "gpt-"))
+
+
+class RoutineCache:
+    """Self-compiling $0 local macro cache (~/.airtap/routines.json) with atomic 0600 writes."""
+
+    _DISALLOWED_OPS = frozenset({"shell", "type", "open_url", "click_xy", "hotkey"})
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._items: dict[str, SavedRoutine] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.is_file():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("Routine cache root is not an object")
+            for k, v in raw.items():
+                self._items[k] = SavedRoutine.model_validate(v)
+        except Exception as exc:
+            logger.warning("Failed to load routine cache at %s (%s); starting empty", self.path, exc)
+            self._items = {}
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            data = {k: v.model_dump() for k, v in self._items.items()}
+            encoded = json.dumps(data, indent=2, ensure_ascii=False)
+            fd, tmp_name = tempfile.mkstemp(prefix=".routines-", suffix=".tmp", dir=str(self.path.parent))
+            try:
+                os.chmod(tmp_name, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(encoded)
+                os.replace(tmp_name, self.path)
+            finally:
+                if os.path.exists(tmp_name):
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_name)
+        except OSError as exc:
+            logger.warning("Failed to persist routine cache to %s: %s", self.path, exc)
+
+    def lookup(self, goal: str, app: str) -> SavedRoutine | None:
+        item = self._items.get(_normalize_goal_key(goal, app))
+        if item is not None:
+            item.hits += 1
+            item.updated_ms = now_ms()
+            self._save()
+        return item
+
+    def store(self, goal: str, app: str, steps: list[MacroStep]) -> bool:
+        if not steps:
+            return False
+        # Strictly forbid caching risk>=2, arbitrary typed/shell/URL/hotkey/xy steps, or non-fingerprinted clicks
+        for s in steps:
+            if s.risk >= 2 or s.op in self._DISALLOWED_OPS:
+                return False
+            if s.op == "click_ax" and not s.ax_fingerprint:
+                return False
+        key = _normalize_goal_key(goal, app)
+        existing = self._items.get(key)
+        hits = (existing.hits + 1) if existing else 1
+        self._items[key] = SavedRoutine(
+            goal_key=key,
+            goal_original=goal,
+            app_context=app,
+            steps=steps,
+            hits=hits,
+        )
+        self._save()
+        return True
+
+
+class MacroPlanner:
+    """One-call multi-step planner with strict Byte-Identical Prefix Caching."""
+
+    def __init__(self, config: AirtapConfig, cache_builder: PromptCacheBuilder | None = None):
+        self.config = config
+        self.cache_builder = cache_builder or PromptCacheBuilder()
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=22.0,
+                limits=httpx.Limits(max_keepalive_connections=10, max_connections=20, keepalive_expiry=60.0),
+            )
+        return self._client
+
+    async def close(self) -> None:
+        if self._client and not self._client.is_closed:
+            await self._client.aclose()
+            self._client = None
+
+    def _attach_fingerprints(self, steps: list[MacroStep], snapshot: DesktopSnapshot) -> list[MacroStep]:
+        by_id = {el.id: el for el in snapshot.elements}
+        for s in steps:
+            if s.op == "click_ax" and s.ax_id and not s.ax_fingerprint:
+                node = by_id.get(s.ax_id)
+                if node:
+                    s.ax_fingerprint = node.fingerprint
+        return steps
+
+    def _demo_plan(
+        self,
+        goal: str,
+        snapshot: DesktopSnapshot,
+        touch: TouchPoint | None,
+        prefix_sha256: str,
+    ) -> MacroPlan:
+        g_low = goal.lower()
+        steps: list[MacroStep] = []
+        summary = f"Demo planı hazırlandı: {goal}"
+
+        if touch and touch.resolved_ax_id:
+            steps.append(
+                MacroStep(
+                    op="click_ax",
+                    ax_id=touch.resolved_ax_id,
+                    label=touch.resolved_label or touch.resolved_ax_id,
+                    risk=2 if any(w in (touch.resolved_label or "").lower() for w in ("delete", "comment", "send", "approve")) else 0,
+                    expect=ExpectAssertion(ax_changed=True),
+                )
+            )
+            summary = f'İşaretlediğin "{touch.resolved_label}" elemanına tıklıyorum.'
+        elif any(w in g_low for w in ("delete", "sil")):
+            steps = [
+                MacroStep(op="focus_app", app="Google Chrome", risk=0, expect=ExpectAssertion(front_app="Google Chrome")),
+                MacroStep(op="click_ax", ax_id="#5", label="Delete Branch", risk=2),
+            ]
+            summary = "Dal silme işlemini hazırladım — silmeden önce telefonundan onay isteyeceğim."
+        elif any(w in g_low for w in ("lgtm", "yorum", "comment", "pr")):
+            steps = [
+                MacroStep(op="focus_app", app="Google Chrome", risk=0, expect=ExpectAssertion(front_app="Google Chrome")),
+                MacroStep(op="click_ax", ax_id="#2", label="Write a review comment...", risk=0, expect=ExpectAssertion(ax_changed=True)),
+                MacroStep(op="type", text="LGTM! Ship it.", risk=1),
+                MacroStep(op="click_ax", ax_id="#4", label="Comment", risk=2),
+            ]
+            summary = "Yorum kutusuna 'LGTM! Ship it.' yazıp göndermeden önce onayını alacağım."
+        else:
+            steps = [
+                MacroStep(op="focus_app", app="Google Chrome", risk=0, expect=ExpectAssertion(front_app="Google Chrome")),
+                MacroStep(op="click_ax", ax_id="#1", label="Search repository...", risk=0, expect=ExpectAssertion(ax_changed=True)),
+                MacroStep(op="type", text=goal[:48], enter=True, risk=0),
+                MacroStep(op="say", text="Arama tamamlandı.", risk=0),
+            ]
+            summary = f'"{goal[:40]}" için 4 adımlık tek çağrılı makro çalıştırılıyor.'
+
+        return MacroPlan(
+            goal=goal,
+            summary=summary,
+            steps=self._attach_fingerprints(steps, snapshot),
+            cache_prefix_sha256=prefix_sha256,
+            cache_hit_tokens=1840,
+            prompt_tokens=2030,
+            completion_tokens=96,
+            latency_ms=42,
+            model="demo",
+            cost_usd=0.0,
+        )
+
+    def _resolve_openai_compat(self, spec: str) -> tuple[str, str, str]:
+        provider, _, model_id = spec.partition(":")
+        if provider == "opencode":
+            return OPENCODE_BASE_URL, model_id or "deepseek-v4.1-flash-ultra-fast", self.config.opencode_api_key or ""
+        if provider == "deepseek":
+            return DEEPSEEK_BASE_URL, model_id or "deepseek-chat", self.config.deepseek_api_key or ""
+        if provider == "openrouter":
+            return OPENROUTER_BASE_URL, model_id or "deepseek/deepseek-v4.1-flash:nitro", self.config.openrouter_api_key or ""
+        if provider == "ollama":
+            return "http://127.0.0.1:11434/v1", model_id or "qwen2.5-vl", "ollama"
+        raise PlannerError(f"Unsupported OpenAI-compatible provider: {provider}")
+
+    async def _post_with_retry(self, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        client = self._get_client()
+        for attempt in range(3):
+            try:
+                resp = await client.post(url, headers=headers, json=body)
+                if resp.status_code in (429, 502, 503) and attempt < 2:
+                    delay = 0.5 * (2**attempt)
+                    logger.warning("Planner HTTP %s from %s, retrying in %.2fs", resp.status_code, url, delay)
+                    await asyncio.sleep(delay)
+                    continue
+                if resp.status_code >= 400:
+                    raise PlannerError(f"Provider HTTP {resp.status_code}: {resp.text[:220]}")
+                try:
+                    data = resp.json()
+                except Exception as exc:
+                    raise PlannerError(f"Provider returned non-JSON response: {exc}") from exc
+                if not isinstance(data, dict):
+                    raise PlannerError("Provider JSON root is not an object")
+                return data
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if attempt < 2:
+                    delay = 0.5 * (2**attempt)
+                    logger.warning("Planner network error (%s), retrying in %.2fs", exc, delay)
+                    await asyncio.sleep(delay)
+                    continue
+                raise PlannerError(f"Planner network error: {exc}") from exc
+        raise PlannerError("Planner exhausted retries")
+
+    async def _call_openai_compat(
+        self,
+        *,
+        spec: str,
+        system_prompt: str,
+        user_text: str,
+        webp_b64: str | None,
+        image_mime: str = "image/webp",
+    ) -> tuple[dict[str, Any], int, int, int]:
+        base_url, model_id, api_key = self._resolve_openai_compat(spec)
+        if webp_b64 and _model_supports_vision(spec):
+            user_content: Any = [
+                {"type": "text", "text": user_text},
+                {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{webp_b64}"}},
+            ]
+        else:
+            user_content = user_text
+
+        body = {
+            "model": model_id,
+            "temperature": 0.1,
+            "max_tokens": 2200,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+        }
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        data = await self._post_with_retry(f"{base_url.rstrip('/')}/chat/completions", headers, body)
+        choices = data.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            raise PlannerError("Provider returned empty choices")
+        content = choices[0].get("message", {}).get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise PlannerError("Provider returned empty/non-text content")
+
+        usage = data.get("usage", {})
+        prompt_tokens = int(usage.get("prompt_tokens", 0))
+        completion_tokens = int(usage.get("completion_tokens", 0))
+        cached_tokens = int(usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or usage.get("prompt_cache_hit_tokens", 0))
+        return _extract_json_object(content), prompt_tokens, cached_tokens, completion_tokens
+
+    async def _call_gemini(
+        self,
+        *,
+        model_id: str,
+        system_prompt: str,
+        user_text: str,
+        webp_b64: str | None,
+        image_mime: str = "image/webp",
+        thinking_level: str = "minimal",
+    ) -> tuple[dict[str, Any], int, int, int]:
+        api_key = self.config.gemini_api_key or ""
+        parts: list[dict[str, Any]] = [{"text": user_text}]
+        if webp_b64:
+            parts.append({"inline_data": {"mime_type": image_mime, "data": webp_b64}})
+
+        body = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 2560,
+                "responseMimeType": "application/json",
+                "thinkingConfig": {"thinkingLevel": thinking_level},
+            },
+        }
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+        data = await self._post_with_retry(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            body=body,
+        )
+
+        candidates = data.get("candidates") or []
+        if not candidates or not isinstance(candidates[0], dict):
+            raise PlannerError("Gemini returned no candidates")
+        cand = candidates[0]
+        content_parts = cand.get("content", {}).get("parts") or []
+        text_chunks = [p["text"] for p in content_parts if isinstance(p, dict) and isinstance(p.get("text"), str) and not p.get("thought")]
+        raw_text = "".join(text_chunks).strip()
+        if not raw_text:
+            raise PlannerError(f"Gemini returned empty text (finishReason={cand.get('finishReason')})")
+
+        usage = data.get("usageMetadata", {})
+        prompt_tokens = int(usage.get("promptTokenCount", 0))
+        completion_tokens = int(usage.get("candidatesTokenCount", 0))
+        cached_tokens = int(usage.get("cachedContentTokenCount", 0))
+        return _extract_json_object(raw_text), prompt_tokens, cached_tokens, completion_tokens
+
+    async def _invoke_provider(
+        self,
+        *,
+        spec: str,
+        system_prompt: str,
+        user_text: str,
+        webp_b64: str | None,
+        image_mime: str,
+        thinking_level: str = "minimal",
+    ) -> tuple[dict[str, Any], int, int, int]:
+        if spec.startswith("gemini:"):
+            model_id = spec.split(":", 1)[1]
+            return await self._call_gemini(
+                model_id=model_id,
+                system_prompt=system_prompt,
+                user_text=user_text,
+                webp_b64=webp_b64,
+                image_mime=image_mime,
+                thinking_level=thinking_level,
+            )
+        return await self._call_openai_compat(
+            spec=spec,
+            system_prompt=system_prompt,
+            user_text=user_text,
+            webp_b64=webp_b64,
+            image_mime=image_mime,
+        )
+
+    @staticmethod
+    def _validate_steps(parsed: dict[str, Any]) -> list[MacroStep]:
+        raw_steps = parsed.get("steps", [])
+        if not isinstance(raw_steps, list):
+            raise _SchemaParseError("Planner JSON 'steps' field is not a list")
+        try:
+            return [MacroStep.model_validate(s) for s in raw_steps]
+        except ValidationError as exc:
+            raise _SchemaParseError(f"Step schema validation error: {exc.errors()[:3]}") from exc
+
+    async def plan(
+        self,
+        *,
+        goal: str,
+        snapshot: DesktopSnapshot,
+        touch: TouchPoint | None = None,
+        needs_vision: bool = False,
+        drift_context: str | None = None,
+        turn_history: list[str] | None = None,
+    ) -> MacroPlan:
+        partition = self.cache_builder.build(
+            goal=goal,
+            snapshot=snapshot,
+            touch=touch,
+            drift_context=drift_context,
+            turn_history=turn_history,
+        )
+        spec = self.config.planner_spec
+        if spec == "demo" or self.config.demo_mode:
+            return self._demo_plan(goal, snapshot, touch, partition.prefix_sha256)
+
+        t0 = time.perf_counter()
+        webp = snapshot.frame_webp_b64 if needs_vision else None
+        route_base = RouteInput(
+            goal=goal,
+            fast_spec=spec,
+            smart_spec=self.config.effective_smart_planner_spec,
+            has_drift_context=bool(drift_context),
+            prior_turns=len(turn_history or []),
+            is_schema_repair=False,
+        )
+        route = choose_planner_route(route_base)
+        logger.info(
+            "planner route",
+            extra={"spec": route.spec, "thinking": route.thinking_level, "reason": route.reason},
+        )
+        total_p_tok = 0
+        total_c_tok = 0
+        total_o_tok = 0
+
+        try:
+            try:
+                parsed, p_tok, c_tok, o_tok = await self._invoke_provider(
+                    spec=route.spec,
+                    system_prompt=partition.frozen_system_prompt,
+                    user_text=partition.dynamic_user_message,
+                    webp_b64=webp,
+                    image_mime=snapshot.frame_mime,
+                    thinking_level=route.thinking_level,
+                )
+                total_p_tok += p_tok
+                total_c_tok += c_tok
+                total_o_tok += o_tok
+                steps = self._validate_steps(parsed)
+            except _SchemaParseError as schema_err:
+                logger.warning("Planner schema error (%s), attempting 1 automatic repair retry", schema_err)
+                repair_msg = (
+                    partition.dynamic_user_message
+                    + "\n\nSCHEMA_REPAIR_REQUIRED:\n"
+                    + f"Your previous JSON failed validation: {schema_err}\n"
+                    + f"Return ONLY valid JSON with steps using strictly allowed ops: {_VALID_OPS_SUMMARY}."
+                )
+                route = choose_planner_route(replace(route_base, is_schema_repair=True))
+                parsed, p_tok2, c_tok2, o_tok2 = await self._invoke_provider(
+                    spec=route.spec,
+                    system_prompt=partition.frozen_system_prompt,
+                    user_text=repair_msg,
+                    webp_b64=webp,
+                    image_mime=snapshot.frame_mime,
+                    thinking_level=route.thinking_level,
+                )
+                total_p_tok += p_tok2
+                total_c_tok += c_tok2
+                total_o_tok += o_tok2
+                steps = self._validate_steps(parsed)
+        except PlannerError:
+            raise
+        except Exception as exc:
+            raise PlannerError(f"Unexpected planner failure ({route.spec}): {exc}") from exc
+
+        steps = self._attach_fingerprints(steps, snapshot)
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        cost = estimate_cost_usd(route.spec, total_p_tok, total_c_tok, total_o_tok)
+        done_flag = bool(parsed.get("done", False)) or any(s.op == "done" for s in steps)
+
+        return MacroPlan(
+            goal=goal,
+            summary=str(parsed.get("summary", "")),
+            steps=steps,
+            done=done_flag,
+            cache_prefix_sha256=partition.prefix_sha256,
+            cache_hit_tokens=total_c_tok,
+            prompt_tokens=total_p_tok,
+            completion_tokens=total_o_tok,
+            latency_ms=latency_ms,
+            model=route.spec,
+            cost_usd=cost,
+        )

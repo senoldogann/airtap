@@ -1,0 +1,7 @@
+// Defaults that build without a personal Apple team (simulator, CI).
+// Put your team and bundle id in Local.xcconfig next to this file (git-ignored);
+// start from Local.xcconfig.example. Later definitions win, so Local overrides these.
+PRODUCT_BUNDLE_IDENTIFIER = dev.airtap.ios
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

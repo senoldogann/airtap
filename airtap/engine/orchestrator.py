@@ -1,0 +1,862 @@
+"""End-to-End Sub-Second Agent Orchestrator (Phases 0 -> 5, Hardened)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+from airtap.config import AirtapConfig, estimate_cost_usd
+from airtap.engine.decision import DecisionGate
+from airtap.engine.planner import MacroPlanner, PlannerError, RoutineCache
+from airtap.models import ApprovalRequest, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint
+from airtap.os.executor import ExecutionResult, SpeculativeExecutor
+from airtap.os.perception import AXInspector, ScreenCapture
+
+if TYPE_CHECKING:
+    from airtap.os.native_bridge import NativeDaemonClient
+
+logger = logging.getLogger("airtap.orchestrator")
+
+EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
+ApprovalHandler = Callable[[ApprovalRequest], Awaitable[bool]]
+
+_APP_LAUNCH_ALIASES: dict[str, str] = {
+    "safari": "Safari",
+    "chrome": "Google Chrome",
+    "google chrome": "Google Chrome",
+    "finder": "Finder",
+    "notes": "Notes",
+    "notlar": "Notes",
+    "spotify": "Spotify",
+    "slack": "Slack",
+    "messages": "Messages",
+    "mesajlar": "Messages",
+    "music": "Music",
+    "müzik": "Music",
+    "calendar": "Calendar",
+    "takvim": "Calendar",
+    "mail": "Mail",
+    "cursor": "Cursor",
+    "code": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
+    "vscode": "Visual Studio Code",
+    "whatsapp": "WhatsApp",
+    "telegram": "Telegram",
+    "discord": "Discord",
+    "notion": "Notion",
+    "freeform": "Freeform",
+    "preview": "Preview",
+    "önizleme": "Preview",
+    "pages": "Pages",
+    "keynote": "Keynote",
+    "terminal": "Terminal",
+}
+_VISUAL_OR_DISCOVERY_RE = re.compile(
+    r"(?:çiz|ciz|draw|boya|paint|sketch|tasarla|design|program\s+bul|uygulama\s+bul|"
+    r"find\s+(?:a|an)\s+\w*\s*app|freeform|canvas|tuval|çiçek|cicek|flower|"
+    r"şekil|sekil|diagram|diyagram|resim|ekranda\s+ne|ekranı\s+özet|ekrani\s+ozet|screenshot)",
+    re.I,
+)
+_OPEN_APP_RE = re.compile(
+    r"^(?:open\s+([a-z0-9 ]+)|([a-zçğıöşü0-9 ]+?)(?:['’]?(?:yi|yı|yu|yü|i|ı|u|ü))?\s+(?:aç|ac))$",
+    re.I,
+)
+_DIRECT_CLICK_GOAL_RE = re.compile(
+    r"^(?:click\s+.+|tap\s+.+|buraya\s+tıkla|buna\s+tıkla|tıkla|tikla|bas|seç|sec)$",
+    re.I,
+)
+_MULTI_STEP_CONJUNCTION_RE = re.compile(r"\b(ve|sonra|yaz|ara|and|then|type|search|with)\b", re.I)
+_DIRECT_URL_RE = re.compile(r"^(https?://\S+?)(?:\s+(?:aç|ac|open))?$", re.I)
+
+_INSTANT_HOTKEYS: dict[str, tuple[str, list[str] | None, str | None, int]] = {
+    "yeni sekme": ("Yeni sekme açılıyor.", ["cmd", "t"], None, 0),
+    "yeni sekme aç": ("Yeni sekme açılıyor.", ["cmd", "t"], None, 0),
+    "new tab": ("Opening new tab.", ["cmd", "t"], None, 0),
+    "sekmeyi kapat": ("Sekme kapatılıyor.", ["cmd", "w"], None, 0),
+    "close tab": ("Closing tab.", ["cmd", "w"], None, 0),
+    "yenile": ("Sayfa yenileniyor.", ["cmd", "r"], None, 0),
+    "sayfayı yenile": ("Sayfa yenileniyor.", ["cmd", "r"], None, 0),
+    "reload": ("Reloading page.", ["cmd", "r"], None, 0),
+    "geri git": ("Önceki sayfaya dönülüyor.", ["cmd", "["], None, 0),
+    "ileri git": ("Sonraki sayfaya geçiliyor.", ["cmd", "]"], None, 0),
+    "tam ekran": ("Tam ekran değiştiriliyor.", ["ctrl", "cmd", "f"], None, 0),
+    "tam ekran yap": ("Tam ekran değiştiriliyor.", ["ctrl", "cmd", "f"], None, 0),
+    "oynat": ("Oynat / duraklat.", None, "Space", 0),
+    "duraklat": ("Oynat / duraklat.", None, "Space", 0),
+    "play": ("Play / pause.", None, "Space", 0),
+    "pause": ("Play / pause.", None, "Space", 0),
+    "aşağı kaydır": ("Aşağı kaydırılıyor.", None, None, -7),
+    "scroll down": ("Scrolling down.", None, None, -7),
+    "yukarı kaydır": ("Yukarı kaydırılıyor.", None, None, 7),
+    "scroll up": ("Scrolling up.", None, None, 7),
+}
+
+
+def _try_local_instant_plan(
+    goal: str,
+    snap: DesktopSnapshot,
+    touch: TouchPoint | None,
+) -> MacroPlan | None:
+    """Zero-cloud (~20ms) fast-path for unambiguous touch clicks & safe single-shot commands.
+
+    Note: SpeculativeExecutor STILL runs evaluate_step_risk() against the real AX node,
+    so clicking any Risk-2 button (Delete/Send/Approve) still pauses for phone confirmation.
+    """
+    cleaned = re.sub(r"\s+", " ", goal.strip())
+    low = cleaned.lower()
+
+    # 1. Explicit Phone Touch-to-Click ("Tıkla" button or single-word click)
+    if touch is not None and (not cleaned or (_DIRECT_CLICK_GOAL_RE.match(cleaned) and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned))):
+        if touch.resolved_ax_id:
+            node = next((e for e in snap.elements if e.id == touch.resolved_ax_id), None)
+            label = (node.title if node else touch.resolved_label) or touch.resolved_ax_id
+            fp = node.fingerprint if node else None
+            return MacroPlan(
+                goal=goal,
+                summary=f'"{label}" üzerine anında tıklanıyor.',
+                lane="instant_1click",
+                steps=[MacroStep(op="click_ax", ax_id=touch.resolved_ax_id, ax_fingerprint=fp, label=label, risk=0)],
+                latency_ms=0,
+                model="local-touch-fastpath",
+                cost_usd=0.0,
+            )
+        return MacroPlan(
+            goal=goal,
+            summary=f"({touch.screen_x}, {touch.screen_y}) noktasına tıklanıyor.",
+            lane="instant_1click",
+            steps=[MacroStep(op="click_xy", x=touch.screen_x, y=touch.screen_y, label=touch.resolved_label, risk=0)],
+            latency_ms=0,
+            model="local-touch-fastpath",
+            cost_usd=0.0,
+        )
+
+    if touch is not None or not cleaned:
+        return None
+
+    # 2. Safe single-shot hotkeys / media / scroll
+    hk = _INSTANT_HOTKEYS.get(low)
+    if hk is not None:
+        summary, keys, key_name, dy = hk
+        if keys:
+            step = MacroStep(op="hotkey", keys=keys, label="+".join(keys), risk=0)
+        elif key_name:
+            step = MacroStep(op="key", name=key_name, label=key_name, risk=0)
+        else:
+            step = MacroStep(op="scroll", dx=0, dy=dy, label="scroll", risk=0)
+        return MacroPlan(
+            goal=goal,
+            summary=summary,
+            lane="instant_1click",
+            steps=[step],
+            latency_ms=0,
+            model="local-shortcut-0ms",
+            cost_usd=0.0,
+        )
+
+    # 3. Direct safe http(s) URL open
+    m_url = _DIRECT_URL_RE.match(cleaned)
+    if m_url:
+        url = m_url.group(1)
+        return MacroPlan(
+            goal=goal,
+            summary=f"{url} açılıyor.",
+            lane="instant_1click",
+            steps=[MacroStep(op="open_url", url=url, label=url, risk=0)],
+            latency_ms=0,
+            model="local-shortcut-0ms",
+            cost_usd=0.0,
+        )
+
+    # 4. Safe known macOS app focus ("Safari'yi aç", "Open Chrome", etc.)
+    m_app = _OPEN_APP_RE.match(cleaned)
+    if m_app and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned):
+        raw_app = (m_app.group(1) or m_app.group(2) or "").strip().lower()
+        canonical = _APP_LAUNCH_ALIASES.get(raw_app)
+        if canonical:
+            return MacroPlan(
+                goal=goal,
+                summary=f"{canonical} açılıyor.",
+                lane="instant_1click",
+                steps=[MacroStep(op="focus_app", app=canonical, label=canonical, risk=0)],
+                latency_ms=0,
+                model="local-shortcut-0ms",
+                cost_usd=0.0,
+            )
+
+    return None
+
+
+async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
+    """Cancel a speculative planner call whose result is no longer wanted.
+
+    A planner error on a discarded plan is logged, not raised: nothing consumes that plan.
+    """
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not task.cancelled():
+            raise
+    except PlannerError as exc:
+        logger.warning("discarded speculative plan failed", extra={"error": str(exc)})
+
+
+class AgentOrchestrator:
+    """Runs the 5-phase architecture with daemon perception, per-goal abort, and zero silent drops."""
+
+    def __init__(
+        self,
+        config: AirtapConfig,
+        screen: ScreenCapture,
+        inspector: AXInspector,
+        decider: DecisionGate,
+        planner: MacroPlanner,
+        executor: SpeculativeExecutor,
+        routine_cache: RoutineCache | None = None,
+        daemon: NativeDaemonClient | None = None,
+    ):
+        self.config = config
+        self.screen = screen
+        self.inspector = inspector
+        self.decider = decider
+        self.planner = planner
+        self.executor = executor
+        self.routine_cache = routine_cache or RoutineCache(config.data_dir / "routines.json")
+        self.daemon = daemon
+        self._current_abort: asyncio.Event | None = None
+        self._active_lock = asyncio.Lock()
+        self._apps_cache: tuple[float, list[str], list[str]] | None = None
+
+    def abort(self) -> None:
+        if self._current_abort is not None:
+            self._current_abort.set()
+        self.executor.terminate_active_process()
+
+    async def _attach_installed_apps(self, snap: DesktopSnapshot) -> None:
+        if self.config.demo_mode or self.daemon is None:
+            return
+        now = time.monotonic()
+        if self._apps_cache is None or (now - self._apps_cache[0]) > 60.0:
+            try:
+                res = await self.daemon.list_apps()
+                if res.get("ok"):
+                    installed = [str(a) for a in (res.get("installed") or []) if isinstance(a, str)]
+                    running: list[str] = []
+                    for r in res.get("running") or []:
+                        if isinstance(r, str):
+                            running.append(r)
+                        elif isinstance(r, dict) and r.get("name"):
+                            running.append(str(r["name"]))
+                    self._apps_cache = (now, installed, running)
+            except Exception as exc:
+                logger.debug("list_apps cache refresh failed: %s", exc)
+                return
+        if self._apps_cache is not None:
+            _, installed, running = self._apps_cache
+            snap.installed_apps = installed
+            snap.running_apps = running
+
+    async def _planner_snapshot(self, snap: DesktopSnapshot, want_vision: bool) -> DesktopSnapshot:
+        """What the planner sees: OCR text when the AX tree is nearly empty, plus the frame.
+
+        Runs while the reflex is in flight, so ``snap`` (which the reflex reads) is never
+        modified; the frame capture and the OCR pass run concurrently.
+        """
+        if not want_vision:
+            return snap
+        framed = snap.model_copy()
+        frame_task: asyncio.Task[None] | None = (
+            None if framed.frame_webp_b64 else asyncio.create_task(self._attach_visual_frame(framed, fresh=True))
+        )
+        if len(snap.elements) >= 5:
+            if frame_task is not None:
+                await frame_task
+            return framed
+        ocr_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=True)
+        if frame_task is not None:
+            await frame_task
+        ocr_snap.installed_apps = snap.installed_apps
+        ocr_snap.running_apps = snap.running_apps
+        ocr_snap.frame_webp_b64, ocr_snap.frame_mime = framed.frame_webp_b64, framed.frame_mime
+        return ocr_snap
+
+    async def _attach_visual_frame(
+        self,
+        snap: DesktopSnapshot,
+        *,
+        fresh: bool = False,
+        bypass_cache: bool = False,
+    ) -> None:
+        # Privacy: NEVER send screenshots while a password/secure field is in the snapshot
+        if any(el.role == "AXSecureTextField" for el in snap.elements):
+            snap.frame_webp_b64 = None
+            return
+        if not bypass_cache:
+            max_age = 0.45 if fresh else 1.5
+            cached = self.screen.get_cached_frame_b64(max_age_s=max_age)
+            if cached is not None:
+                snap.frame_webp_b64, snap.frame_mime = cached
+                return
+        if self.config.demo_mode:
+            return
+        if self.daemon is not None:
+            try:
+                shot = await self.daemon.screenshot(max_width=1024, quality=64)
+                img_b64 = shot.get("b64") or shot.get("jpeg_b64")
+                if shot.get("ok") and img_b64:
+                    snap.frame_webp_b64 = str(img_b64)
+                    snap.frame_mime = str(shot.get("mime") or "image/jpeg")
+                    return
+            except Exception as exc:
+                logger.debug("daemon.screenshot failed, falling back to ScreenCapture: %s", exc)
+        snap.frame_webp_b64, snap.frame_mime = await asyncio.to_thread(self.screen.capture_image_b64)
+
+    async def _checkpoint_and_replan(
+        self,
+        *,
+        goal: str,
+        before_snap: DesktopSnapshot,
+        plan: MacroPlan,
+        exec_res: ExecutionResult,
+        reflex_risk: RiskLevel,
+        abort_ev: asyncio.Event,
+        touch: TouchPoint | None,
+        run_dry: bool,
+        emit: EventEmitter,
+        request_approval: ApprovalHandler,
+    ) -> tuple[str, bool, float]:
+        if exec_res.aborted:
+            return "aborted", False, 0.0
+        if exec_res.denied_by_user:
+            return "denied", False, 0.0
+        if run_dry and not exec_res.drifted:
+            return "dry_run_done", False, 0.0
+        # Fast-path & clean single-step deterministic actions finish immediately without a redundant cloud checkpoint
+        if not exec_res.drifted and (
+            plan.lane == "instant_1click"
+            or (len(plan.steps) == 1 and plan.steps[0].op in ("focus_app", "open_url", "hotkey", "key", "scroll", "say"))
+        ):
+            return "completed", False, 0.0
+
+        extra_cost = 0.0
+        after_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
+        await self._attach_visual_frame(after_snap)
+
+        summary_msg = (
+            f"Drifted after {exec_res.completed_steps}/{exec_res.total_steps}: {exec_res.drift_reason}"
+            if exec_res.drifted
+            else f"Completed {exec_res.completed_steps}/{exec_res.total_steps} steps"
+        )
+        chk = await self.decider.checkpoint(goal, before_snap, after_snap, summary_msg)
+        chk_cost = estimate_cost_usd(chk.provider, chk.input_tokens, 0, 0)
+        extra_cost += chk_cost
+        await emit(
+            "telemetry",
+            {"phase": "checkpoint", "latency_ms": chk.latency_ms, "cache_hit_pct": 0.0, "model": chk.provider, "cost_usd": chk_cost},
+        )
+
+        if chk.blocked_by_modal and not exec_res.drifted:
+            await emit("assistant_say", {"text": "Beklenmeyen bir pencere/diyalog belirdi, kontrol ediyorum.", "audio_b64": None})
+
+        if (exec_res.drifted or chk.needs_replan or chk.blocked_by_modal) and not abort_ev.is_set():
+            if len(after_snap.elements) < 5:
+                after_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=True)
+                await self._attach_visual_frame(after_snap)
+
+            replan = await self.planner.plan(
+                goal=goal,
+                snapshot=after_snap,
+                needs_vision=True,
+                drift_context=exec_res.drift_reason or ("Blocking modal detected" if chk.blocked_by_modal else "Incomplete goal"),
+            )
+            extra_cost += replan.cost_usd
+
+            await emit(
+                "plan_started",
+                {
+                    "plan_id": replan.plan_id,
+                    "goal": replan.goal,
+                    "summary": replan.summary,
+                    "lane": "replan",
+                    "steps": [
+                        {"id": s.id, "op": s.op, "label": s.label or s.app or s.url or s.text or s.op, "risk": s.risk} for s in replan.steps
+                    ],
+                },
+            )
+
+            async def on_replan_step(step: MacroStep, status: str, detail: str, duration_ms: int) -> None:
+                await emit(
+                    "step_update",
+                    {"plan_id": replan.plan_id, "step_id": step.id, "status": status, "detail": detail, "duration_ms": duration_ms},
+                )
+
+            exec_res2 = await self.executor.execute_plan(
+                replan,
+                after_snap,
+                reflex_risk=reflex_risk,
+                abort_event=abort_ev,
+                on_step=on_replan_step,
+                on_approval=request_approval,
+            )
+            if exec_res2.aborted:
+                return "aborted", False, extra_cost
+            if exec_res2.denied_by_user:
+                return "denied", False, extra_cost
+            if exec_res2.drifted:
+                return "failed", False, extra_cost
+            return ("dry_run_done" if run_dry else "completed"), False, extra_cost
+
+        if exec_res.drifted:
+            return "failed", False, extra_cost
+
+        saved = False
+        if (
+            chk.goal_done
+            and chk.goal_done_confidence >= 0.90
+            and chk.provider == self.config.decider_model
+            and not run_dry
+            and not self.config.demo_mode
+            and len(plan.steps) >= 2
+            and not touch
+        ):
+            saved = self.routine_cache.store(goal, before_snap.front_app, plan.steps)
+
+        return ("dry_run_done" if run_dry else "completed"), saved, extra_cost
+
+    async def handle_goal(
+        self,
+        *,
+        goal: str,
+        touch: TouchPoint | None = None,
+        emit: EventEmitter,
+        request_approval: ApprovalHandler,
+    ) -> dict[str, Any]:
+        async with self._active_lock:
+            abort_ev = asyncio.Event()
+            self._current_abort = abort_ev
+            t0 = time.perf_counter()
+            total_cost = 0.0
+            run_dry = self.executor.dry_run or self.inspector.demo_mode
+            plan_id = ""
+
+            try:
+                await emit("run_accepted", {"goal": goal})
+
+                # Fast ~15-30ms snapshot (always attach cached installed/running apps so ANY novel goal sees the full Mac!)
+                is_visual_goal = bool(_VISUAL_OR_DISCOVERY_RE.search(goal))
+                snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
+                await self._attach_installed_apps(snap)
+                # Up front, only the reflex needs a frame (it attaches one below 3 AX elements);
+                # vision planning captures its frame while the reflex is already in flight.
+                if is_visual_goal or len(snap.elements) < 3:
+                    await self._attach_visual_frame(snap, fresh=is_visual_goal)
+
+                if touch is not None:
+                    fresh_touch = self.inspector.resolve_touch(touch.x_norm, touch.y_norm, snap, touch.bbox_norm)
+                    if touch.resolved_label and fresh_touch.resolved_label and touch.resolved_label != fresh_touch.resolved_label:
+                        await emit(
+                            "assistant_say",
+                            {"text": f"Hedef değişti: {touch.resolved_label} → {fresh_touch.resolved_label}", "audio_b64": None},
+                        )
+                    touch = fresh_touch
+
+                # 0a. Zero-cloud (~20ms) local fast-path for direct touch clicks & safe single-shot shortcuts
+                local_fast = _try_local_instant_plan(goal, snap, touch)
+                # 0b. Self-Compiled $0 Routine Cache lookup (live non-touch only)
+                cached_routine = (
+                    None
+                    if (local_fast is not None or touch or self.config.demo_mode or run_dry)
+                    else self.routine_cache.lookup(goal, snap.front_app)
+                )
+                if local_fast is not None:
+                    plan = local_fast
+                    reflex_risk: RiskLevel = 0
+                    await emit(
+                        "telemetry",
+                        {"phase": "reflex", "latency_ms": 1, "cache_hit_pct": 100.0, "model": plan.model, "cost_usd": 0.0},
+                    )
+                elif cached_routine is not None:
+                    plan = MacroPlan(
+                        goal=goal,
+                        summary=f"Kayıtlı rutin ($0 · {cached_routine.hits}. kullanım)",
+                        lane="macro_plan",
+                        steps=cached_routine.steps,
+                        model="routine-cache-$0",
+                        latency_ms=1,
+                        cost_usd=0.0,
+                    )
+                    reflex_risk = 0
+                    await emit(
+                        "telemetry",
+                        {"phase": "cache", "latency_ms": 1, "cache_hit_pct": 100.0, "model": "routine-cache-$0", "cost_usd": 0.0},
+                    )
+                else:
+                    # 1. Reflex gate and planner run in PARALLEL. The planner starts speculatively
+                    # with the vision choice made from the snapshot alone; the reflex (~200ms) can
+                    # still cancel it (fast-path / clarify / abort) or force a vision re-plan.
+                    # canvas_bounds is not a vision signal: the daemon reports the largest scroll/web
+                    # area, which nearly every window has. A frame costs ~300ms of planner latency.
+                    speculative_vision = is_visual_goal or len(snap.elements) < 8
+                    reflex_snap = snap
+                    reflex_task: asyncio.Task[ReflexDecision] = asyncio.create_task(self.decider.reflex(goal, reflex_snap, touch))
+                    try:
+                        plan_snap = await self._planner_snapshot(snap, speculative_vision)
+                        plan_task: asyncio.Task[MacroPlan] = asyncio.create_task(
+                            self.planner.plan(goal=goal, snapshot=plan_snap, touch=touch, needs_vision=speculative_vision)
+                        )
+                    except BaseException:
+                        reflex_task.cancel()
+                        raise
+                    try:
+                        reflex = await reflex_task
+                    except BaseException:
+                        await _discard_plan_task(plan_task)
+                        raise
+                    reflex_risk = reflex.risk
+                    d2_cost = estimate_cost_usd(reflex.provider, reflex.input_tokens, 0, 0)
+                    total_cost += d2_cost
+                    await emit(
+                        "telemetry",
+                        {
+                            "phase": "reflex",
+                            "latency_ms": reflex.latency_ms,
+                            "cache_hit_pct": 0.0,
+                            "model": reflex.provider,
+                            "cost_usd": d2_cost,
+                            "lane": reflex.lane,
+                            "risk": reflex.risk,
+                        },
+                    )
+
+                    if abort_ev.is_set():
+                        await _discard_plan_task(plan_task)
+                        await emit(
+                            "run_finished",
+                            {
+                                "plan_id": "",
+                                "status": "aborted",
+                                "total_ms": int((time.perf_counter() - t0) * 1000),
+                                "total_cost_usd": round(total_cost, 6),
+                                "saved_routine": False,
+                            },
+                        )
+                        return {"status": "aborted"}
+
+                    if reflex.lane == "clarify_user" and not is_visual_goal:
+                        await _discard_plan_task(plan_task)
+                        msg = "İsteğini tam netleştiremedim — hangi uygulama veya buton üzerinde işlem yapayım?"
+                        await emit("assistant_say", {"text": msg, "audio_b64": None})
+                        await emit(
+                            "run_finished",
+                            {
+                                "plan_id": "",
+                                "status": "needs_clarification",
+                                "total_ms": int((time.perf_counter() - t0) * 1000),
+                                "total_cost_usd": round(total_cost, 6),
+                                "saved_routine": False,
+                            },
+                        )
+                        return {"status": "needs_clarification"}
+
+                    if reflex.is_fast_path and not is_visual_goal:
+                        await _discard_plan_task(plan_task)
+                        # The reflex chose an id from the snapshot it was shown.
+                        target_node = next((e for e in reflex_snap.elements if e.id == reflex.instant_target), None)
+                        label = target_node.title if target_node else reflex.instant_target
+                        fp = target_node.fingerprint if target_node else None
+                        plan = MacroPlan(
+                            goal=goal,
+                            summary=f'Fast-Path: "{label}" üzerine anında tıklanıyor.',
+                            lane="instant_1click",
+                            steps=[
+                                MacroStep(
+                                    op="click_ax",
+                                    ax_id=reflex.instant_target,
+                                    ax_fingerprint=fp,
+                                    label=label,
+                                    risk=reflex.risk,
+                                )
+                            ],
+                            latency_ms=0,
+                            model=f"{reflex.provider} (fast-path)",
+                            cost_usd=0.0,
+                        )
+                    else:
+                        snap = plan_snap
+                        if reflex.needs_vision and not speculative_vision:
+                            # The reflex saw something the snapshot heuristic missed: re-plan with the frame.
+                            await _discard_plan_task(plan_task)
+                            if not snap.frame_webp_b64:
+                                await self._attach_visual_frame(snap, fresh=True)
+                            plan_task = asyncio.create_task(self.planner.plan(goal=goal, snapshot=snap, touch=touch, needs_vision=True))
+                        plan = await plan_task
+                        plan.lane = reflex.lane if reflex.lane != "clarify_user" else "macro_plan"
+                        total_cost += plan.cost_usd
+                        await emit(
+                            "telemetry",
+                            {
+                                "phase": "plan",
+                                "latency_ms": plan.latency_ms,
+                                "cache_hit_pct": plan.cache_hit_pct,
+                                "model": plan.model,
+                                "cost_usd": plan.cost_usd,
+                                "prefix_sha": plan.cache_prefix_sha256[:8],
+                            },
+                        )
+
+                # Multi-turn Observe -> Act -> Verify loop (up to 10 turns, strict anti-loop guard, instant abort)
+                max_turns = 10
+                turn_history: list[str] = []
+                seen_turn_sigs: set[str] = set()
+                launched_targets: set[str] = set()
+                current_plan = plan
+                current_snap = snap
+                first_snap = snap
+                final_status = "completed"
+                saved_routine = False
+                ran_multi_turn = False
+
+                def _plan_signature(p: MacroPlan) -> str:
+                    def _step_sig(s: MacroStep) -> str:
+                        target = (
+                            s.app or s.url or "+".join(s.keys or []) or s.ax_id or s.name or s.prompt or s.text or s.command or ""
+                        ).lower()[:60]
+                        coords = [s.x, s.y, s.x2, s.y2] + [c for pt in (s.points or []) for c in pt[:2]]
+                        geo = ",".join(f"{c:.2f}" for c in coords if c is not None)
+                        return f"{s.op}:{target}:{hash(geo) if geo else ''}"
+
+                    return "|".join(_step_sig(s) for s in p.steps if s.op not in ("observe", "say", "wait_ui"))
+
+                for turn in range(max_turns):
+                    sig = _plan_signature(current_plan)
+                    if sig:
+                        seen_turn_sigs.add(sig)
+                    for s in current_plan.steps:
+                        if s.op in ("launch_app", "focus_app") and s.app:
+                            launched_targets.add(s.app.strip().lower())
+                        elif s.op == "open_url" and s.url:
+                            launched_targets.add(s.url.strip().lower())
+
+                    plan_id = current_plan.plan_id
+                    await emit(
+                        "plan_started",
+                        {
+                            "plan_id": current_plan.plan_id,
+                            "goal": current_plan.goal,
+                            "summary": current_plan.summary,
+                            "lane": current_plan.lane,
+                            "steps": [
+                                {"id": s.id, "op": s.op, "label": s.label or s.app or s.url or s.text or s.op, "risk": s.risk}
+                                for s in current_plan.steps
+                            ],
+                        },
+                    )
+                    if current_plan.summary:
+                        await emit("assistant_say", {"text": current_plan.summary, "audio_b64": None})
+
+                    active_pid = current_plan.plan_id
+
+                    async def on_step(step: MacroStep, status: str, detail: str, duration_ms: int, _pid: str = active_pid) -> None:
+                        if step.op == "say" and status == "done" and step.text:
+                            await emit("assistant_say", {"text": step.text, "audio_b64": None})
+                        await emit(
+                            "step_update",
+                            {
+                                "plan_id": _pid,
+                                "step_id": step.id,
+                                "status": status,
+                                "detail": detail,
+                                "duration_ms": duration_ms,
+                            },
+                        )
+
+                    exec_res = await self.executor.execute_plan(
+                        current_plan,
+                        current_snap,
+                        reflex_risk=reflex_risk,
+                        abort_event=abort_ev,
+                        on_step=on_step,
+                        on_approval=request_approval,
+                    )
+
+                    if exec_res.step_logs:
+                        turn_history.append(f"Turn {turn + 1} ({current_plan.summary[:80]}): " + "; ".join(exec_res.step_logs[-10:]))
+                    else:
+                        turn_history.append(
+                            f"Turn {turn + 1}: completed {exec_res.completed_steps}/{exec_res.total_steps}"
+                            + (f" (drift: {exec_res.drift_reason})" if exec_res.drifted else "")
+                        )
+
+                    if exec_res.aborted or abort_ev.is_set():
+                        final_status = "aborted"
+                        break
+                    if exec_res.denied_by_user:
+                        final_status = "denied"
+                        break
+                    if run_dry and not exec_res.drifted:
+                        final_status = "dry_run_done"
+                        break
+                    if (exec_res.done_requested or current_plan.done) and not exec_res.drifted:
+                        final_status = "completed"
+                        break
+
+                    has_observe_or_discovery = any(s.op in ("observe", "list_apps", "launch_app", "open_url") for s in current_plan.steps)
+                    should_continue = (
+                        not self.config.demo_mode
+                        and not run_dry
+                        and (turn + 1) < max_turns
+                        and (
+                            (
+                                has_observe_or_discovery
+                                and (is_visual_goal or any(s.op in ("observe", "list_apps", "launch_app") for s in current_plan.steps))
+                            )
+                            or ran_multi_turn
+                            or (is_visual_goal and not any(s.op == "say" for s in current_plan.steps))
+                        )
+                    )
+
+                    if not should_continue:
+                        final_status, saved_routine, chk_cost = await self._checkpoint_and_replan(
+                            goal=goal,
+                            before_snap=first_snap,
+                            plan=current_plan,
+                            exec_res=exec_res,
+                            reflex_risk=reflex_risk,
+                            abort_ev=abort_ev,
+                            touch=touch,
+                            run_dry=run_dry,
+                            emit=emit,
+                            request_approval=request_approval,
+                        )
+                        total_cost += chk_cost
+                        break
+
+                    # Next visual observe -> act turn: wait for page/app render & bypass stale stream cache!
+                    ran_multi_turn = True
+                    opened_something = any(s.op in ("open_url", "launch_app") for s in current_plan.steps)
+                    await asyncio.sleep(1.0 if opened_something else 0.20)
+                    if abort_ev.is_set():
+                        final_status = "aborted"
+                        break
+
+                    next_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
+                    await self._attach_installed_apps(next_snap)
+                    await self._attach_visual_frame(next_snap, fresh=True, bypass_cache=True)
+                    current_snap = next_snap
+
+                    drift_hint = exec_res.drift_reason if exec_res.drifted else None
+                    if launched_targets:
+                        guard_note = (
+                            f"ALREADY_OPENED={sorted(launched_targets)}. "
+                            "DO NOT call launch_app, focus_app, open_url, or cmd+n again for already-opened apps/URLs; "
+                            "act directly on the current visible canvas/window and finish with done=true."
+                        )
+                        drift_hint = f"{drift_hint} | {guard_note}" if drift_hint else guard_note
+
+                    next_plan = await self.planner.plan(
+                        goal=goal,
+                        snapshot=current_snap,
+                        needs_vision=True,
+                        drift_context=drift_hint,
+                        turn_history=turn_history,
+                    )
+                    next_sig = _plan_signature(next_plan)
+                    if next_sig and next_sig in seen_turn_sigs:
+                        # Hard anti-loop breaker: model repeated exact same action -> ask once more with strict correction
+                        logger.warning("Anti-loop guard caught repeated plan signature '%s'; forcing new action", next_sig)
+                        next_plan = await self.planner.plan(
+                            goal=goal,
+                            snapshot=current_snap,
+                            needs_vision=True,
+                            drift_context=(
+                                f"LOOP_DETECTED: You just repeated '{next_sig}'. "
+                                "STOP reopening the app or creating new windows! "
+                                "Either act directly on the visible canvas/window now (for drawings: key '7' then one sketch_image step), "
+                                "or try a genuinely different approach, or return done=true."
+                            ),
+                            turn_history=turn_history,
+                        )
+                        if _plan_signature(next_plan) in seen_turn_sigs:
+                            await emit(
+                                "assistant_say",
+                                {"text": "Aynı adım tekrarlandığı için döngüyü durdurdum.", "audio_b64": None},
+                            )
+                            final_status = "completed"
+                            break
+
+                    current_plan = next_plan
+                    current_plan.lane = f"turn_{turn + 2}"
+                    total_cost += current_plan.cost_usd
+                    await emit(
+                        "telemetry",
+                        {
+                            "phase": "plan",
+                            "latency_ms": current_plan.latency_ms,
+                            "cache_hit_pct": current_plan.cache_hit_pct,
+                            "model": current_plan.model,
+                            "cost_usd": current_plan.cost_usd,
+                            "prefix_sha": current_plan.cache_prefix_sha256[:8],
+                        },
+                    )
+                    if not current_plan.steps:
+                        final_status = "completed"
+                        break
+
+                total_ms = int((time.perf_counter() - t0) * 1000)
+                await emit(
+                    "run_finished",
+                    {
+                        "plan_id": plan_id,
+                        "status": final_status,
+                        "total_ms": total_ms,
+                        "total_cost_usd": round(total_cost, 6),
+                        "saved_routine": saved_routine,
+                    },
+                )
+                return {
+                    "status": final_status,
+                    "plan_id": plan_id,
+                    "total_ms": total_ms,
+                    "total_cost_usd": round(total_cost, 6),
+                }
+
+            except PlannerError as exc:
+                err_msg = f"Planlayıcı hatası ({self.config.planner_spec}): {exc}"
+                logger.error(err_msg)
+                await emit("assistant_say", {"text": err_msg, "audio_b64": None})
+                await emit(
+                    "run_finished",
+                    {
+                        "plan_id": plan_id,
+                        "status": "failed",
+                        "error": err_msg,
+                        "total_ms": int((time.perf_counter() - t0) * 1000),
+                        "total_cost_usd": round(total_cost, 6),
+                        "saved_routine": False,
+                    },
+                )
+                return {"status": "failed", "error": err_msg}
+
+            except Exception as exc:
+                err_msg = f"Beklenmeyen hata ({exc.__class__.__name__}): {exc}"
+                logger.exception("Unhandled orchestrator error")
+                await emit("assistant_say", {"text": err_msg, "audio_b64": None})
+                await emit(
+                    "run_finished",
+                    {
+                        "plan_id": plan_id,
+                        "status": "failed",
+                        "error": err_msg,
+                        "total_ms": int((time.perf_counter() - t0) * 1000),
+                        "total_cost_usd": round(total_cost, 6),
+                        "saved_routine": False,
+                    },
+                )
+                return {"status": "failed", "error": err_msg}
+            finally:
+                if self._current_abort is abort_ev:
+                    self._current_abort = None

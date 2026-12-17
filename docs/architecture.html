@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sub-Second Hibrit Ajan Algoritması</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground);
+    line-height: 1.45;
+    font-size: 13px;
+  }
+
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+  }
+
+  /* KPI Strip */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+  }
+  .kpi-val {
+    font-size: 18px;
+    font-weight: 700;
+    margin-top: 3px;
+    font-family: var(--font-mono, monospace);
+    color: var(--foreground);
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-top: 2px;
+  }
+  .c1 { color: var(--chart-1, var(--primary)); }
+  .c2 { color: var(--chart-2, var(--success)); }
+  .c3 { color: var(--chart-3, var(--info)); }
+  .c4 { color: var(--chart-4, var(--warning)); }
+
+  /* Panels */
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+  }
+  .panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .panel-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--foreground);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .badge {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: var(--font-mono, monospace);
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+  }
+  .badge-accent {
+    background: var(--accent-surface, var(--secondary));
+    color: var(--accent-foreground, var(--primary));
+    border-color: transparent;
+  }
+  .badge-warn {
+    background: var(--warning-surface, var(--secondary));
+    color: var(--warning-foreground, var(--warning));
+    border-color: transparent;
+  }
+  .badge-danger {
+    background: var(--destructive-surface, var(--secondary));
+    color: var(--destructive-foreground, var(--destructive));
+    border-color: transparent;
+  }
+
+  /* SVG Diagram container */
+  .svg-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  svg.arch {
+    width: 100%;
+    min-width: 620px;
+    height: auto;
+    display: block;
+  }
+  .node-rect {
+    fill: var(--background);
+    stroke: var(--border);
+    stroke-width: 1.4;
+    rx: 10;
+  }
+  .node-accent {
+    fill: var(--accent-surface, var(--secondary));
+    stroke: var(--primary);
+    stroke-width: 1.6;
+    rx: 10;
+  }
+  .node-warn {
+    fill: var(--warning-surface, var(--secondary));
+    stroke: var(--warning);
+    stroke-width: 1.5;
+    rx: 10;
+  }
+  .node-danger {
+    fill: var(--destructive-surface, var(--secondary));
+    stroke: var(--destructive);
+    stroke-width: 1.5;
+    rx: 10;
+  }
+  .node-title {
+    fill: var(--foreground);
+    font-size: 12.5px;
+    font-weight: 700;
+    font-family: var(--font-sans, sans-serif);
+  }
+  .node-sub {
+    fill: var(--muted-foreground);
+    font-size: 10.5px;
+    font-family: var(--font-sans, sans-serif);
+  }
+  .node-mono {
+    fill: var(--primary);
+    font-size: 10px;
+    font-weight: 600;
+    font-family: var(--font-mono, monospace);
+  }
+  .edge {
+    fill: none;
+    stroke: var(--muted-foreground);
+    stroke-width: 1.5;
+  }
+  .edge-fast {
+    fill: none;
+    stroke: var(--chart-2, var(--success));
+    stroke-width: 2;
+  }
+  .edge-primary {
+    fill: none;
+    stroke: var(--primary);
+    stroke-width: 1.8;
+  }
+  .edge-warn {
+    fill: none;
+    stroke: var(--warning);
+    stroke-width: 1.6;
+    stroke-dasharray: 4 3;
+  }
+  .edge-label {
+    fill: var(--muted-foreground);
+    font-size: 9.8px;
+    font-weight: 600;
+    font-family: var(--font-mono, monospace);
+  }
+
+  /* Interactive Timeline Race */
+  .tabs {
+    display: inline-flex;
+    background: var(--secondary);
+    padding: 3px;
+    border-radius: 8px;
+    gap: 3px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s ease;
+  }
+  .tab-btn.active {
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+  }
+
+  .race-box {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .race-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .race-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .race-name { font-weight: 700; }
+  .race-stats {
+    font-family: var(--font-mono, monospace);
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .bar-track {
+    width: 100%;
+    height: 26px;
+    background: var(--secondary);
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    border: 1px solid var(--border);
+  }
+  .seg {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-mono, monospace);
+    color: #fff;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.55);
+    white-space: nowrap;
+    overflow: hidden;
+    padding: 0 4px;
+    border-right: 1px solid rgba(255,255,255,0.22);
+  }
+  .seg-1 { background: var(--chart-1, #3b82f6); }
+  .seg-2 { background: var(--chart-2, #10b981); }
+  .seg-3 { background: var(--chart-3, #8b5cf6); }
+  .seg-4 { background: var(--chart-4, #f59e0b); }
+  .seg-5 { background: var(--chart-5, #ef4444); }
+
+  .step-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 4px;
+  }
+  @media (max-width: 560px) {
+    .step-list { grid-template-columns: 1fr; }
+  }
+  .step-item {
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 11px;
+    display: flex;
+    gap: 9px;
+    align-items: flex-start;
+  }
+  .step-num {
+    min-width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--secondary);
+    color: var(--foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 1px;
+  }
+  .step-body { font-size: 11.5px; }
+  .step-body strong { display: block; color: var(--foreground); margin-bottom: 2px; }
+  .step-body span { color: var(--muted-foreground); }
+
+  /* Cache Bar */
+  .cache-bar {
+    display: flex;
+    width: 100%;
+    height: 36px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    margin: 6px 0 10px;
+  }
+  .cache-frozen {
+    width: 88%;
+    background: var(--chart-2, #10b981);
+    color: #07130e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 11.5px;
+    font-family: var(--font-mono, monospace);
+    padding: 0 8px;
+  }
+  .cache-delta {
+    width: 12%;
+    background: var(--chart-4, #f59e0b);
+    color: #1a1103;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 11px;
+    font-family: var(--font-mono, monospace);
+  }
+  .cache-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 560px) {
+    .cache-grid { grid-template-columns: 1fr; }
+  }
+  .mini-card {
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .mini-card h4 {
+    font-size: 11.5px;
+    font-weight: 700;
+    margin-bottom: 4px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .mini-card p {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .code-pill {
+    font-family: var(--font-mono, monospace);
+    font-size: 10.5px;
+    background: var(--code-background, var(--secondary));
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--foreground);
+  }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <!-- 1. KPI Strip -->
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">Refleks Karar</div>
+      <div class="kpi-val c2">~150 ms</div>
+      <div class="kpi-sub">Gemini Decision 2 · $0 out</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Makro Planlama</div>
+      <div class="kpi-val c1">1 → 6 adım</div>
+      <div class="kpi-sub">Tek çağrıda toplu batch</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Prompt Cache</div>
+      <div class="kpi-val c4">%88–92 Hit</div>
+      <div class="kpi-sub">$0.003/1M (DeepSeek V4.1)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Canlı Ses + Video</div>
+      <div class="kpi-val c3">Gemini Live</div>
+      <div class="kpi-sub">AI Studio Ücretsiz Tier</div>
+    </div>
+  </div>
+
+  <!-- 2. Main Algorithm Flowchart -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Uçtan Uca Hibrit Algoritma Akışı (Telefondan Canlı Kontrol)</div>
+      <span class="badge badge-accent">Decision 2 + Batch Macro + Cache + Live</span>
+    </div>
+    <div class="svg-wrap">
+      <svg class="arch" viewBox="0 0 700 455" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--muted-foreground)" />
+          </marker>
+          <marker id="arr-fast" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--chart-2, #10b981)" />
+          </marker>
+          <marker id="arr-pri" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--primary)" />
+          </marker>
+          <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--warning)" />
+          </marker>
+        </defs>
+
+        <!-- Row 1: Phone PWA -> Gemini Live -->
+        <rect class="node-rect" x="14" y="14" width="205" height="78" />
+        <text class="node-mono" x="26" y="32">0. TELEFON (PWA · QR İLE)</text>
+        <text class="node-title" x="26" y="50">Canlı Ekran + Ses + Dokun</text>
+        <text class="node-sub" x="26" y="67">WebRTC 30fps · PCM Ses Akışı</text>
+        <text class="node-sub" x="26" y="81">Touch-to-Point (x,y) · STOP/Onay</text>
+
+        <path class="edge-primary" d="M 219 53 L 260 53" marker-end="url(#arr-pri)" />
+        <text class="edge-label" x="223" y="45">Ses+xy</text>
+
+        <rect class="node-accent" x="262" y="14" width="218" height="78" />
+        <text class="node-mono" x="274" y="32">1. GEMINI LIVE (AI STUDIO FREE)</text>
+        <text class="node-title" x="274" y="50">gemini-4-live / duplex</text>
+        <text class="node-sub" x="274" y="67">Sözün bitmeden anlar &amp; yanıtlar</text>
+        <text class="node-sub" x="274" y="81">function_call: dispatch_goal()</text>
+
+        <path class="edge" d="M 480 53 L 516 53" marker-end="url(#arr)" />
+
+        <!-- OS Context Grabber -->
+        <rect class="node-rect" x="518" y="14" width="168" height="78" />
+        <text class="node-mono" x="530" y="32">LOKAL CONTEXT (~15ms)</text>
+        <text class="node-title" x="530" y="50">OS AX-Tree + Diff</text>
+        <text class="node-sub" x="530" y="67">40 satır JSON UI ağacı</text>
+        <text class="node-sub" x="530" y="81">720p WebP (sadece fark)</text>
+
+        <!-- Down to Phase 2: Gemini Decision 2 -->
+        <path class="edge-primary" d="M 602 92 L 602 114 L 350 114 L 350 130" marker-end="url(#arr-pri)" />
+        <path class="edge-primary" d="M 371 92 L 371 114" />
+
+        <!-- Row 2: Gemini Decision 2 Reflex Gate -->
+        <rect class="node-accent" x="42" y="132" width="616" height="84" />
+        <text class="node-mono" x="58" y="150">2. REFLEKS KAPISI · GEMINI DECISION 2 (120–170ms · $0 OUTPUT · TEK PREFILL)</text>
+        <text class="node-title" x="58" y="168">Aynı anda 4 yapılandırılmış soru (noul / choice / score):</text>
+        <text class="node-sub" x="58" y="185">① lane: [instant_1click | shell_cdp | macro_plan | clarify]    ② risk_score: 0..2 (ödeme/silme/gönderme)</text>
+        <text class="node-sub" x="58" y="201">③ instant_target: AX-Tree #1..#40 seçimi                      ④ needs_vision: AX-Tree tek başına yeterli mi?</text>
+
+        <!-- Fast Path (Left) -->
+        <path class="edge-fast" d="M 195 216 L 195 266" marker-end="url(#arr-fast)" />
+        <text class="edge-label" x="185" y="236" text-anchor="end" fill="var(--chart-2, #10b981)">FAST PATH (conf ≥ 0.90)</text>
+        <text class="edge-label" x="185" y="250" text-anchor="end" fill="var(--chart-2, #10b981)">Planlayıcıyı ATLA (~180ms!)</text>
+
+        <!-- Macro Plan Path (Right) -->
+        <path class="edge-primary" d="M 480 216 L 480 266" marker-end="url(#arr-pri)" />
+        <text class="edge-label" x="490" y="245">Çok adımlı iş</text>
+
+        <!-- Row 3 Left: Local Speculative Executor -->
+        <rect class="node-rect" x="14" y="268" width="286" height="92" />
+        <text class="node-mono" x="26" y="286">4. LOKAL SPEKÜLATİF YÜRÜTÜCÜ (0ms LLM)</text>
+        <text class="node-title" x="26" y="304">AX-Click · CDP · Shell · Hotkey</text>
+        <text class="node-sub" x="26" y="321">• Adımları arka arkaya 40–80ms arayla yürütür</text>
+        <text class="node-sub" x="26" y="336">• Her adımda lokal postcondition (AX hash) bakar</text>
+        <text class="node-sub" x="26" y="351">• risk ≥ 2 → Duraklat &amp; Telefona Onay Kartı yolla</text>
+
+        <!-- Row 3 Right: Macro Batch Planner -->
+        <rect class="node-warn" x="336" y="268" width="350" height="92" />
+        <text class="node-mono" x="348" y="286">3. MAKRO PLANLAYICI (AGRESİF CACHE · 1 ÇAĞRI)</text>
+        <text class="node-title" x="348" y="304">DeepSeek V4.1 Flash / Flash-Lite</text>
+        <text class="node-sub" x="348" y="321">• %90 Sabit Prefix Cache ($0.003/1M hit)</text>
+        <text class="node-sub" x="348" y="336">• Tek çağrıda 4–8 adımlık JSON Makro Plan üretir</text>
+        <text class="node-sub" x="348" y="351">• 500–1000 tok/s → 120 token plan = ~220–350ms</text>
+
+        <!-- Planner -> Executor -->
+        <path class="edge-primary" d="M 336 314 L 302 314" marker-end="url(#arr-pri)" />
+        <text class="edge-label" x="303" y="306">Macro</text>
+
+        <!-- Row 4: Decision 2 Checkpoint -->
+        <path class="edge" d="M 157 360 L 157 390" marker-end="url(#arr)" />
+        <text class="edge-label" x="166" y="379">Makro bitti / sapma oldu</text>
+
+        <rect class="node-accent" x="14" y="392" width="424" height="54" />
+        <text class="node-mono" x="26" y="409">5. CHECKPOINT &amp; SELF-HEAL · GEMINI DECISION 2 (150ms)</text>
+        <text class="node-sub" x="26" y="426">goal_done? → Evet: Gemini Live sesli raporlar + Rutini $0 makro kaydet!</text>
+        <text class="node-sub" x="26" y="439">blocked / drifted? → Sadece delta-replan için Planlayıcıya dön.</text>
+
+        <!-- Replan dotted arrow back to planner -->
+        <path class="edge-warn" d="M 438 419 L 486 419 L 486 362" marker-end="url(#arr-warn)" />
+        <text class="edge-label" x="486" y="435" text-anchor="middle">Delta Replan</text>
+
+        <!-- Safety Gate Connection & Box -->
+        <path class="edge" stroke="var(--destructive)" stroke-dasharray="3 3" d="M 300 344 L 318 344 L 318 377 L 611 377 L 611 390" marker-end="url(#arr)" />
+        <rect class="node-danger" x="536" y="392" width="150" height="54" />
+        <text class="node-mono" x="546" y="409" fill="var(--destructive)">GÜVENLİK KAPISI</text>
+        <text class="node-sub" x="546" y="426">Telefonda Onay/Red</text>
+        <text class="node-sub" x="546" y="439">Çift Esc / STOP</text>
+      </svg>
+    </div>
+  </div>
+
+  <!-- 3. Interactive Latency & Cost Race -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Gerçek Senaryo Yarışı: 6 Adımlı Masaüstü Görevi</div>
+      <div class="tabs">
+        <button class="tab-btn active" onclick="setScenario('compare')">Karşılaştırma</button>
+        <button class="tab-btn" onclick="setScenario('steps')">Adım Adım Akış</button>
+      </div>
+    </div>
+
+    <div id="view-compare" class="race-box">
+      <div class="race-row">
+        <div class="race-meta">
+          <span class="race-name">Klasik Vision Döngüsü (Her tıklamada screenshot → LLM)</span>
+          <span class="race-stats">~14.2 saniye · 6 LLM çağrısı · ~$0.045</span>
+        </div>
+        <div class="bar-track">
+          <div class="seg seg-5" style="width:16.5%">Adım 1 (2.3s)</div>
+          <div class="seg seg-4" style="width:16.5%">Adım 2 (2.4s)</div>
+          <div class="seg seg-5" style="width:17%">Adım 3 (2.4s)</div>
+          <div class="seg seg-4" style="width:16.5%">Adım 4 (2.3s)</div>
+          <div class="seg seg-5" style="width:17%">Adım 5 (2.5s)</div>
+          <div class="seg seg-4" style="width:16.5%">Adım 6 (2.3s)</div>
+        </div>
+      </div>
+
+      <div class="race-row">
+        <div class="race-meta">
+          <span class="race-name">Bizim Hibrit Motor (Decision 2 + Batch Macro + Cache + Live)</span>
+          <span class="race-stats"><strong>~1.15 saniye (12x hızlı!)</strong> · 1 Plan + 2 Decision · <strong>~$0.0012</strong></span>
+        </div>
+        <div class="bar-track">
+          <div class="seg seg-3" style="width:10%">Live</div>
+          <div class="seg seg-2" style="width:13%">D2 150ms</div>
+          <div class="seg seg-1" style="width:24%">1 Macro Plan (300ms)</div>
+          <div class="seg seg-4" style="width:32%">5 Lokal Adım (380ms)</div>
+          <div class="seg seg-2" style="width:13%">D2 150ms</div>
+          <div style="width:8%; background: transparent;"></div>
+        </div>
+      </div>
+
+      <div class="race-row">
+        <div class="race-meta">
+          <span class="race-name">Tek Tık / Parmakla İşaretlenen Görev (Decision 2 Fast-Path)</span>
+          <span class="race-stats"><strong>~0.19 saniye</strong> · 0 Planlayıcı çağrısı · <strong>~$0.0001</strong></span>
+        </div>
+        <div class="bar-track">
+          <div class="seg seg-2" style="width:14%">D2 150ms</div>
+          <div class="seg seg-4" style="width:5%">Tık</div>
+          <div style="width:81%; display:flex; align-items:center; padding-left:10px; font-size:11px; color:var(--muted-foreground);">
+            Planlayıcı hiç uyanmaz — telefonda işaretlediğin yere anında tıklar!
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="view-steps" class="step-list" style="display:none;">
+      <div class="step-item">
+        <div class="step-num">1</div>
+        <div class="step-body">
+          <strong>0–120ms · Gemini Live (Ücretsiz)</strong>
+          <span>Telefondan "Chrome'da PR #42'ye git, LGTM yaz" dersin; Live anında <span class="code-pill">dispatch_goal</span> tetikler.</span>
+        </div>
+      </div>
+      <div class="step-item">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <strong>120–270ms · Decision 2 Refleks</strong>
+          <span>Tek prefill'de: <span class="code-pill">lane=macro_plan</span>, <span class="code-pill">risk=1</span> (yorum göndermede onay), <span class="code-pill">needs_vision=false</span>.</span>
+        </div>
+      </div>
+      <div class="step-item">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <strong>270–570ms · Cache'li Makro Plan</strong>
+          <span>DeepSeek V4.1 Flash sıcak cache üstüne 6 adımlı tek JSON dizi döner (~110 token).</span>
+        </div>
+      </div>
+      <div class="step-item">
+        <div class="step-num">4</div>
+        <div class="step-body">
+          <strong>570–950ms · Lokal Spekülatif Koşu</strong>
+          <span>Focus Chrome → Cmd+L → URL → Enter → Yorum kutusuna yaz (hepsi 0ms LLM maliyetiyle).</span>
+        </div>
+      </div>
+      <div class="step-item">
+        <div class="step-num">5</div>
+        <div class="step-body">
+          <strong>Güvenlik Kapısı → Telefon</strong>
+          <span>"Comment" butonuna basmadan önce telefon titreşir: <b>Onayla / İptal</b> kartı açılır.</span>
+        </div>
+      </div>
+      <div class="step-item">
+        <div class="step-num">6</div>
+        <div class="step-body">
+          <strong>+150ms · Decision 2 Doğrulama</strong>
+          <span><span class="code-pill">goal_done=true (0.98)</span> → Gemini Live telefondan "Yorum gönderildi!" diye sesli bildirir.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Aggressive Prompt Caching Anatomy -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Agresif Prompt Caching Mimarisi (Byte-Identical Prefix Kuralı)</div>
+      <span class="badge badge-warn">Dinamik veri ASLA başa konmaz</span>
+    </div>
+    <div class="cache-bar">
+      <div class="cache-frozen">SABİT ÖNEK (DONMUŞ KV CACHE · %88–92 · $0.003/1M)</div>
+      <div class="cache-delta">DELTA %10</div>
+    </div>
+    <div class="cache-grid">
+      <div class="mini-card">
+        <h4><span>1. Sabit Sistem &amp; DSL</span><span class="code-pill">CACHE</span></h4>
+        <p>Aksiyon şeması (<span class="code-pill">click_ax</span>, <span class="code-pill">type</span>, <span class="code-pill">cdp</span>, <span class="code-pill">shell</span>), güvenlik kuralları ve örnek makrolar. Zaman damgası/ID içermez!</p>
+      </div>
+      <div class="mini-card">
+        <h4><span>2. Uygulama Profilleri</span><span class="code-pill">CACHE</span></h4>
+        <p>Kullanıcının sık kullandığı uygulamaların kısayolları ve per-app notları. Oturum boyunca değişmediği için KV bellekte sıcak kalır.</p>
+      </div>
+      <div class="mini-card">
+        <h4><span>3. İnce Dinamik Delta</span><span class="code-pill">CANLI</span></h4>
+        <p>Sadece: sesli niyet + parmak koordinatı <span class="code-pill">(x,y)</span> + aktif pencerenin 40 satırlık AX-Tree özeti + (şartsa) 720p WebP fark karesi.</p>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+function setScenario(mode) {
+  const btns = document.querySelectorAll('.tab-btn');
+  btns[0].classList.toggle('active', mode === 'compare');
+  btns[1].classList.toggle('active', mode === 'steps');
+  document.getElementById('view-compare').style.display = mode === 'compare' ? 'flex' : 'none';
+  document.getElementById('view-steps').style.display = mode === 'steps' ? 'grid' : 'none';
+}
+</script>
+</body>
+</html>

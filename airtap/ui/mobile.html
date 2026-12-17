@@ -1,0 +1,1832 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#05070c" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<title>Airtap</title>
+<style>
+  :root {
+    --bg: #05070c;
+    --glass-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.045) 55%, rgba(255, 255, 255, 0.095) 100%);
+    --glass-strong: linear-gradient(165deg, rgba(32, 36, 48, 0.86) 0%, rgba(15, 17, 24, 0.92) 100%);
+    --glass-border: rgba(255, 255, 255, 0.17);
+    --glass-border-strong: rgba(255, 255, 255, 0.28);
+    --glass-rim:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.36),
+      inset 1px 0 0.5px rgba(255, 255, 255, 0.11),
+      inset 0 -1px 0.5px rgba(255, 255, 255, 0.07);
+    --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.24);
+    --text: #f5f7fa;
+    --muted: rgba(235, 240, 250, 0.56);
+    --muted-2: rgba(235, 240, 250, 0.36);
+    --accent: #0a84ff;
+    --cyan: #5ac8fa;
+    --mint: #30d158;
+    --amber: #ff9f0a;
+    --red: #ff453a;
+    --kb: 0px;
+    --lvl: 0;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, monospace;
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+  }
+
+  html, body {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Soft Liquid Glass atmospheric mesh */
+  .ambient {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    background: radial-gradient(125% 80% at 50% -10%, #10182d 0%, #06080f 56%, #040508 100%);
+  }
+  .orb-bg {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(84px);
+    opacity: 0.42;
+    transition: background 0.65s ease, opacity 0.65s ease;
+    will-change: transform;
+  }
+  .orb-1 {
+    width: min(80vw, 440px);
+    height: min(80vw, 440px);
+    top: -18%;
+    left: -18%;
+    background: radial-gradient(circle, rgba(10, 132, 255, 0.42), rgba(94, 92, 230, 0.14) 60%, transparent 74%);
+    animation: driftA 20s ease-in-out infinite alternate;
+  }
+  .orb-2 {
+    width: min(76vw, 400px);
+    height: min(76vw, 400px);
+    bottom: -18%;
+    right: -14%;
+    background: radial-gradient(circle, rgba(90, 200, 250, 0.32), rgba(48, 209, 88, 0.08) 60%, transparent 74%);
+    animation: driftB 24s ease-in-out infinite alternate;
+  }
+
+  body[data-state="listening"] .orb-1 {
+    background: radial-gradient(circle, rgba(10, 132, 255, 0.66), rgba(90, 200, 250, 0.25) 60%, transparent 74%);
+    opacity: 0.66;
+  }
+  body[data-state="listening"] .orb-2 {
+    background: radial-gradient(circle, rgba(120, 96, 255, 0.54), rgba(90, 200, 250, 0.22) 60%, transparent 74%);
+    opacity: 0.62;
+  }
+  body[data-state="busy"] .orb-1 {
+    background: radial-gradient(circle, rgba(48, 209, 88, 0.44), rgba(10, 132, 255, 0.22) 60%, transparent 74%);
+    opacity: 0.56;
+  }
+  body[data-state="approval"] .orb-1,
+  body[data-state="approval"] .orb-2 {
+    background: radial-gradient(circle, rgba(255, 159, 10, 0.5), rgba(255, 69, 58, 0.16) 60%, transparent 74%);
+    opacity: 0.6;
+  }
+  body[data-state="stopped"] .orb-2 {
+    background: radial-gradient(circle, rgba(255, 69, 58, 0.54), transparent 72%);
+    opacity: 0.64;
+  }
+
+  @keyframes driftA {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(26px, 20px, 0) scale(1.07); }
+  }
+  @keyframes driftB {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(-22px, -18px, 0) scale(1.08); }
+  }
+
+  .glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(36px) saturate(195%) brightness(1.07);
+    -webkit-backdrop-filter: blur(36px) saturate(195%) brightness(1.07);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-rim), var(--glass-shadow);
+  }
+
+  .app {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  /* Clean, zero-overlap Floating Top Bar */
+  .top-bar {
+    position: relative;
+    z-index: 24;
+    padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 38px;
+    padding: 0 13px;
+    border-radius: 999px;
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: calc(100% - 96px);
+    font-size: 12.5px;
+    color: var(--text);
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted-2);
+    flex-shrink: 0;
+    transition: background 0.25s, box-shadow 0.25s;
+  }
+  .dot.live { background: var(--mint); box-shadow: 0 0 10px rgba(48, 209, 88, 0.9); }
+  .dot.busy { background: var(--cyan); box-shadow: 0 0 12px rgba(90, 200, 250, 0.95); }
+
+  #hostLabel {
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .mode-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .mode-tag.is-live {
+    background: rgba(48, 209, 88, 0.17);
+    border-color: rgba(48, 209, 88, 0.36);
+    color: #5ef282;
+  }
+
+  .fps-mini {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--muted);
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+    flex: 0 0 38px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text);
+    cursor: pointer;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    transition: transform 0.15s var(--ease-spring), border-color 0.2s, background 0.2s;
+  }
+  .icon-btn:active { transform: scale(0.92); }
+  .icon-btn.active {
+    border-color: rgba(90, 200, 250, 0.65);
+    background: linear-gradient(155deg, rgba(10, 132, 255, 0.36), rgba(90, 200, 250, 0.15));
+    color: #fff;
+  }
+
+  /* Edge-to-Edge Live Mac Viewport */
+  .stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6px max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left));
+    overflow: hidden;
+  }
+
+  .viewport-scroll {
+    position: relative;
+    max-width: 100%;
+    max-height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 18px;
+    overflow: hidden;
+    background: rgba(8, 10, 16, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.22),
+      0 24px 64px rgba(0, 0, 0, 0.66),
+      0 0 40px rgba(10, 132, 255, 0.08);
+    transition: border-color 0.22s ease;
+  }
+  .viewport-scroll.zoomed {
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    align-items: flex-start;
+    justify-content: flex-start;
+    border-color: rgba(90, 200, 250, 0.45);
+  }
+
+  .screen-frame {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+  .viewport-scroll.zoomed .screen-frame {
+    touch-action: pan-x pan-y;
+  }
+
+  #screenCanvas {
+    display: block;
+    max-width: calc(100vw - 16px);
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    pointer-events: none;
+  }
+  .viewport-scroll.zoomed #screenCanvas {
+    max-width: none;
+    max-height: none;
+    width: 190vw;
+    height: auto;
+  }
+
+  .screen-placeholder {
+    width: min(94vw, 620px);
+    aspect-ratio: 16 / 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--muted);
+    font-size: 13px;
+    padding: 20px;
+    text-align: center;
+  }
+  .loader-ring {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    border-top-color: var(--cyan);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Luminous Touch-to-Point Reticle */
+  .touch-marker {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    display: none;
+    z-index: 12;
+  }
+  .touch-marker.visible { display: block; }
+
+  .touch-ring {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.94);
+    background: radial-gradient(circle, rgba(90, 200, 250, 0.28), rgba(10, 132, 255, 0.14));
+    box-shadow: 0 0 0 6px rgba(10, 132, 255, 0.16), 0 0 24px rgba(90, 200, 250, 0.65);
+    animation: touchBloom 0.3s var(--ease-spring);
+  }
+  .touch-core {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fff;
+    transform: translate(-50%, -50%);
+  }
+  .touch-chip {
+    position: absolute;
+    left: 50%;
+    bottom: 48px;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    max-width: 256px;
+    padding: 5px 6px 5px 12px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: var(--glass-rim), 0 12px 28px rgba(0, 0, 0, 0.56);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    pointer-events: auto;
+  }
+  #touchLabel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 132px;
+  }
+  .touch-click-btn {
+    border: none;
+    background: linear-gradient(180deg, #ffffff, #dce6f5);
+    color: #06080f;
+    font-family: var(--font);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .touch-x-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--muted);
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  @keyframes touchBloom {
+    0% { transform: scale(0.45); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  /* Subtle floating whisper pill */
+  .activity-ribbon {
+    margin-top: 10px;
+    max-width: min(92vw, 480px);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(6px) scale(0.98);
+    transition: opacity 0.2s ease, transform 0.24s var(--ease-spring);
+  }
+  .activity-ribbon.visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0) scale(1);
+  }
+  .activity-inner {
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: var(--glass-strong);
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: var(--glass-rim), 0 12px 30px rgba(0, 0, 0, 0.45);
+    font-size: 12px;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    max-width: 100%;
+  }
+  #activityText {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .step-dots {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .sdot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.24);
+    transition: all 0.2s var(--ease-spring);
+  }
+  .sdot.done { background: var(--mint); box-shadow: 0 0 8px rgba(48, 209, 88, 0.75); }
+  .sdot.running { background: var(--cyan); transform: scale(1.38); box-shadow: 0 0 10px rgba(90, 200, 250, 0.9); }
+  .sdot.paused { background: var(--amber); transform: scale(1.35); }
+  .sdot.failed, .sdot.aborted { background: var(--red); }
+
+  /* Minimal 2-Layer Floating Liquid Glass Bottom Dock */
+  .dock {
+    position: relative;
+    z-index: 26;
+    flex-shrink: 0;
+    padding: 4px max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    transform: translateY(calc(0px - var(--kb)));
+    transition: transform 0.16s ease-out;
+  }
+
+  .input-pill {
+    width: 100%;
+    max-width: 520px;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px 5px 16px;
+    border-radius: 999px;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .input-pill:focus-within {
+    border-color: rgba(255, 255, 255, 0.34);
+    box-shadow: var(--glass-rim), 0 0 0 3px rgba(10, 132, 255, 0.16), var(--glass-shadow);
+  }
+  .input-pill input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 16px; /* Prevents iOS Safari auto-zoom */
+    min-width: 0;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .input-pill input::placeholder { color: var(--muted); }
+
+  .send-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: none;
+    background: linear-gradient(180deg, #ffffff 0%, #dce6f5 100%);
+    color: #05070c;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    box-shadow: 0 4px 14px rgba(255, 255, 255, 0.22);
+    transition: transform 0.14s var(--ease-spring);
+  }
+  .send-btn:active { transform: scale(0.91); }
+
+  .controls-row {
+    width: 100%;
+    max-width: 520px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .side-pill {
+    height: 42px;
+    padding: 0 16px;
+    border-radius: 999px;
+    font-family: var(--font);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: transform 0.14s var(--ease-spring), border-color 0.2s, color 0.2s, background 0.2s;
+  }
+  .side-pill:active { transform: scale(0.94); }
+
+  .left-pill {
+    justify-self: start;
+    color: var(--text);
+  }
+  .left-pill.has-touch {
+    border-color: rgba(90, 200, 250, 0.55);
+    color: #8ee0ff;
+  }
+
+  .stop-pill {
+    justify-self: end;
+    border: 1px solid rgba(255, 69, 58, 0.36);
+    background: linear-gradient(155deg, rgba(255, 69, 58, 0.2), rgba(255, 69, 58, 0.08));
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    box-shadow: inset 0 1px 0.5px rgba(255, 190, 185, 0.28), 0 10px 24px rgba(0, 0, 0, 0.38);
+    color: #ff7068;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    min-width: 82px;
+  }
+  .stop-pill.armed {
+    background: linear-gradient(180deg, #ff5b50, #de3228);
+    color: #fff;
+    border-color: rgba(255, 195, 190, 0.65);
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.45), 0 0 26px rgba(255, 69, 58, 0.65);
+  }
+
+  /* Centerpiece Liquid Glass Voice Orb */
+  .voice-orb {
+    position: relative;
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.38);
+    background:
+      radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.38), transparent 44%),
+      radial-gradient(circle at 72% 78%, rgba(90, 200, 250, 0.32), transparent 54%),
+      linear-gradient(155deg, rgba(48, 58, 84, 0.86), rgba(14, 18, 28, 0.92));
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow:
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.58),
+      inset 0 -3px 10px rgba(10, 132, 255, 0.24),
+      0 14px 34px rgba(0, 0, 0, 0.58),
+      0 0 24px rgba(10, 132, 255, 0.16);
+    transform: scale(calc(1 + var(--lvl) * 0.14));
+    transition: transform 0.08s ease-out, border-color 0.22s ease, box-shadow 0.22s ease;
+  }
+  .voice-orb::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+    border-radius: 50%;
+    border: 2px solid rgba(90, 200, 250, 0.64);
+    opacity: 0;
+    transform: scale(0.92);
+    pointer-events: none;
+  }
+  .voice-orb:active { transform: scale(0.92); }
+  .voice-orb.listening {
+    border-color: rgba(150, 228, 255, 0.95);
+    background:
+      radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.48), transparent 45%),
+      radial-gradient(circle at 70% 76%, rgba(164, 132, 255, 0.66), transparent 55%),
+      linear-gradient(145deg, #2b8dff 0%, #1b4be6 55%, #122266 100%);
+    box-shadow:
+      inset 0 2px 2px rgba(255, 255, 255, 0.68),
+      0 0 36px rgba(10, 132, 255, 0.68),
+      0 14px 34px rgba(0, 0, 0, 0.58);
+  }
+  .voice-orb.listening::after {
+    animation: orbRing 1.3s ease-out infinite;
+  }
+  @keyframes orbRing {
+    0% { transform: scale(0.94); opacity: 0.78; }
+    100% { transform: scale(1.34); opacity: 0; }
+  }
+
+  /* Slide-Up Liquid Glass Inspector + Quick Actions Sheet */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 38;
+    background: rgba(4, 6, 12, 0.56);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 12px 12px max(16px, env(safe-area-inset-bottom));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+  .drawer-card {
+    width: 100%;
+    max-width: 520px;
+    max-height: 70dvh;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px;
+    border-radius: 30px;
+    background: var(--glass-strong);
+    backdrop-filter: blur(44px) saturate(210%);
+    -webkit-backdrop-filter: blur(44px) saturate(210%);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: var(--glass-rim), 0 32px 84px rgba(0, 0, 0, 0.76);
+    transform: translateY(28px);
+    transition: transform 0.28s var(--ease-spring);
+    overflow-y: auto;
+  }
+  .drawer-backdrop.open .drawer-card { transform: translateY(0); }
+
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .drawer-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+  .drawer-close {
+    border: 1px solid var(--glass-border);
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .tel-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .tel-box {
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 14px;
+    padding: 9px 11px;
+  }
+  .tel-k { font-size: 10px; color: var(--muted); }
+  .tel-v {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 14px;
+    font-weight: 700;
+    margin-top: 2px;
+  }
+
+  .section-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin-bottom: -6px;
+  }
+
+  .quick-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .quick-chip {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(255, 255, 255, 0.075);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .quick-chip:active { transform: scale(0.95); }
+  .quick-chip.risk {
+    border-color: rgba(255, 159, 10, 0.36);
+    color: #ffc266;
+  }
+
+  .drawer-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 210px;
+    overflow-y: auto;
+  }
+  .drawer-empty {
+    font-size: 12.5px;
+    color: var(--muted);
+    text-align: center;
+    padding: 18px 8px;
+  }
+  .drawer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 13px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 12px;
+  }
+  .drawer-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .drawer-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .drawer-badge {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .drawer-badge.done { background: rgba(48, 209, 88, 0.18); color: #5ef282; }
+  .drawer-badge.running { background: rgba(90, 200, 250, 0.22); color: var(--cyan); }
+  .drawer-badge.paused { background: rgba(255, 159, 10, 0.22); color: var(--amber); }
+  .drawer-badge.failed, .drawer-badge.aborted { background: rgba(255, 69, 58, 0.22); color: #ff6961; }
+  .drawer-ms {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  /* Risk-2 Approval Glass Sheet */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 48;
+    background: rgba(4, 6, 12, 0.64);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 14px 14px max(18px, env(safe-area-inset-bottom));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.22s ease;
+  }
+  .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    width: 100%;
+    max-width: 440px;
+    background: var(--glass-strong);
+    backdrop-filter: blur(42px) saturate(210%);
+    -webkit-backdrop-filter: blur(42px) saturate(210%);
+    border: 1px solid rgba(255, 179, 64, 0.44);
+    border-radius: 30px;
+    padding: 22px;
+    transform: translateY(28px) scale(0.98);
+    transition: transform 0.26s var(--ease-spring);
+    box-shadow: inset 0 1.5px 0.5px rgba(255, 224, 165, 0.45), 0 32px 84px rgba(0, 0, 0, 0.78);
+  }
+  .sheet-backdrop.open .sheet { transform: translateY(0) scale(1); }
+  .sheet-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .sheet-eyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: var(--amber);
+  }
+  .sheet-timer {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+    color: var(--muted);
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .sheet-title {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin-bottom: 6px;
+  }
+  .sheet-detail {
+    font-size: 13.5px;
+    color: var(--muted);
+    line-height: 1.45;
+    margin-bottom: 18px;
+    word-break: break-word;
+  }
+  .sheet-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .sheet-btn {
+    height: 48px;
+    border-radius: 16px;
+    border: 1px solid transparent;
+    font-family: var(--font);
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .sheet-deny {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: var(--text);
+  }
+  .sheet-approve {
+    background: linear-gradient(180deg, #ff5b50, #de3228);
+    border-color: rgba(255, 195, 190, 0.45);
+    color: #fff;
+    box-shadow: 0 10px 26px rgba(255, 69, 58, 0.38);
+  }
+  .sheet-btn:active { transform: scale(0.96); }
+
+  /* Landscape phone: sleek side dock so Mac canvas uses full height */
+  @media (orientation: landscape) and (max-height: 520px) {
+    .app {
+      display: grid;
+      grid-template-columns: 1fr 240px;
+      grid-template-rows: auto 1fr;
+    }
+    .top-bar { grid-column: 1 / -1; }
+    .stage { grid-column: 1; grid-row: 2; padding: 4px 8px 10px 12px; }
+    .dock {
+      grid-column: 2;
+      grid-row: 2;
+      justify-content: flex-end;
+      padding: 6px 12px 10px 4px;
+    }
+    .controls-row {
+      grid-template-columns: 1fr;
+      justify-items: center;
+      gap: 8px;
+    }
+    .left-pill, .stop-pill { justify-self: stretch; }
+  }
+
+  /* Wide iPad / Desktop preview */
+  @media (min-width: 900px) {
+    #screenCanvas { max-width: min(88vw, 1200px); }
+    .input-pill, .controls-row { max-width: 580px; }
+  }
+</style>
+</head>
+<body data-state="idle">
+<div class="ambient" aria-hidden="true">
+  <div class="orb-bg orb-1"></div>
+  <div class="orb-bg orb-2"></div>
+</div>
+
+<div class="app">
+
+  <header class="top-bar">
+    <div class="status-pill glass">
+      <span id="connDot" class="dot"></span>
+      <span id="hostLabel">Airtap</span>
+      <span id="modeTag" class="mode-tag">Demo</span>
+      <span class="fps-mini"><span id="telFps">0</span>fps</span>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="icon-btn glass" id="zoomBtn" title="Yakınlaştır" aria-label="Yakınlaştır">1×</button>
+      <button type="button" class="icon-btn glass" id="historyBtn" title="Kontrol ve Akış" aria-label="Kontrol ve Akış">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="14" y2="17"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="viewport-scroll" id="viewportScroll">
+      <div class="screen-frame" id="screenFrame">
+        <div class="screen-placeholder" id="placeholder">
+          <div class="loader-ring"></div>
+          <span id="placeholderText">Canlı Mac ekranına bağlanılıyor...</span>
+        </div>
+        <canvas id="screenCanvas" style="display:none;"></canvas>
+        <div class="touch-marker" id="touchMarker">
+          <div class="touch-chip" id="touchChip">
+            <span id="touchLabel">Hedef</span>
+            <button type="button" class="touch-click-btn" id="quickClickBtn">Tıkla</button>
+            <button type="button" class="touch-x-btn" id="touchXBtn" aria-label="İşareti Kaldır">×</button>
+          </div>
+          <div class="touch-ring"></div>
+          <div class="touch-core"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="activity-ribbon" id="activityRibbon">
+      <div class="activity-inner" id="activityTrigger" role="button" tabindex="0">
+        <div class="step-dots" id="stepDots"></div>
+        <span id="activityText">Hazır</span>
+      </div>
+    </div>
+  </main>
+
+  <footer class="dock">
+    <form class="input-pill glass" id="cmdForm">
+      <input id="cmdInput" type="text" placeholder="Konuş, ekrana dokun veya yaz..." autocomplete="off" />
+      <button class="send-btn" type="submit" aria-label="Gönder">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+      </button>
+    </form>
+
+    <div class="controls-row">
+      <button type="button" class="side-pill left-pill glass" id="leftActionBtn">Kısa Yol</button>
+
+      <button type="button" class="voice-orb" id="voiceOrb" aria-label="Konuş">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2" width="6" height="12" rx="3" />
+          <path d="M5 10v2a7 7 0 0 0 14 0v-2" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </svg>
+      </button>
+
+      <button type="button" class="side-pill stop-pill" id="stopBtn">STOP</button>
+    </div>
+  </footer>
+
+  <!-- Liquid Glass Inspector + Shortcuts + Activity Drawer -->
+  <div class="drawer-backdrop" id="historyDrawer">
+    <div class="drawer-card">
+      <div class="drawer-head">
+        <span class="drawer-title">Airtap Kontrol & Akış</span>
+        <button type="button" class="drawer-close" id="closeHistoryBtn">Kapat</button>
+      </div>
+
+      <div class="tel-grid">
+        <div class="tel-box">
+          <div class="tel-k">Decision 2</div>
+          <div class="tel-v" id="telD2">—</div>
+        </div>
+        <div class="tel-box">
+          <div class="tel-k">Cache Hit</div>
+          <div class="tel-v" id="telCache">—</div>
+        </div>
+        <div class="tel-box">
+          <div class="tel-k">Canlı Akış</div>
+          <div class="tel-v" id="telFpsCard">0 fps</div>
+        </div>
+      </div>
+
+      <div class="section-label">Hızlı Komutlar</div>
+      <div class="quick-grid" id="quickGrid">
+        <button type="button" class="quick-chip" data-cmd="Oynat">Oynat / Duraklat</button>
+        <button type="button" class="quick-chip" data-cmd="Tam ekran yap">Tam Ekran</button>
+        <button type="button" class="quick-chip" data-cmd="Yeni sekme aç">Yeni Sekme</button>
+        <button type="button" class="quick-chip" data-cmd="Sayfayı yenile">Yenile</button>
+        <button type="button" class="quick-chip" data-cmd="Aşağı kaydır">Aşağı Kaydır</button>
+        <button type="button" class="quick-chip" data-cmd="Safari'yi aç">Safari</button>
+        <button type="button" class="quick-chip" data-cmd="Ekranda ne var özetle">Ekranı Özetle</button>
+        <button type="button" class="quick-chip risk" data-cmd="Terminalde rm -rf /tmp/airtap-test çalıştır">Risk-2 Test</button>
+      </div>
+
+      <div class="section-label">Adım Zaman Çizelgesi</div>
+      <div class="drawer-list" id="drawerList">
+        <div class="drawer-empty">Henüz komut çalıştırılmadı.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Risk-2 Approval Glass Sheet -->
+  <div class="sheet-backdrop" id="approvalSheet">
+    <div class="sheet">
+      <div class="sheet-head">
+        <span class="sheet-eyebrow">Güvenlik Onayı · Risk 2</span>
+        <span class="sheet-timer" id="approvalTimer">45s</span>
+      </div>
+      <div class="sheet-title" id="approvalTitle">Kritik Aksiyon</div>
+      <div class="sheet-detail" id="approvalDetail">Devam etmek için onayla.</div>
+      <div class="sheet-actions">
+        <button type="button" class="sheet-btn sheet-deny" id="denyBtn">İptal</button>
+        <button type="button" class="sheet-btn sheet-approve" id="approveBtn">Onayla</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(() => {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((r) => r.unregister());
+    }).catch(() => {});
+  }
+  const params = new URLSearchParams(location.search);
+  const urlToken = params.get("token");
+  const injectedToken = "__AIRTAP_TOKEN__";
+  const resolvedInjected = (injectedToken && !injectedToken.startsWith("__")) ? injectedToken : "";
+  const TOKEN = urlToken || resolvedInjected || localStorage.getItem("airtap_token") || "";
+  if (TOKEN) {
+    try { localStorage.setItem("airtap_token", TOKEN); } catch (_) {}
+  }
+  if (urlToken && history.replaceState) {
+    try { history.replaceState({}, "", location.pathname); } catch (_) {}
+  }
+
+  const WS_PROTO = location.protocol === "https:" ? "wss:" : "ws:";
+
+  const connDot = document.getElementById("connDot");
+  const hostLabel = document.getElementById("hostLabel");
+  const modeTag = document.getElementById("modeTag");
+  const telD2 = document.getElementById("telD2");
+  const telCache = document.getElementById("telCache");
+  const telFps = document.getElementById("telFps");
+  const telFpsCard = document.getElementById("telFpsCard");
+  const zoomBtn = document.getElementById("zoomBtn");
+  const historyBtn = document.getElementById("historyBtn");
+  const historyDrawer = document.getElementById("historyDrawer");
+  const closeHistoryBtn = document.getElementById("closeHistoryBtn");
+  const quickGrid = document.getElementById("quickGrid");
+  const drawerList = document.getElementById("drawerList");
+  const viewportScroll = document.getElementById("viewportScroll");
+  const screenFrame = document.getElementById("screenFrame");
+  const screenCanvas = document.getElementById("screenCanvas");
+  const ctx = screenCanvas.getContext("2d", { alpha: false, desynchronized: true });
+  const placeholder = document.getElementById("placeholder");
+  const placeholderText = document.getElementById("placeholderText");
+  const touchMarker = document.getElementById("touchMarker");
+  const touchLabel = document.getElementById("touchLabel");
+  const quickClickBtn = document.getElementById("quickClickBtn");
+  const touchXBtn = document.getElementById("touchXBtn");
+  const leftActionBtn = document.getElementById("leftActionBtn");
+  const activityRibbon = document.getElementById("activityRibbon");
+  const activityTrigger = document.getElementById("activityTrigger");
+  const activityText = document.getElementById("activityText");
+  const stepDots = document.getElementById("stepDots");
+  const cmdForm = document.getElementById("cmdForm");
+  const cmdInput = document.getElementById("cmdInput");
+  const voiceOrb = document.getElementById("voiceOrb");
+  const stopBtn = document.getElementById("stopBtn");
+  const approvalSheet = document.getElementById("approvalSheet");
+  const approvalTitle = document.getElementById("approvalTitle");
+  const approvalDetail = document.getElementById("approvalDetail");
+  const approvalTimer = document.getElementById("approvalTimer");
+  const approveBtn = document.getElementById("approveBtn");
+  const denyBtn = document.getElementById("denyBtn");
+
+  let ctrlWS = null;
+  let streamWS = null;
+  let pinnedTouch = null;
+  let currentApprovalId = null;
+  let approvalInterval = null;
+  let liveVoiceAvailable = false;
+  let stepOrder = [];
+  let stepStates = {};
+  let ribbonTimer = null;
+  let runActive = false;
+  let wakeLock = null;
+  let ctrlRetryMs = 800;
+  let streamRetryMs = 800;
+  let zoomed = false;
+  let frameCountWindow = 0;
+  let lastFpsTick = performance.now();
+  const drawerRows = new Map();
+
+  function setAtmosphere(state) {
+    document.body.dataset.state = state;
+  }
+
+  function syncLeftActionButton() {
+    if (pinnedTouch) {
+      leftActionBtn.textContent = "Temizle";
+      leftActionBtn.classList.add("has-touch");
+    } else {
+      leftActionBtn.textContent = "Kısa Yol";
+      leftActionBtn.classList.remove("has-touch");
+    }
+  }
+
+  // Latest-wins canvas frame slot
+  let pendingBlob = null;
+  let drainingCanvas = false;
+
+  // Seamless 24kHz PCM Playback Queue + Barge-in
+  const activeAudioNodes = new Set();
+  let playbackCtx = null;
+  let nextPlayTime = 0;
+
+  function unlockAudioInGesture() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!playbackCtx) {
+        playbackCtx = new AC();
+        nextPlayTime = playbackCtx.currentTime;
+      }
+      if (playbackCtx.state === "suspended") {
+        playbackCtx.resume().catch(() => {});
+      }
+      const buf = playbackCtx.createBuffer(1, 1, playbackCtx.sampleRate);
+      const src = playbackCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(playbackCtx.destination);
+      src.start(0);
+    } catch (err) {
+      console.warn("Audio unlock warning:", err);
+    }
+  }
+
+  function flushAudioPlayback() {
+    for (const src of activeAudioNodes) {
+      try { src.stop(0); } catch (_) {}
+      try { src.disconnect(); } catch (_) {}
+    }
+    activeAudioNodes.clear();
+    nextPlayTime = playbackCtx ? playbackCtx.currentTime : 0;
+  }
+
+  function playPcm24k(base64Str) {
+    try {
+      if (!playbackCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        playbackCtx = new AC();
+        nextPlayTime = playbackCtx.currentTime;
+      }
+      if (playbackCtx.state === "suspended") {
+        playbackCtx.resume().catch(() => {});
+      }
+      const bin = atob(base64Str);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const view = new DataView(bytes.buffer);
+      const samples = bytes.byteLength / 2;
+      if (samples === 0) return;
+
+      const buf = playbackCtx.createBuffer(1, samples, 24000);
+      const ch = buf.getChannelData(0);
+      const fadeSamples = Math.min(120, Math.floor(samples / 4));
+      for (let i = 0; i < samples; i++) {
+        let s = view.getInt16(i * 2, true) / 32768.0;
+        if (i < fadeSamples) s *= i / fadeSamples;
+        else if (i >= samples - fadeSamples) s *= (samples - 1 - i) / fadeSamples;
+        ch[i] = s;
+      }
+
+      const src = playbackCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(playbackCtx.destination);
+      activeAudioNodes.add(src);
+      src.onended = () => activeAudioNodes.delete(src);
+
+      const now = playbackCtx.currentTime;
+      const startAt = nextPlayTime <= now ? (now + 0.08) : nextPlayTime;
+      src.start(startAt);
+      nextPlayTime = startAt + buf.duration;
+    } catch (err) {
+      console.warn("playPcm24k error:", err);
+    }
+  }
+
+  function vibrate(pattern) {
+    if (navigator.vibrate) navigator.vibrate(pattern);
+  }
+
+  function showRibbon(text, persist = false) {
+    activityText.textContent = String(text || "");
+    activityRibbon.classList.add("visible");
+    clearTimeout(ribbonTimer);
+    if (!persist && !runActive) {
+      ribbonTimer = setTimeout(() => activityRibbon.classList.remove("visible"), 4200);
+    }
+  }
+
+  function renderDots() {
+    stepDots.textContent = "";
+    for (const id of stepOrder) {
+      const sp = document.createElement("span");
+      const st = stepStates[id] || "";
+      sp.className = st ? `sdot ${st}` : "sdot";
+      stepDots.appendChild(sp);
+    }
+  }
+
+  function upsertDrawerRow(id, status, detail, ms) {
+    if (drawerList.querySelector(".drawer-empty")) drawerList.textContent = "";
+    let el = drawerRows.get(id);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "drawer-row";
+      drawerList.prepend(el);
+      drawerRows.set(id, el);
+      if (drawerRows.size > 40) {
+        const oldestKey = drawerRows.keys().next().value;
+        const oldestEl = drawerRows.get(oldestKey);
+        if (oldestEl) oldestEl.remove();
+        drawerRows.delete(oldestKey);
+      }
+    }
+    el.textContent = "";
+    const left = document.createElement("div");
+    left.className = "drawer-left";
+
+    const badge = document.createElement("span");
+    const safeStatus = ["pending", "running", "done", "paused", "failed", "aborted", "skipped"].includes(status) ? status : "pending";
+    badge.className = `drawer-badge ${safeStatus}`;
+    badge.textContent = safeStatus;
+
+    const txt = document.createElement("span");
+    txt.className = "drawer-text";
+    txt.textContent = String(detail || "");
+
+    left.appendChild(badge);
+    left.appendChild(txt);
+
+    const msSpan = document.createElement("span");
+    msSpan.className = "drawer-ms";
+    msSpan.textContent = ms ? `${ms}ms` : "";
+
+    el.appendChild(left);
+    el.appendChild(msSpan);
+  }
+
+  function openApprovalSheet(p) {
+    currentApprovalId = p.approval_id;
+    approvalTitle.textContent = p.title || "Kritik Aksiyon";
+    approvalDetail.textContent = p.detail || "";
+    approvalSheet.classList.add("open");
+    setAtmosphere("approval");
+    let remain = Math.max(1, Number(p.timeout_s || 45));
+    approvalTimer.textContent = `${remain}s`;
+    clearInterval(approvalInterval);
+    approvalInterval = setInterval(() => {
+      remain = Math.max(0, remain - 1);
+      approvalTimer.textContent = `${remain}s`;
+      if (remain === 0) clearInterval(approvalInterval);
+    }, 1000);
+    vibrate([40, 30, 40]);
+  }
+
+  function closeApprovalSheet() {
+    clearInterval(approvalInterval);
+    approvalSheet.classList.remove("open");
+    currentApprovalId = null;
+    if (!runActive && !listening) setAtmosphere("idle");
+  }
+
+  async function acquireWakeLock() {
+    try {
+      if (navigator.wakeLock && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      }
+    } catch (_) {}
+  }
+
+  function sendCtrl(type, payload = {}) {
+    if (ctrlWS && ctrlWS.readyState === WebSocket.OPEN) {
+      ctrlWS.send(JSON.stringify({ type, payload }));
+      return true;
+    }
+    return false;
+  }
+
+  // Handle iOS soft keyboard via visualViewport
+  if (window.visualViewport) {
+    const updateKB = () => {
+      const vv = window.visualViewport;
+      const offset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.documentElement.style.setProperty("--kb", `${offset}px`);
+    };
+    window.visualViewport.addEventListener("resize", updateKB);
+    window.visualViewport.addEventListener("scroll", updateKB);
+  }
+
+  function connectControl() {
+    if (ctrlWS && (ctrlWS.readyState === WebSocket.OPEN || ctrlWS.readyState === WebSocket.CONNECTING)) return;
+    ctrlWS = new WebSocket(`${WS_PROTO}//${location.host}/ws/control?token=${encodeURIComponent(TOKEN)}`);
+    ctrlWS.onopen = () => {
+      ctrlRetryMs = 800;
+      connDot.className = "dot live";
+      acquireWakeLock();
+    };
+    ctrlWS.onclose = (ev) => {
+      connDot.className = "dot";
+      if (ev.code === 4401 || ev.code === 4403) {
+        showRibbon("Oturum sona erdi · Bilgisayardan yeni QR okut", true);
+        return;
+      }
+      setTimeout(connectControl, ctrlRetryMs);
+      ctrlRetryMs = Math.min(8000, Math.round(ctrlRetryMs * 1.6));
+    };
+    ctrlWS.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      const p = msg.payload || {};
+
+      if (msg.type === "hello") {
+        hostLabel.textContent = (p.hostname || "Mac").split(".")[0];
+        liveVoiceAvailable = !!p.live_voice_available;
+        if (p.demo_mode) {
+          modeTag.textContent = "Demo";
+          modeTag.className = "mode-tag";
+        } else if (p.dry_run) {
+          modeTag.textContent = "Dry";
+          modeTag.className = "mode-tag";
+        } else {
+          modeTag.textContent = "Live";
+          modeTag.className = "mode-tag is-live";
+        }
+        if (Array.isArray(p.pending_approvals) && p.pending_approvals.length > 0) {
+          openApprovalSheet(p.pending_approvals[0]);
+        }
+      } else if (msg.type === "touch_resolved") {
+        pinnedTouch = p;
+        touchLabel.textContent = p.resolved_ax_id
+          ? `${p.resolved_ax_id} · ${p.resolved_label || ""}`
+          : (p.resolved_label ? p.resolved_label : `(${p.screen_x}, ${p.screen_y})`);
+        syncLeftActionButton();
+      } else if (msg.type === "telemetry") {
+        if (p.phase === "reflex" || p.phase === "checkpoint") {
+          telD2.textContent = `${p.latency_ms}ms`;
+        }
+        if (p.phase === "plan" || p.phase === "cache") {
+          telCache.textContent = `${Math.round(p.cache_hit_pct || 0)}%`;
+        }
+      } else if (msg.type === "run_accepted") {
+        runActive = true;
+        setAtmosphere("busy");
+        connDot.className = "dot busy";
+        stopBtn.classList.add("armed");
+        showRibbon(`${(p.goal || "").slice(0, 48)}`, true);
+      } else if (msg.type === "plan_started") {
+        runActive = true;
+        setAtmosphere("busy");
+        connDot.className = "dot busy";
+        stopBtn.classList.add("armed");
+        stepOrder = (p.steps || []).map(s => s.id);
+        stepStates = {};
+        renderDots();
+        (p.steps || []).forEach(s => upsertDrawerRow(s.id, "pending", `${s.op}: ${s.label}`, 0));
+        showRibbon(p.summary || p.goal, true);
+      } else if (msg.type === "step_update") {
+        stepStates[p.step_id] = p.status;
+        renderDots();
+        upsertDrawerRow(p.step_id, p.status, p.detail || p.status, p.duration_ms);
+        showRibbon(p.detail || p.status, runActive || p.status === "paused");
+      } else if (msg.type === "approval_required") {
+        openApprovalSheet(p);
+      } else if (msg.type === "assistant_interrupted") {
+        flushAudioPlayback();
+      } else if (msg.type === "user_heard") {
+        if (p.text) showRibbon(`Sen: ${p.text}`, false);
+      } else if (msg.type === "assistant_say") {
+        if (p.audio_b64) playPcm24k(p.audio_b64);
+        if (p.text) showRibbon(p.text, false);
+      } else if (msg.type === "run_finished") {
+        runActive = false;
+        setAtmosphere(listening ? "listening" : "idle");
+        connDot.className = "dot live";
+        stopBtn.classList.remove("armed");
+        closeApprovalSheet();
+        const suffix = p.saved_routine ? " · $0 Rutin" : "";
+        const labelMap = {
+          aborted: "Durduruldu",
+          denied: "İptal edildi",
+          failed: p.error ? `Hata: ${p.error}` : "Başarısız",
+          needs_clarification: "Netleştirme bekleniyor",
+          dry_run_done: "Dry-Run Tamamlandı",
+          completed: "Tamamlandı",
+        };
+        const label = labelMap[p.status] || p.status;
+        showRibbon(`${label} · ${p.total_ms}ms${suffix}`, p.status === "failed");
+        clearTouch();
+      }
+    };
+  }
+
+  async function drainCanvas() {
+    if (drainingCanvas) return;
+    drainingCanvas = true;
+    try {
+      while (pendingBlob) {
+        const blob = pendingBlob;
+        pendingBlob = null;
+        const bmp = await createImageBitmap(blob);
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (screenCanvas.width !== bmp.width || screenCanvas.height !== bmp.height) {
+          screenCanvas.width = bmp.width;
+          screenCanvas.height = bmp.height;
+        }
+        ctx.drawImage(bmp, 0, 0);
+        bmp.close();
+        screenCanvas.style.display = "block";
+        placeholder.style.display = "none";
+
+        frameCountWindow += 1;
+        const now = performance.now();
+        if (now - lastFpsTick >= 1000) {
+          const fps = Math.round((frameCountWindow * 1000) / (now - lastFpsTick));
+          telFps.textContent = String(fps);
+          telFpsCard.textContent = `${fps} fps`;
+          frameCountWindow = 0;
+          lastFpsTick = now;
+        }
+      }
+    } catch (err) {
+      console.warn("Canvas decode error:", err);
+    } finally {
+      drainingCanvas = false;
+      if (pendingBlob) drainCanvas();
+    }
+  }
+
+  function connectStream() {
+    if (streamWS && (streamWS.readyState === WebSocket.OPEN || streamWS.readyState === WebSocket.CONNECTING)) return;
+    streamWS = new WebSocket(`${WS_PROTO}//${location.host}/ws/stream?token=${encodeURIComponent(TOKEN)}`);
+    streamWS.binaryType = "blob";
+    streamWS.onopen = () => { streamRetryMs = 800; };
+    streamWS.onmessage = (ev) => {
+      // Ack immediately on receipt (1:1 accounting prevents inflight window leaks & doubles FPS over tunnel)
+      if (streamWS && streamWS.readyState === WebSocket.OPEN) {
+        streamWS.send("ack");
+      }
+      pendingBlob = ev.data;
+      drainCanvas();
+    };
+    streamWS.onclose = (ev) => {
+      telFps.textContent = "0";
+      telFpsCard.textContent = "0 fps";
+      if (ev.code === 4401 || ev.code === 4403) {
+        placeholderText.textContent = "Oturum sona erdi · Yeni QR okut";
+        return;
+      }
+      setTimeout(connectStream, streamRetryMs);
+      streamRetryMs = Math.min(8000, Math.round(streamRetryMs * 1.6));
+    };
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      connectControl();
+      connectStream();
+      acquireWakeLock();
+    }
+  });
+
+  // Zoom toggle
+  zoomBtn.addEventListener("click", () => {
+    zoomed = !zoomed;
+    viewportScroll.classList.toggle("zoomed", zoomed);
+    zoomBtn.classList.toggle("active", zoomed);
+    zoomBtn.textContent = zoomed ? "2×" : "1×";
+    vibrate(10);
+  });
+
+  // Inspector / Shortcuts drawer
+  function openDrawer() { historyDrawer.classList.add("open"); }
+  function closeDrawer() { historyDrawer.classList.remove("open"); }
+  historyBtn.addEventListener("click", openDrawer);
+  activityTrigger.addEventListener("click", openDrawer);
+  closeHistoryBtn.addEventListener("click", closeDrawer);
+  historyDrawer.addEventListener("click", (e) => {
+    if (e.target === historyDrawer) closeDrawer();
+  });
+
+  quickGrid.querySelectorAll(".quick-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      unlockAudioInGesture();
+      const goal = btn.getAttribute("data-cmd") || "";
+      if (!goal) return;
+      vibrate(12);
+      closeDrawer();
+      sendCtrl("command", { goal, touch: pinnedTouch, source: "text" });
+    });
+  });
+
+  // Touch-to-Point
+  function clearTouch() {
+    pinnedTouch = null;
+    touchMarker.classList.remove("visible");
+    syncLeftActionButton();
+    sendCtrl("touch_clear");
+  }
+
+  let downX = 0;
+  let downY = 0;
+  let downTime = 0;
+
+  function placeTouchAt(clientX, clientY) {
+    const rect = screenCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const xNorm = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    const yNorm = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+
+    touchMarker.style.left = `${xNorm * 100}%`;
+    touchMarker.style.top = `${yNorm * 100}%`;
+    touchLabel.textContent = "Çözümleniyor...";
+    touchMarker.classList.remove("visible");
+    void touchMarker.offsetWidth;
+    touchMarker.classList.add("visible");
+    vibrate(12);
+
+    sendCtrl("touch_preview", { x_norm: xNorm, y_norm: yNorm });
+  }
+
+  screenFrame.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("#touchChip")) return;
+    if (!zoomed) {
+      placeTouchAt(e.clientX, e.clientY);
+      return;
+    }
+    downX = e.clientX;
+    downY = e.clientY;
+    downTime = performance.now();
+  });
+
+  screenFrame.addEventListener("pointerup", (e) => {
+    if (!zoomed || e.target.closest("#touchChip")) return;
+    const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
+    if (dist < 10 && (performance.now() - downTime) < 350) {
+      placeTouchAt(e.clientX, e.clientY);
+    }
+  });
+
+  quickClickBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    unlockAudioInGesture();
+    if (!pinnedTouch) return;
+    vibrate(18);
+    sendCtrl("command", {
+      goal: pinnedTouch.resolved_label ? `Click ${pinnedTouch.resolved_label}` : "Click here",
+      touch: pinnedTouch,
+      source: "touch",
+    });
+  });
+
+  touchXBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    clearTouch();
+  });
+
+  leftActionBtn.addEventListener("click", () => {
+    if (pinnedTouch) clearTouch();
+    else openDrawer();
+  });
+
+  cmdForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    unlockAudioInGesture();
+    const goal = cmdInput.value.trim();
+    if (!goal && !pinnedTouch) return;
+    sendCtrl("command", { goal, touch: pinnedTouch, source: "text" });
+    cmdInput.value = "";
+    cmdInput.blur();
+  });
+
+  // Immediate STOP via pointerdown + HTTP fallback
+  stopBtn.addEventListener("pointerdown", () => {
+    vibrate(35);
+    setAtmosphere("stopped");
+    setTimeout(() => { if (!runActive) setAtmosphere("idle"); }, 900);
+    flushAudioPlayback();
+    const sent = sendCtrl("stop", { reason: "phone_stop" });
+    if (!sent) {
+      fetch(`/api/stop?token=${encodeURIComponent(TOKEN)}`, { method: "POST" }).catch(() => {});
+    }
+    closeApprovalSheet();
+  });
+
+  approveBtn.addEventListener("click", () => {
+    if (!currentApprovalId) return;
+    vibrate(16);
+    sendCtrl("approval_response", { approval_id: currentApprovalId, approved: true });
+    closeApprovalSheet();
+  });
+
+  denyBtn.addEventListener("click", () => {
+    if (!currentApprovalId) return;
+    vibrate(25);
+    sendCtrl("approval_response", { approval_id: currentApprovalId, approved: false });
+    closeApprovalSheet();
+  });
+
+  // Voice Orb: Phase-continuous linear-interpolated 16kHz AudioWorklet + iOS gesture unlock
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  let listening = false;
+  let micStream = null;
+  let micCtx = null;
+  let micWorklet = null;
+  let micGain = null;
+
+  const PCM_WORKLET_CODE = `
+    class Pcm16kProcessor extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.ratio = sampleRate / 16000;
+        this.phase = 0;
+        this.prev = 0;
+        this.out = new Int16Array(640);
+        this.outIdx = 0;
+        this.sumSq = 0;
+      }
+      process(inputs) {
+        const input = inputs[0]?.[0];
+        if (!input || input.length === 0) return true;
+        while (this.phase < input.length) {
+          const i0 = Math.floor(this.phase);
+          const frac = this.phase - i0;
+          const s0 = i0 === 0 ? this.prev : input[i0 - 1];
+          const s1 = input[i0];
+          const interp = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+          this.sumSq += interp * interp;
+          this.out[this.outIdx++] = interp < 0 ? interp * 0x8000 : interp * 0x7fff;
+          if (this.outIdx >= 640) {
+            const rms = Math.sqrt(this.sumSq / 640);
+            const buf = this.out.buffer.slice(0);
+            this.port.postMessage({ pcm: buf, rms }, [buf]);
+            this.outIdx = 0;
+            this.sumSq = 0;
+          }
+          this.phase += this.ratio;
+        }
+        this.prev = input[input.length - 1];
+        this.phase -= input.length;
+        return true;
+      }
+    }
+    registerProcessor("pcm16k-processor", Pcm16kProcessor);
+  `;
+
+  function abToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  async function startLivePcmVoice(preCtx) {
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      micCtx = preCtx;
+      if (micCtx.state === "suspended") await micCtx.resume();
+      const blobUrl = URL.createObjectURL(new Blob([PCM_WORKLET_CODE], { type: "application/javascript" }));
+      await micCtx.audioWorklet.addModule(blobUrl);
+      URL.revokeObjectURL(blobUrl);
+
+      const src = micCtx.createMediaStreamSource(micStream);
+      micWorklet = new AudioWorkletNode(micCtx, "pcm16k-processor");
+      micGain = micCtx.createGain();
+      micGain.gain.value = 0;
+
+      let firstChunk = true;
+      micWorklet.port.onmessage = (ev) => {
+        if (!listening) return;
+        const { pcm, rms } = ev.data;
+        if (firstChunk) {
+          firstChunk = false;
+          voiceOrb.classList.add("listening");
+          setAtmosphere("listening");
+          showRibbon("Gemini Live dinliyor...", true);
+        }
+        document.documentElement.style.setProperty("--lvl", String(Math.min(1, rms * 5.0).toFixed(3)));
+        sendCtrl("audio_chunk", { pcm_b64: abToBase64(pcm), sample_rate: 16000 });
+      };
+      src.connect(micWorklet);
+      micWorklet.connect(micGain);
+      micGain.connect(micCtx.destination);
+      listening = true;
+      vibrate(15);
+    } catch (err) {
+      stopLivePcmVoice();
+      throw err;
+    }
+  }
+
+  function stopLivePcmVoice() {
+    listening = false;
+    voiceOrb.classList.remove("listening");
+    if (!runActive) setAtmosphere("idle");
+    document.documentElement.style.setProperty("--lvl", "0");
+    if (micWorklet) { try { micWorklet.disconnect(); } catch (_) {} micWorklet = null; }
+    if (micGain) { try { micGain.disconnect(); } catch (_) {} micGain = null; }
+    if (micCtx) { try { micCtx.close(); } catch (_) {} micCtx = null; }
+    if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+    showRibbon("Mikrofon kapatıldı.", false);
+  }
+
+  async function toggleVoice() {
+    unlockAudioInGesture();
+
+    if (listening) {
+      if (micStream) stopLivePcmVoice();
+      if (rec) rec.stop();
+      return;
+    }
+
+    if (liveVoiceAvailable && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const preCtx = new AC({ latencyHint: "interactive" });
+      preCtx.resume().catch(() => {});
+      try {
+        await startLivePcmVoice(preCtx);
+        return;
+      } catch (err) {
+        try { preCtx.close(); } catch (_) {}
+        showRibbon("Live mikrofon başlatılamadı, tarayıcı sesine geçiliyor...", false);
+      }
+    }
+
+    if (!SpeechRec) {
+      cmdInput.focus();
+      showRibbon("Sesli giriş için HTTPS (--tunnel) aç veya metin kutusunu kullan.", false);
+      return;
+    }
+    rec = new SpeechRec();
+    rec.lang = navigator.language && navigator.language.startsWith("en") ? "en-US" : "tr-TR";
+    rec.interimResults = true;
+    rec.onstart = () => {
+      listening = true;
+      voiceOrb.classList.add("listening");
+      setAtmosphere("listening");
+      vibrate(15);
+      showRibbon("Dinliyorum...", true);
+    };
+    rec.onresult = (ev) => {
+      let txt = "";
+      let isFinal = false;
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        txt += ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) isFinal = true;
+      }
+      cmdInput.value = txt;
+      if (isFinal && txt.trim()) {
+        sendCtrl("command", { goal: txt.trim(), touch: pinnedTouch, source: "voice" });
+        cmdInput.value = "";
+      }
+    };
+    rec.onerror = () => {
+      listening = false;
+      voiceOrb.classList.remove("listening");
+      if (!runActive) setAtmosphere("idle");
+    };
+    rec.onend = () => {
+      listening = false;
+      voiceOrb.classList.remove("listening");
+      if (!runActive) setAtmosphere("idle");
+    };
+    rec.start();
+  }
+
+  voiceOrb.addEventListener("click", toggleVoice);
+
+  connectControl();
+  connectStream();
+})();
+</script>
+</body>
+</html>

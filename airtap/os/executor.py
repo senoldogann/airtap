@@ -1,0 +1,1058 @@
+"""Hardened Local Speculative Executor with daemon RPC, strict fingerprints, TOCTOU guard, and process-group STOP."""
+
+# pyright: reportAttributeAccessIssue=false
+# Reason: pyobjc (Quartz, ApplicationServices, AppKit) ships no type stubs, so every
+# attribute of those modules is unknown to the checker. Only this file's fallback path uses them.
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import platform
+import signal
+import subprocess
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from airtap.engine.imagegen import (
+    GeminiImageClient,
+    ImageGenerationError,
+    line_art_prompt,
+    normalize_aspect,
+    output_path,
+    picture_prompt,
+)
+from airtap.engine.linetrace import (
+    LineTraceError,
+    TraceSettings,
+    catmull_rom,
+    fit_into_box,
+    stroke_length,
+    trace_line_art,
+)
+from airtap.models import (
+    AgentCursorEvent,
+    AgentCursorKind,
+    ApprovalRequest,
+    AXNode,
+    DesktopSnapshot,
+    MacroPlan,
+    MacroStep,
+    RiskLevel,
+)
+from airtap.os.perception import AXInspector, _redact_value
+from airtap.os.safety import evaluate_step_risk, is_safe_url
+
+if TYPE_CHECKING:
+    from airtap.os.native_bridge import NativeDaemonClient
+
+logger = logging.getLogger("airtap.executor")
+
+StepCallback = Callable[[MacroStep, str, str, int], Awaitable[None]]
+ApprovalCallback = Callable[[ApprovalRequest], Awaitable[bool]]
+# Display-only and fire-and-forget: the sink must never block the action it describes.
+CursorSink = Callable[[AgentCursorEvent], None]
+
+
+@dataclass
+class ExecutionResult:
+    completed_steps: int
+    total_steps: int
+    drifted: bool = False
+    drift_reason: str = ""
+    aborted: bool = False
+    denied_by_user: bool = False
+    total_ms: int = 0
+    done_requested: bool = False
+    done_reason: str = ""
+    step_logs: list[str] = field(default_factory=list)
+
+
+# Tracing settings for generated line art (tuned on 1376x768 Gemini output: ~300 strokes).
+_SKETCH_TRACE = TraceSettings(
+    work_width=900,
+    ink_threshold=150,
+    smooth_radius=3,
+    simplify_px=0.9,
+    min_stroke_px=6.0,
+    join_gap_px=2.5,
+    max_strokes=420,
+)
+# Browsers deliver one pointermove per display frame, so the pen must move slowly
+# enough that every frame lands close to the true path (~15pt per 60Hz frame).
+_SKETCH_PT_PER_MS = 0.9
+_SKETCH_MS_PER_VERTEX = 9
+_SKETCH_FRONT_CHECK_EVERY = 25
+_SKETCH_STROKE_GAP_S = 0.018
+# Keep generated strokes off Excalidraw/jspaint toolbars, hints and zoom controls.
+_SKETCH_MARGIN = {"left": 0.06, "right": 0.06, "top": 0.20, "bottom": 0.12}
+GENERATED_IMAGE_DIR = Path.home() / "Pictures" / "Airtap"
+_CURSOR_PATH_MAX_POINTS = 48
+# The user's pointer is put back only if it is still where our last event left it.
+_POINTER_RESTORE_TOLERANCE_PT = 3.0
+
+
+def cursor_path(points: list[list[float]], max_points: int) -> list[list[float]]:
+    """Downsample a pointer route for display, keeping both endpoints."""
+    if len(points) <= max_points:
+        picked = points
+    else:
+        stride = (len(points) - 1) / (max_points - 1)
+        picked = [points[round(i * stride)] for i in range(max_points)]
+    return [[round(p[0], 1), round(p[1], 1)] for p in picked]
+
+
+def should_restore_pointer(now: tuple[float, float], left_at: tuple[float, float], tolerance: float) -> bool:
+    """True when the pointer has not moved since our action left it at ``left_at``."""
+    return abs(now[0] - left_at[0]) <= tolerance and abs(now[1] - left_at[1]) <= tolerance
+
+
+def resolve_space(step: MacroStep) -> str:
+    """Effective coordinate space: an explicit ``space`` wins; otherwise 0..1 coords mean screen_norm."""
+    if "space" in step.model_fields_set:
+        return step.space
+    values = [v for v in (step.x, step.y, step.x2, step.y2) if v is not None]
+    values += [c for p in (step.points or []) for c in p[:2]]
+    if values and all(0.0 <= float(v) <= 1.0 for v in values):
+        return "screen_norm"
+    return "screen_pt"
+
+
+def sketch_stroke_duration_ms(points: list[list[float]]) -> int:
+    """Pen time for one stroke in screen points: slow enough for 60Hz pointer sampling."""
+    length = stroke_length([(p[0], p[1]) for p in points])
+    return int(max(50, _SKETCH_MS_PER_VERTEX * len(points), length / _SKETCH_PT_PER_MS))
+
+
+def sketch_target_box(snap: DesktopSnapshot) -> tuple[float, float, float, float]:
+    """Drawing box (x, y, w, h) in screen points inside the canvas, minus UI margins."""
+    cb = snap.canvas_bounds or {"x": 0, "y": 0, "w": snap.screen_w, "h": snap.screen_h}
+    x = cb["x"] + cb["w"] * _SKETCH_MARGIN["left"]
+    y = cb["y"] + cb["h"] * _SKETCH_MARGIN["top"]
+    w = cb["w"] * (1.0 - _SKETCH_MARGIN["left"] - _SKETCH_MARGIN["right"])
+    h = cb["h"] * (1.0 - _SKETCH_MARGIN["top"] - _SKETCH_MARGIN["bottom"])
+    return x, y, w, h
+
+
+_MAC_KEYCODES: dict[str, int] = {
+    "return": 36,
+    "enter": 36,
+    "tab": 48,
+    "space": 49,
+    "delete": 51,
+    "backspace": 51,
+    "escape": 53,
+    "esc": 53,
+    "left": 123,
+    "right": 124,
+    "down": 125,
+    "up": 126,
+    "a": 0,
+    "b": 11,
+    "c": 8,
+    "d": 2,
+    "e": 14,
+    "f": 3,
+    "g": 5,
+    "h": 4,
+    "i": 34,
+    "j": 38,
+    "k": 40,
+    "l": 37,
+    "m": 46,
+    "n": 45,
+    "o": 31,
+    "p": 35,
+    "q": 12,
+    "r": 15,
+    "s": 1,
+    "t": 17,
+    "u": 32,
+    "v": 9,
+    "w": 13,
+    "x": 7,
+    "y": 16,
+    "z": 6,
+    "0": 29,
+    "1": 18,
+    "2": 19,
+    "3": 20,
+    "4": 21,
+    "5": 23,
+    "6": 22,
+    "7": 26,
+    "8": 28,
+    "9": 25,
+    "-": 27,
+    "=": 24,
+    "[": 33,
+    "]": 30,
+    ";": 41,
+    "'": 39,
+    ",": 43,
+    ".": 47,
+    "/": 44,
+    "\\": 42,
+    "`": 50,
+    "f1": 122,
+    "f2": 120,
+    "f3": 99,
+    "f4": 118,
+    "f5": 96,
+    "f6": 97,
+    "f7": 98,
+    "f8": 100,
+    "f9": 101,
+    "f10": 109,
+    "f11": 103,
+    "f12": 111,
+}
+
+
+class SpeculativeExecutor:
+    """Executes multi-step MacroPlans locally with daemon RPC, strict safety checks, and process-group STOP."""
+
+    def __init__(
+        self,
+        inspector: AXInspector,
+        *,
+        dry_run: bool = True,
+        yolo_mode: bool = False,
+        step_pacing_ms: int = 15,
+        daemon: NativeDaemonClient | None = None,
+        image_client: GeminiImageClient | None = None,
+        cursor_sink: CursorSink | None = None,
+    ):
+        self.inspector = inspector
+        self.cursor_sink = cursor_sink
+        self._cursor_seq = 0
+        self.image_client = image_client
+        # Belt-and-braces: demo inspector can NEVER run live OS injection or YOLO
+        self.dry_run = dry_run or inspector.demo_mode
+        self.yolo_mode = yolo_mode and (not self.dry_run) and (not inspector.demo_mode)
+        self.step_pacing_ms = step_pacing_ms
+        self.daemon = daemon
+        self._active_proc: asyncio.subprocess.Process | None = None
+
+    def terminate_active_process(self) -> None:
+        proc = self._active_proc
+        if proc is not None and proc.returncode is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+
+    def _inject_click(self, x: int, y: int) -> None:
+        if platform.system() != "Darwin":
+            return
+        import Quartz
+
+        pt = (float(x), float(y))
+        for ev_type in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+            ev = Quartz.CGEventCreateMouseEvent(None, ev_type, pt, Quartz.kCGMouseButtonLeft)
+            Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, 1)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            time.sleep(0.004)
+
+    def _inject_key(self, key_name: str, modifiers: list[str] | None = None) -> bool:
+        if platform.system() != "Darwin":
+            return True
+        import Quartz
+
+        code = _MAC_KEYCODES.get(key_name.lower())
+        if code is None:
+            return False
+        flags = 0
+        for mod in modifiers or []:
+            m = mod.lower()
+            if m in ("cmd", "command", "meta"):
+                flags |= Quartz.kCGEventFlagMaskCommand
+            elif m in ("ctrl", "control"):
+                flags |= Quartz.kCGEventFlagMaskControl
+            elif m in ("alt", "opt", "option"):
+                flags |= Quartz.kCGEventFlagMaskAlternate
+            elif m == "shift":
+                flags |= Quartz.kCGEventFlagMaskShift
+
+        down = Quartz.CGEventCreateKeyboardEvent(None, code, True)
+        up = Quartz.CGEventCreateKeyboardEvent(None, code, False)
+        if flags:
+            Quartz.CGEventSetFlags(down, flags)
+            Quartz.CGEventSetFlags(up, flags)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
+        time.sleep(0.004)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
+        return True
+
+    def _inject_text_interruptible(self, text: str, enter: bool, abort_event: asyncio.Event) -> bool:
+        if platform.system() != "Darwin":
+            return True
+        import Quartz
+
+        for ch in text:
+            if abort_event.is_set():
+                return False
+            utf16_len = len(ch.encode("utf-16-le")) // 2
+            down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
+            up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
+            Quartz.CGEventKeyboardSetUnicodeString(down, utf16_len, ch)
+            Quartz.CGEventKeyboardSetUnicodeString(up, utf16_len, ch)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
+            time.sleep(0.003)
+        if enter and not abort_event.is_set():
+            self._inject_key("return")
+        return not abort_event.is_set()
+
+    def _inject_scroll(self, dx: int, dy: int, x: int | None = None, y: int | None = None) -> None:
+        if platform.system() != "Darwin":
+            return
+        import Quartz
+
+        if x is not None and y is not None:
+            move = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (float(x), float(y)), Quartz.kCGMouseButtonLeft)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, move)
+        ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, int(dy), int(dx))
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+    def _map_xy(self, x: float, y: float, space: str, snap: DesktopSnapshot) -> tuple[float, float]:
+        """Map screen_pt, screen_norm (0..1), or canvas_norm (0..1) into macOS logical screen points."""
+        if space == "canvas_norm" and snap.canvas_bounds:
+            cb = snap.canvas_bounds
+            cx = max(0.0, min(1.0, float(x)))
+            cy = max(0.0, min(1.0, float(y)))
+            return (cb["x"] + cx * cb["w"], cb["y"] + cy * cb["h"])
+        # No CANVAS_BOUNDS was shown to the model (e.g. full-screen canvas): it reasoned
+        # about the whole screenshot, so canvas_norm means screen_norm here.
+        if space in ("screen_norm", "canvas_norm"):
+            return (max(0.0, min(1.0, float(x))) * snap.screen_w, max(0.0, min(1.0, float(y))) * snap.screen_h)
+        return (float(x), float(y))
+
+    def _is_point_in_canvas(self, x: float, y: float, snap: DesktopSnapshot) -> bool:
+        cb = snap.canvas_bounds
+        if not cb:
+            return False
+        return cb["x"] <= x <= (cb["x"] + cb["w"]) and cb["y"] <= y <= (cb["y"] + cb["h"])
+
+    def _resolve_target_node(self, step: MacroStep, snap: DesktopSnapshot) -> AXNode | None:
+        """Resolve real OS target strictly: fingerprint MUST match when present (no stale ax_id fallback)."""
+        if step.op == "click_ax":
+            if step.ax_fingerprint:
+                return next((e for e in snap.elements if e.fingerprint == step.ax_fingerprint), None)
+            if step.ax_id:
+                by_id = next((e for e in snap.elements if e.id == step.ax_id), None)
+                if by_id is not None:
+                    return by_id
+            if step.label:
+                lbl = step.label.strip().lower()
+                return next((e for e in snap.elements if e.title.strip().lower() == lbl), None)
+            return None
+
+        if step.op in ("click_xy", "double_click", "right_click") and step.x is not None and step.y is not None:
+            sx, sy = self._map_xy(step.x, step.y, resolve_space(step), snap)
+            return self.inspector.element_at(int(round(sx)), int(round(sy)), snap)
+
+        return None
+
+    async def _kill_process_group(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is not None:
+            return
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+        except Exception:
+            with contextlib.suppress(Exception):
+                proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=1.0)
+        except TimeoutError:
+            try:
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGKILL)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+
+    def _show_cursor(
+        self,
+        kind: AgentCursorKind,
+        point: tuple[float, float] | None,
+        path: list[list[float]],
+        duration_ms: int,
+        label: str,
+        snap: DesktopSnapshot,
+    ) -> None:
+        """Tell the HUD / phone where the agent's own cursor is going (dry-run included)."""
+        if self.cursor_sink is None:
+            return
+        self._cursor_seq += 1
+        self.cursor_sink(
+            AgentCursorEvent(
+                kind=kind,
+                x=round(point[0], 1) if point else None,
+                y=round(point[1], 1) if point else None,
+                path=cursor_path(path, _CURSOR_PATH_MAX_POINTS),
+                duration_ms=duration_ms,
+                label=label[:40],
+                screen_w=snap.screen_w,
+                screen_h=snap.screen_h,
+                seq=self._cursor_seq,
+            )
+        )
+
+    async def _pointer_position(self) -> tuple[float, float] | None:
+        """The user's real pointer before we inject, or None when it cannot be read."""
+        if self.daemon is None:
+            return None
+        res = await self.daemon.pointer_get()
+        if not res.get("ok"):
+            logger.warning("pointer_get failed; pointer will not be restored", extra={"response": res})
+            return None
+        return float(res["x"]), float(res["y"])
+
+    async def _restore_pointer(self, saved: tuple[float, float] | None, left_at: tuple[float, float]) -> None:
+        """Put the user's pointer back where it was, unless they moved it meanwhile."""
+        if saved is None or self.daemon is None:
+            return
+        res = await self.daemon.pointer_get()
+        if not res.get("ok"):
+            logger.warning("pointer_get failed after action", extra={"response": res})
+            return
+        if not should_restore_pointer((float(res["x"]), float(res["y"])), left_at, _POINTER_RESTORE_TOLERANCE_PT):
+            return
+        moved = await self.daemon.pointer_move(saved[0], saved[1])
+        if not moved.get("ok"):
+            logger.warning("pointer_move failed", extra={"response": moved, "x": saved[0], "y": saved[1]})
+
+    async def _run_single_step(
+        self,
+        step: MacroStep,
+        resolved_node: AXNode | None,
+        abort_event: asyncio.Event,
+        *,
+        run_dry: bool,
+        snap: DesktopSnapshot | None = None,
+    ) -> tuple[bool, str]:
+        op = step.op
+        prefix = "[DRY-RUN] " if run_dry else ""
+        use_daemon = (not run_dry) and (self.daemon is not None) and (not self.inspector.demo_mode)
+        cur_snap = snap or DesktopSnapshot()
+
+        if op in ("focus_app", "launch_app"):
+            app = step.app or "Finder"
+            self._show_cursor("status", None, [], 0, step.label or app, cur_snap)
+            if not run_dry and platform.system() == "Darwin":
+                if use_daemon and self.daemon is not None:
+                    res = await self.daemon.launch_app(app)
+                    if res.get("ok"):
+                        return True, f"Launched/Focused {res.get('app', app)}"
+                    return False, f"App '{app}' failed: {res.get('reason', 'not found')}"
+                try:
+                    proc_res = await asyncio.to_thread(subprocess.run, ["open", "-a", app], check=False, timeout=3)
+                    if proc_res.returncode != 0:
+                        return False, f"App '{app}' not found"
+                except subprocess.TimeoutExpired:
+                    return False, f"focus_app '{app}' timed out"
+            return True, f"{prefix}Focused {app}"
+
+        if op == "list_apps":
+            if not run_dry and use_daemon and self.daemon is not None:
+                res = await self.daemon.list_apps()
+                if res.get("ok"):
+                    installed = res.get("installed", [])
+                    running = [r.get("name", "") for r in res.get("running", []) if isinstance(r, dict)]
+                    return True, f"Running: {', '.join(running[:15])} | Installed: {', '.join(installed[:45])}"
+            return True, f"{prefix}Apps: Freeform, Notes, Preview, Safari, Google Chrome, Finder"
+
+        if op == "open_url":
+            url = (step.url or "").strip()
+            if not is_safe_url(url):
+                return False, f"Blocked unsafe URL scheme: {url}"
+            self._show_cursor("status", None, [], 0, step.label or url, cur_snap)
+            if not run_dry and platform.system() == "Darwin":
+                if use_daemon and self.daemon is not None:
+                    res = await self.daemon.open_url(url)
+                    if res.get("ok"):
+                        return True, f"Opened {url}"
+                try:
+                    await asyncio.to_thread(subprocess.run, ["open", url], check=False, timeout=3)
+                except subprocess.TimeoutExpired:
+                    return False, f"open_url '{url}' timed out"
+            return True, f"{prefix}Opened {url}"
+
+        if op == "click_ax":
+            if resolved_node is not None:
+                node_pt = (float(resolved_node.cx), float(resolved_node.cy))
+                self._show_cursor("click", node_pt, [], 0, resolved_node.title or step.label or "", cur_snap)
+                if not run_dry:
+                    pressed_bg = False
+                    if use_daemon and self.daemon is not None and resolved_node.role != "OCRText":
+                        res = await self.daemon.press_at(
+                            resolved_node.cx,
+                            resolved_node.cy,
+                            expected_title=resolved_node.title,
+                            expected_role=resolved_node.role,
+                        )
+                        pressed_bg = bool(res.get("ok"))
+                    if not pressed_bg:
+                        saved = await self._pointer_position() if use_daemon else None
+                        await asyncio.to_thread(self._inject_click, resolved_node.cx, resolved_node.cy)
+                        await self._restore_pointer(saved, node_pt)
+                    mode_tag = "AXPress(bg)" if pressed_bg else f"Click @({resolved_node.cx},{resolved_node.cy})"
+                    return True, f'{mode_tag} {resolved_node.id} "{resolved_node.title}"'
+                return True, f'{prefix}Clicked {resolved_node.id} "{resolved_node.title}" @({resolved_node.cx},{resolved_node.cy})'
+            if step.x is not None and step.y is not None:
+                fallback_pt = (float(step.x), float(step.y))
+                self._show_cursor("click", fallback_pt, [], 0, step.label or "", cur_snap)
+                if not run_dry:
+                    saved = await self._pointer_position() if use_daemon else None
+                    await asyncio.to_thread(self._inject_click, int(round(step.x)), int(round(step.y)))
+                    await self._restore_pointer(saved, fallback_pt)
+                return True, f"{prefix}Clicked fallback @({step.x},{step.y})"
+            return False, f"AX target {step.ax_id or step.ax_fingerprint} not found in current UI"
+
+        if op in ("click_xy", "double_click", "right_click"):
+            if step.x is None or step.y is None:
+                return False, f"{op} missing coordinates"
+            sx, sy = self._map_xy(step.x, step.y, resolve_space(step), cur_snap)
+            xi, yi = int(round(sx)), int(round(sy))
+            clicks = 2 if op == "double_click" else 1
+            btn = "right" if op == "right_click" else step.button
+            cursor_kind: AgentCursorKind = "click" if op == "click_xy" else op
+            self._show_cursor(cursor_kind, (sx, sy), [], 0, step.label or "", cur_snap)
+            if not run_dry:
+                if use_daemon and self.daemon is not None:
+                    # A context menu stays under the pointer: only left clicks give it back.
+                    saved = await self._pointer_position() if op != "right_click" else None
+                    res = await self.daemon.mouse_click(xi, yi, button=btn, clicks=clicks)
+                    if res.get("ok"):
+                        await self._restore_pointer(saved, (float(xi), float(yi)))
+                        return True, f"{op} @({xi},{yi})"
+                    if op != "click_xy":
+                        return False, f"{op} failed: {res.get('reason', 'daemon error')}"
+                elif op != "click_xy":
+                    return False, f"{op} needs the native airtap-mac daemon"
+                await asyncio.to_thread(self._inject_click, xi, yi)
+            return True, f"{prefix}{op} @({xi},{yi})"
+
+        if op == "drag":
+            if step.x is None or step.y is None or step.x2 is None or step.y2 is None:
+                return False, "drag missing x, y, x2, y2"
+            x1, y1 = self._map_xy(step.x, step.y, resolve_space(step), cur_snap)
+            x2, y2 = self._map_xy(step.x2, step.y2, resolve_space(step), cur_snap)
+            self._show_cursor("drag", (x1, y1), [[x1, y1], [x2, y2]], step.duration_ms, step.label or "", cur_snap)
+            if not run_dry:
+                if not use_daemon or self.daemon is None:
+                    return False, "drag needs the native airtap-mac daemon"
+                saved = await self._pointer_position()
+                res = await self.daemon.drag(x1, y1, x2, y2, duration_ms=step.duration_ms, button=step.button)
+                if not res.get("ok"):
+                    return False, f"drag failed: {res.get('reason', 'error')}"
+                await self._restore_pointer(saved, (x2, y2))
+            return True, f"{prefix}Dragged ({int(x1)},{int(y1)})→({int(x2)},{int(y2)})"
+
+        if op == "draw_path":
+            pts = step.points or []
+            if len(pts) < 2:
+                return False, "draw_path requires at least 2 [x, y] points"
+            mapped = [
+                [round(mx, 1), round(my, 1)]
+                for p in pts
+                if len(p) >= 2
+                for mx, my in [self._map_xy(p[0], p[1], resolve_space(step), cur_snap)]
+            ]
+            if len(mapped) < 2:
+                return False, "draw_path had invalid points"
+            curve = [[round(cx, 1), round(cy, 1)] for cx, cy in catmull_rom([(p[0], p[1]) for p in mapped], 4.0)]
+            duration = max(step.duration_ms, sketch_stroke_duration_ms(mapped))
+            start_pt = (curve[0][0], curve[0][1])
+            self._show_cursor("draw", start_pt, curve, duration, step.label or "", cur_snap)
+            if not run_dry:
+                if not use_daemon or self.daemon is None:
+                    return False, "draw_path needs the native airtap-mac daemon"
+                saved = await self._pointer_position()
+                res = await self.daemon.draw_path(curve, duration_ms=duration, button=step.button)
+                if not res.get("ok"):
+                    return False, f"draw_path failed: {res.get('reason', 'error')}"
+                await self._restore_pointer(saved, (curve[-1][0], curve[-1][1]))
+            return True, f"{prefix}Drew path ({len(mapped)} pts · {step.label or 'stroke'})"
+
+        if op == "sketch_image":
+            return await self._sketch_image(step, cur_snap, abort_event, run_dry=run_dry, use_daemon=use_daemon)
+
+        if op == "generate_image":
+            return await self._generate_image(step, run_dry=run_dry)
+
+        if op == "observe":
+            return True, f"{prefix}Observed fresh screen"
+
+        if op == "done":
+            return True, step.reason or step.text or "Tamamlandı."
+
+        if op == "type":
+            txt = step.text or ""
+            self._show_cursor("type", None, [], 0, step.label or txt[:28], cur_snap)
+            if not run_dry:
+                if use_daemon and self.daemon is not None and len(txt) <= 400:
+                    res = await self.daemon.type_fast(txt, enter=step.enter)
+                    if res.get("ok"):
+                        return True, f'Typed "{txt[:42]}"' + (" + Enter" if step.enter else "")
+                ok = await asyncio.to_thread(self._inject_text_interruptible, txt, step.enter, abort_event)
+                if not ok:
+                    return False, "Typing interrupted by STOP"
+            return True, f'{prefix}Typed "{txt[:42]}"' + (" + Enter" if step.enter else "")
+
+        if op == "hotkey":
+            keys = step.keys or []
+            if not keys:
+                return False, "Empty hotkey"
+            self._show_cursor("key", None, [], 0, step.label or "+".join(keys), cur_snap)
+            if not run_dry:
+                if use_daemon and self.daemon is not None:
+                    res = await self.daemon.hotkey(keys)
+                    if res.get("ok"):
+                        return True, f"Hotkey {'+'.join(keys)}"
+                ok = await asyncio.to_thread(self._inject_key, keys[-1], keys[:-1])
+                if not ok:
+                    return False, f"Unsupported keycode in hotkey: {keys[-1]}"
+            return True, f"{prefix}Hotkey {'+'.join(keys)}"
+
+        if op == "key":
+            k = step.name or "Return"
+            self._show_cursor("key", None, [], 0, step.label or k, cur_snap)
+            if not run_dry:
+                if use_daemon and self.daemon is not None:
+                    res = await self.daemon.hotkey([k])
+                    if res.get("ok"):
+                        return True, f"Key {k}"
+                ok = await asyncio.to_thread(self._inject_key, k, None)
+                if not ok:
+                    return False, f"Unsupported keycode: {k}"
+            return True, f"{prefix}Key {k}"
+
+        if op == "scroll":
+            sx_opt: int | None = None
+            sy_opt: int | None = None
+            if step.x is not None and step.y is not None:
+                fx, fy = self._map_xy(step.x, step.y, resolve_space(step), cur_snap)
+                sx_opt, sy_opt = int(round(fx)), int(round(fy))
+            scroll_pt = (float(sx_opt), float(sy_opt)) if sx_opt is not None and sy_opt is not None else None
+            self._show_cursor("scroll", scroll_pt, [], 0, step.label or "", cur_snap)
+            if not run_dry:
+                await asyncio.to_thread(self._inject_scroll, step.dx, step.dy, sx_opt, sy_opt)
+            return True, f"{prefix}Scrolled ({step.dx},{step.dy})"
+
+        if op == "wait_ui":
+            await self._interruptible_sleep(min(step.wait_ms, 3000) / 1000.0, abort_event)
+            return True, f"{prefix}Waited {step.wait_ms}ms"
+
+        if op == "shell":
+            cmd = step.command or ""
+            if run_dry:
+                return True, f"{prefix}Would run shell: {cmd}"
+            proc = await asyncio.create_subprocess_shell(
+                cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+            self._active_proc = proc
+            comm_task = asyncio.create_task(proc.communicate())
+            abort_task = asyncio.create_task(abort_event.wait())
+            try:
+                done, _pending = await asyncio.wait(
+                    {comm_task, abort_task},
+                    timeout=15.0,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                abort_task.cancel()
+                if abort_event.is_set() or comm_task not in done:
+                    await self._kill_process_group(proc)
+                    comm_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await comm_task
+                    return False, "Shell command stopped or timed out"
+                out, err = comm_task.result()
+                combined = ((out or b"").decode("utf-8", errors="ignore") + "\n" + (err or b"").decode("utf-8", errors="ignore")).strip()
+                snippet = combined[:1200]
+                return True, f"Shell exit={proc.returncode}: {snippet or 'ok'}"
+            finally:
+                if not abort_task.done():
+                    abort_task.cancel()
+                self._active_proc = None
+
+        if op == "say":
+            return True, step.text or ""
+
+        return False, f"Unsupported op: {op}"
+
+    async def _sketch_image(
+        self,
+        step: MacroStep,
+        snap: DesktopSnapshot,
+        abort_event: asyncio.Event,
+        *,
+        run_dry: bool,
+        use_daemon: bool,
+    ) -> tuple[bool, str]:
+        """Generate realistic line art for ``step.prompt``, trace it, and re-draw it stroke by stroke."""
+        subject = (step.prompt or step.text or step.label or "").strip()
+        if not subject:
+            return False, "sketch_image requires a 'prompt' describing what to draw"
+        if run_dry:
+            return True, f"[DRY-RUN] Would sketch '{subject[:60]}'"
+        if self.image_client is None:
+            return False, "sketch_image needs GEMINI_API_KEY (image model unavailable)"
+        if not use_daemon or self.daemon is None:
+            return False, "sketch_image needs the native airtap-mac daemon for mouse drawing"
+        try:
+            image = await self.image_client.generate(line_art_prompt(subject), normalize_aspect(step.aspect))
+            drawing = await asyncio.to_thread(trace_line_art, image.data, _SKETCH_TRACE)
+        except (ImageGenerationError, LineTraceError) as exc:
+            return False, f"sketch_image failed: {exc}"
+        reference = output_path(GENERATED_IMAGE_DIR, f"{subject}-lineart", image.mime)
+        await asyncio.to_thread(reference.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(reference.write_bytes, image.data)
+        if abort_event.is_set():
+            return False, "Sketch stopped by user"
+        # Generation takes seconds: re-read the screen so the box matches the window as it is
+        # now, and refuse to draw if a different app came to the front meanwhile.
+        fresh = await self.inspector.snapshot_async((snap.screen_w, snap.screen_h), daemon=self.daemon, allow_ocr=False)
+        # App names differ between AX and NSWorkspace ("Google Chrome" vs "Chrome"): compare bundle ids.
+        if snap.bundle_id and fresh.bundle_id and fresh.bundle_id != snap.bundle_id:
+            return False, f"Front app changed from '{snap.front_app}' to '{fresh.front_app}' before drawing; not drawing"
+        target_bundle = fresh.bundle_id
+        strokes = fit_into_box(drawing, *sketch_target_box(fresh))
+        saved = await self._pointer_position()
+        try:
+            return await self._draw_sketch_strokes(strokes, subject, image.latency_ms, str(reference), target_bundle, fresh, abort_event)
+        finally:
+            last = next((st[-1] for st in reversed(strokes) if len(st) >= 2), None)
+            if last is not None:
+                await self._restore_pointer(saved, (last[0], last[1]))
+
+    async def _draw_sketch_strokes(
+        self,
+        strokes: list[list[list[float]]],
+        subject: str,
+        image_latency_ms: int,
+        reference: str,
+        target_bundle: str,
+        fresh: DesktopSnapshot,
+        abort_event: asyncio.Event,
+    ) -> tuple[bool, str]:
+        """Draw traced strokes one by one, stopping on STOP or when another app takes the front."""
+        assert self.daemon is not None
+        drawn = 0
+        t0 = time.perf_counter()
+        for index, stroke in enumerate(strokes):
+            if abort_event.is_set():
+                return False, f"Sketch stopped by user after {drawn}/{len(strokes)} strokes"
+            if len(stroke) < 2:
+                continue
+            if index % _SKETCH_FRONT_CHECK_EVERY == 0 and index > 0:
+                front = await self.daemon.front_app()
+                if front.get("ok") and target_bundle and front.get("bundle_id") != target_bundle:
+                    return False, (
+                        f"Stopped sketch after {drawn}/{len(strokes)} strokes: "
+                        f"'{front.get('front_app')}' replaced '{fresh.front_app}' in front"
+                    )
+            stroke_ms = sketch_stroke_duration_ms(stroke)
+            self._show_cursor("draw", (stroke[0][0], stroke[0][1]), stroke, stroke_ms, subject, fresh)
+            res = await self.daemon.draw_path(stroke, duration_ms=stroke_ms, button="left")
+            if not res.get("ok"):
+                return False, f"sketch_image stroke {drawn + 1}/{len(strokes)} failed: {res.get('reason', 'error')}"
+            drawn += 1
+            await self._interruptible_sleep(_SKETCH_STROKE_GAP_S, abort_event)
+        return True, (
+            f"Sketched '{subject[:50]}' with {drawn} strokes "
+            f"(image {image_latency_ms}ms, drawing {int((time.perf_counter() - t0) * 1000)}ms, reference {reference})"
+        )
+
+    async def _generate_image(self, step: MacroStep, *, run_dry: bool) -> tuple[bool, str]:
+        """Generate a finished realistic picture, save it under ~/Pictures/Airtap and open it."""
+        subject = (step.prompt or step.text or step.label or "").strip()
+        if not subject:
+            return False, "generate_image requires a 'prompt'"
+        if run_dry:
+            return True, f"[DRY-RUN] Would generate image '{subject[:60]}'"
+        if self.image_client is None:
+            return False, "generate_image needs GEMINI_API_KEY (image model unavailable)"
+        try:
+            image = await self.image_client.generate(picture_prompt(subject), normalize_aspect(step.aspect))
+        except ImageGenerationError as exc:
+            return False, f"generate_image failed: {exc}"
+        path = output_path(GENERATED_IMAGE_DIR, subject, image.mime)
+        await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(path.write_bytes, image.data)
+        if platform.system() == "Darwin":
+            proc = await asyncio.to_thread(subprocess.run, ["open", str(path)], check=False, timeout=5)
+            if proc.returncode != 0:
+                return False, f"Image saved to {path} but 'open' exited {proc.returncode}"
+        return True, f"Generated image saved to {path} ({image.latency_ms}ms) and opened"
+
+    async def _interruptible_sleep(self, seconds: float, abort_event: asyncio.Event) -> None:
+        if seconds <= 0:
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(abort_event.wait(), timeout=seconds)
+
+    async def _verify_expect(
+        self,
+        step: MacroStep,
+        before: DesktopSnapshot,
+        abort_event: asyncio.Event,
+        *,
+        run_dry: bool,
+    ) -> tuple[bool, str, DesktopSnapshot]:
+        exp = step.expect
+        if exp is None or run_dry:
+            return True, "", before
+
+        has_condition = any([exp.front_app, exp.ax_changed, exp.contains_text, exp.url_contains])
+        if not has_condition and exp.wait_ms:
+            await self._interruptible_sleep(min(exp.wait_ms, 5000) / 1000.0, abort_event)
+            latest = await self.inspector.snapshot_async((before.screen_w, before.screen_h), daemon=self.daemon, allow_ocr=False)
+            return True, "", latest
+
+        deadline = time.perf_counter() + (max(exp.wait_ms or 250, 120) / 1000.0)
+        latest = before
+        last_cdp_check = 0.0
+        cached_cdp_url: str | None = None
+
+        while not abort_event.is_set():
+            latest = await self.inspector.snapshot_async((before.screen_w, before.screen_h), daemon=self.daemon, allow_ocr=False)
+            ok = True
+            reason = ""
+            if exp.front_app and exp.front_app.lower() not in latest.front_app.lower():
+                ok = False
+                reason = f"Expected front_app '{exp.front_app}', got '{latest.front_app}'"
+            elif exp.ax_changed and latest.ax_hash == before.ax_hash:
+                ok = False
+                reason = "Expected UI state to change, AX hash unchanged"
+            elif exp.contains_text:
+                haystack = f"{latest.window_title} " + " ".join(f"{e.title} {e.value or ''}" for e in latest.elements)
+                if exp.contains_text.lower() not in haystack.lower():
+                    ok = False
+                    reason = f"Expected text '{exp.contains_text}' not visible"
+            elif exp.url_contains:
+                now_m = time.monotonic()
+                if (now_m - last_cdp_check) >= 0.25:
+                    from airtap.os.cdp import get_chrome_active_url
+
+                    cached_cdp_url = await get_chrome_active_url()
+                    last_cdp_check = now_m
+                url_haystack = f"{cached_cdp_url or ''} {latest.window_title} " + " ".join(
+                    (e.value or "") for e in latest.elements if e.role in ("AXTextField", "AXComboBox", "AXSearchField")
+                )
+                if exp.url_contains.lower() not in url_haystack.lower():
+                    ok = False
+                    reason = f"Expected URL containing '{exp.url_contains}'"
+
+            if ok:
+                return True, "", latest
+            if time.perf_counter() >= deadline:
+                return False, reason, latest
+            await self._interruptible_sleep(0.06, abort_event)
+
+        return False, "Aborted during expect wait", latest
+
+    async def execute_plan(
+        self,
+        plan: MacroPlan,
+        initial_snapshot: DesktopSnapshot,
+        *,
+        reflex_risk: RiskLevel = 0,
+        abort_event: asyncio.Event,
+        on_step: StepCallback | None = None,
+        on_approval: ApprovalCallback | None = None,
+    ) -> ExecutionResult:
+        t0 = time.perf_counter()
+        run_dry = self.dry_run or self.inspector.demo_mode  # Freeze mode per run!
+        snap = initial_snapshot
+        completed = 0
+        step_logs: list[str] = []
+
+        for idx, step in enumerate(plan.steps):
+            if abort_event.is_set():
+                if on_step:
+                    await on_step(step, "aborted", "Stopped by user", 0)
+                return ExecutionResult(
+                    completed_steps=completed,
+                    total_steps=len(plan.steps),
+                    aborted=True,
+                    total_ms=int((time.perf_counter() - t0) * 1000),
+                    step_logs=step_logs,
+                )
+
+            # Refresh snapshot before click_ax steps after a UI-changing step (not between rapid draw_path strokes!)
+            prev_op = plan.steps[idx - 1].op if idx > 0 else ""
+            if not run_dry and idx > 0 and step.op == "click_ax" and prev_op not in ("draw_path", "drag", "say"):
+                snap = await self.inspector.snapshot_async((snap.screen_w, snap.screen_h), daemon=self.daemon, allow_ocr=False)
+
+            live_front_app = snap.front_app
+            live_bundle_id = snap.bundle_id
+            if not run_dry and self.daemon is not None and not self.inspector.demo_mode and step.op in ("type", "key", "hotkey", "shell"):
+                fa = await self.daemon.front_app()
+                if fa.get("ok"):
+                    live_front_app = str(fa.get("front_app") or live_front_app)
+                    live_bundle_id = str(fa.get("bundle_id") or live_bundle_id)
+
+            resolved_node = self._resolve_target_node(step, snap)
+            in_canvas = False
+            if step.op in ("drag", "draw_path", "sketch_image"):
+                in_canvas = True
+            elif step.op in ("click_xy", "double_click", "right_click") and step.x is not None and step.y is not None:
+                mx, my = self._map_xy(step.x, step.y, resolve_space(step), snap)
+                in_canvas = self._is_point_in_canvas(mx, my, snap)
+            unresolved_click = (not run_dry) and step.op in ("click_ax", "click_xy") and (resolved_node is None)
+
+            eff_risk, risk_reason = evaluate_step_risk(
+                step,
+                reflex_risk=reflex_risk,
+                resolved_node=resolved_node,
+                front_app=live_front_app,
+                bundle_id=live_bundle_id,
+                unresolved_click=unresolved_click,
+                in_canvas=in_canvas,
+            )
+            if eff_risk >= 2 and not (self.yolo_mode and not run_dry and not self.inspector.demo_mode):
+                real_title = (
+                    resolved_node.title
+                    if resolved_node
+                    else (f"UNRESOLVED @({step.x},{step.y})" if unresolved_click else (step.label or f"{step.op} action"))
+                )
+                safe_text = _redact_value(resolved_node.role if resolved_node else "", step.text)
+                snippet = step.command or safe_text or real_title
+                if on_step:
+                    await on_step(step, "paused", f"Approval required: {risk_reason}", 0)
+                req = ApprovalRequest(
+                    plan_id=plan.plan_id,
+                    step_id=step.id,
+                    title=real_title,
+                    detail=f"{risk_reason} ({str(snippet)[:80]})",
+                    risk=2,
+                    op=step.op,
+                )
+                approved = False
+                if on_approval is not None:
+                    approved = await on_approval(req)
+                if abort_event.is_set():
+                    return ExecutionResult(
+                        completed_steps=completed,
+                        total_steps=len(plan.steps),
+                        aborted=True,
+                        total_ms=int((time.perf_counter() - t0) * 1000),
+                        step_logs=step_logs,
+                    )
+                if not approved:
+                    if on_step:
+                        await on_step(step, "aborted", "Denied at safety gate", 0)
+                    return ExecutionResult(
+                        completed_steps=completed,
+                        total_steps=len(plan.steps),
+                        denied_by_user=True,
+                        total_ms=int((time.perf_counter() - t0) * 1000),
+                        step_logs=step_logs,
+                    )
+
+                # TOCTOU re-verification after approval in live mode
+                if not run_dry and resolved_node is not None and step.op in ("click_ax", "click_xy"):
+                    post_snap = await self.inspector.snapshot_async((snap.screen_w, snap.screen_h), daemon=self.daemon, allow_ocr=False)
+                    rechecked = self._resolve_target_node(step, post_snap)
+                    if rechecked is None or (rechecked.fingerprint != resolved_node.fingerprint and rechecked.title != resolved_node.title):
+                        if on_step:
+                            await on_step(step, "failed", "Target changed during approval", 0)
+                        return ExecutionResult(
+                            completed_steps=completed,
+                            total_steps=len(plan.steps),
+                            drifted=True,
+                            drift_reason="Target changed during approval",
+                            total_ms=int((time.perf_counter() - t0) * 1000),
+                            step_logs=step_logs,
+                        )
+                    snap = post_snap
+                    resolved_node = rechecked
+
+            step_t0 = time.perf_counter()
+            if on_step:
+                await on_step(step, "running", (resolved_node.title if resolved_node else step.label) or step.op, 0)
+
+            step_ok, detail = await self._run_single_step(step, resolved_node, abort_event, run_dry=run_dry, snap=snap)
+            step_logs.append(f"{step.op}: {'OK' if step_ok else 'FAIL'} -> {detail}")
+            if abort_event.is_set():
+                if on_step:
+                    await on_step(step, "aborted", "Stopped by user", int((time.perf_counter() - step_t0) * 1000))
+                return ExecutionResult(
+                    completed_steps=completed,
+                    total_steps=len(plan.steps),
+                    aborted=True,
+                    total_ms=int((time.perf_counter() - t0) * 1000),
+                    step_logs=step_logs,
+                )
+
+            if not step_ok:
+                dur = int((time.perf_counter() - step_t0) * 1000)
+                if on_step:
+                    await on_step(step, "failed", detail, dur)
+                return ExecutionResult(
+                    completed_steps=completed,
+                    total_steps=len(plan.steps),
+                    drifted=True,
+                    drift_reason=detail,
+                    total_ms=int((time.perf_counter() - t0) * 1000),
+                    step_logs=step_logs,
+                )
+
+            if step.op == "done":
+                completed += 1
+                if on_step:
+                    await on_step(step, "done", detail, int((time.perf_counter() - step_t0) * 1000))
+                    for trailing in plan.steps[idx + 1 :]:
+                        if trailing.op == "say" and trailing.text:
+                            await on_step(trailing, "done", trailing.text, 0)
+                return ExecutionResult(
+                    completed_steps=completed,
+                    total_steps=len(plan.steps),
+                    total_ms=int((time.perf_counter() - t0) * 1000),
+                    done_requested=True,
+                    done_reason=detail,
+                    step_logs=step_logs,
+                )
+
+            ok, drift_reason, snap = await self._verify_expect(step, snap, abort_event, run_dry=run_dry)
+            dur = int((time.perf_counter() - step_t0) * 1000)
+
+            if not ok:
+                if on_step:
+                    await on_step(step, "failed", f"UI drift: {drift_reason}", dur)
+                return ExecutionResult(
+                    completed_steps=completed,
+                    total_steps=len(plan.steps),
+                    drifted=True,
+                    drift_reason=drift_reason,
+                    total_ms=int((time.perf_counter() - t0) * 1000),
+                    step_logs=step_logs,
+                )
+
+            completed += 1
+            if on_step:
+                await on_step(step, "done", detail, dur)
+
+            if idx < len(plan.steps) - 1:
+                await self._interruptible_sleep(self.step_pacing_ms / 1000.0, abort_event)
+
+        return ExecutionResult(
+            completed_steps=completed,
+            total_steps=len(plan.steps),
+            total_ms=int((time.perf_counter() - t0) * 1000),
+            step_logs=step_logs,
+        )

@@ -1,0 +1,80 @@
+# Airtap
+
+Phone (native iOS app or PWA) drives the Mac through a Python agent server, a Swift
+input/AX daemon and a Swift HUD.
+
+Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [docs/landscape.md](docs/landscape.md).
+
+## Working loop (every task)
+
+1. **Orient.** Read PLAN.md and name the phase the task serves. Work outside the current phase
+   needs a reason stated to the user.
+2. **Freshness.** Training data has a cutoff, so memory is never a source for anything that
+   changes. Before answering or coding, search primary sources (vendor docs, release notes,
+   official repos, the live API) when the task touches:
+   - model names, IDs, prices, limits, or API shapes;
+   - SDK, library, or OS versions and features;
+   - competitors and the market;
+   - security advisories.
+   Verify model IDs against the provider's live model list. Write what you found, with date and
+   link, into docs/landscape.md or the relevant doc, and say in the reply what was checked and what
+   was not. Re-check docs/landscape.md when it is older than 14 days and the task depends on it.
+3. **Define done first.** Before changing code, state the acceptance check: a test, a benchmark
+   number, or an observable result.
+4. **Measure, don't describe.** Latency-sensitive changes report numbers before and after (p50/p95,
+   same tasks, same machine). No "faster" or "better" without a number.
+5. **Hard-to-reverse decisions** (protocol, data schema, engine choice, public API): run an
+   experiment if one can settle it; otherwise get an independent reviewer, then write a decision
+   record in `docs/decisions/` with the outcome, dissent, and rationale.
+6. **Report honestly.** Say what changed, what was measured, what was not verified, and correct any
+   earlier statement that turned out wrong.
+
+## Engineering rules
+
+- Safety is code, not prompt: every input-posting op passes one gate; risk ≥ 2 (send, delete,
+  pay, credentials, destructive shell) pauses for approval on the phone; STOP or Esc twice halts.
+- Never put timestamps, IDs, window names, or touch coordinates into the planner's frozen prompt
+  prefix (byte-identical cache).
+- No screenshot leaves the Mac while a secure text field is on screen.
+- The wire protocol changes only together with its schema and the tests of every client.
+- `airtap demo` keeps working with zero API keys.
+- Every bug fix ships with the test that would have caught it; every eval-suite regression blocks
+  the merge.
+
+## Commands
+
+- Setup: `uv sync --all-extras && make hooks` (the pre-push hook runs local CI)
+- Local CI, same gates as GitHub: `make ci` (ruff, basedpyright, pytest, Swift builds, iOS build if
+  `ios/` changed, gitleaks). `AIRTAP_CI_IOS=1 make ci` forces the iOS build.
+- Test: `.venv/bin/pytest -q` (the real image-model test runs only with `GEMINI_API_KEY` set)
+- Lint/format: `.venv/bin/ruff check airtap tests`, `.venv/bin/ruff format airtap tests`
+- Type check: `.venv/bin/basedpyright` (0 errors required). pyobjc has no stubs: only files that call
+  Quartz/AppKit disable `reportAttributeAccessIssue`, with a reason comment.
+- iOS signing: copy `ios/Airtap/Config/Local.xcconfig.example` to `Local.xcconfig` (git-ignored) and
+  set your Team ID and bundle id.
+- Native daemon: `make native` → `airtap/bin/airtap-mac`
+- HUD + agent cursor overlay: `make hud` → `airtap/bin/airtap-hud`
+- iOS app: `cd ios/Airtap && xcodegen generate`, then
+  `xcodebuild -project ios/Airtap/Airtap.xcodeproj -scheme Airtap -destination 'id=<udid>' -configuration Debug -derivedDataPath ios/Airtap/build build`
+  and `xcrun devicectl device install app --device <udid> ios/Airtap/build/Build/Products/Debug-iphoneos/Airtap.app`
+- Run: `.venv/bin/airtap start --yolo --tunnel --hud` (a restart issues a new pairing token: rescan the QR)
+
+## Gotchas
+
+- Planner routing lives in `airtap/engine/routing.py`: `gemini-3.5-flash-lite` @minimal for
+  simple goals, `gemini-3.8-flash` @low for complex goals, drift/loop recovery, turn ≥3 and
+  schema repair. 3.8-flash rejects `minimal` thinking (HTTP 400); its default thinking takes 7-10 s.
+- Reflex and planner run in parallel (`orchestrator.handle_goal`); the planner call is cancelled
+  on fast-path / clarify. Never make the planner wait for the reflex.
+- `canvas_bounds` is set for almost every window (largest scroll/web area); do not use it as a
+  vision trigger. A frame adds ~300 ms of planner latency.
+- The agent cursor is display-only: the executor emits `AgentCursorEvent`s through a non-blocking
+  sink, the server broadcasts `agent_cursor` in order before any other event, the HUD draws it in a
+  click-through panel excluded from screen capture (`AIRTAP_CURSOR_CAPTURE=1` to record demos),
+  the iOS app draws it over the stream.
+- After coordinate clicks/drags/draws the daemon puts the user's real pointer back
+  (`pointer_get` / `pointer_move`), unless the user moved it meanwhile. Right clicks are not restored.
+- Browsers ignore input posted to a background process (`postToPid`); injected events must go to
+  the HID tap.
+- Shell edits through heredoc/sed can be blocked by the local guard hook; write scripts to a file
+  and run them instead.

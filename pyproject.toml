@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "airtap"
+version = "0.1.0"
+description = "Control your Mac from your phone by voice and touch: live screen stream, an AI agent with its own cursor, and a safety gate."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "httpx>=0.27.2",
+    "websockets>=13.1",
+    "pillow>=10.4.0",
+    "numpy>=2.1",
+    "mss>=9.0.1",
+    "segno>=1.6.1",
+    "rich>=13.9.0",
+    "typer>=0.12.5",
+]
+
+[project.optional-dependencies]
+macos = [
+    "pyobjc-framework-Quartz>=10.3; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=10.3; sys_platform == 'darwin'",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff==0.17.7",
+    "basedpyright==1.40.2",
+]
+
+[project.scripts]
+airtap = "airtap.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["airtap"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+extend-exclude = ["frontend", "ios", "airtap/ui"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "SIM"]
+# E501: the formatter owns line length; long string literals (prompts, URLs) stay readable on one line.
+# SIM108: ternaries over long numpy expressions read worse than if/else.
+ignore = ["E501", "SIM108"]
+
+[tool.basedpyright]
+include = ["airtap", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+# Quartz/AppKit (pyobjc) ship no stubs; files that call them opt out of attribute checks with a reason.
+reportMissingModuleSource = false
+strict = ["airtap/engine/routing.py", "airtap/os/fingerprint.py"]

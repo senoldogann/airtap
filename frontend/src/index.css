@@ -1,0 +1,130 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --kb: 0px;
+  --lvl: 0;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  color: #f8f7f4;
+  background-color: #191816;
+}
+
+/* 5 Curated Architectural & Ambient Backdrops — extend past safe areas so iOS Safari top & bottom bars match seamlessly */
+.studio-backdrop {
+  position: fixed;
+  inset: -120px;
+  z-index: 0;
+  pointer-events: none;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  transition: background-color 0.45s ease;
+}
+
+.studio-backdrop[data-theme="aura"] {
+  background:
+    radial-gradient(115% 80% at 32% 38%, rgba(196, 158, 118, 0.28), transparent 62%),
+    radial-gradient(105% 75% at 74% 62%, rgba(132, 146, 158, 0.24), transparent 64%),
+    linear-gradient(180deg, #211f1d 0%, #171614 100%);
+}
+
+.studio-backdrop[data-theme="studio"] {
+  background-image:
+    linear-gradient(180deg, rgba(28, 26, 23, 0.22) 0%, rgba(28, 26, 23, 0.14) 50%, rgba(22, 20, 18, 0.34) 100%),
+    url('/studio-concrete.jpg');
+}
+
+.studio-backdrop[data-theme="travertine"] {
+  background-image:
+    radial-gradient(110% 75% at 15% 10%, rgba(255, 251, 244, 0.94), transparent 58%),
+    linear-gradient(148deg, #ede7dd 0%, #dfd7ca 52%, #cfc5b6 100%);
+}
+
+.studio-backdrop[data-theme="silver"] {
+  background-color: #f2f3f5;
+  background-image:
+    radial-gradient(75% 60% at 50% 45%, rgba(255, 255, 255, 0.72), transparent 72%),
+    linear-gradient(to right, rgba(20, 20, 24, 0.065) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 20, 24, 0.065) 1px, transparent 1px);
+  background-size: 100% 100%, 28px 28px, 28px 28px;
+}
+
+.studio-backdrop[data-theme="graphite"] {
+  background:
+    radial-gradient(95% 55% at 50% 0%, rgba(235, 224, 208, 0.11), transparent 60%),
+    linear-gradient(180deg, #1b1a19 0%, #121110 100%);
+}
+
+/* Lightweight GPU-free Live Screen Aura glow — zero filter:blur(68px) overhead on iPhone Safari */
+.aura-glow {
+  position: fixed;
+  inset: -120px;
+  z-index: 0;
+  pointer-events: none;
+  transition: background 1.2s ease;
+}
+
+/* Plain architectural containers (glass goes on controls per layout.md) */
+.studio-panel {
+  background: rgba(24, 23, 21, 0.44);
+  backdrop-filter: blur(28px) saturate(135%);
+  -webkit-backdrop-filter: blur(28px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 20px 50px rgba(14, 13, 11, 0.30);
+}
+
+.studio-panel-light {
+  background: rgba(255, 254, 251, 0.68);
+  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    0 18px 46px rgba(32, 28, 22, 0.10);
+}
+
+.mobile-shell {
+  position: fixed;
+  top: var(--vvt, 0px);
+  left: 0;
+  right: 0;
+  height: var(--vvh, 100dvh);
+  z-index: 1;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes pulseRing {
+  0% { transform: scale(0.95); opacity: 0.78; }
+  100% { transform: scale(1.34); opacity: 0; }
+}
+
+.voice-listening-ring {
+  animation: pulseRing 1.25s ease-out infinite;
+}

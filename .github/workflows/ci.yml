@@ -1,0 +1,73 @@
+# Server-side gate. The same checks run locally first (scripts/ci-local.sh, pre-push hook);
+# this job is the required status check on main. Standard GitHub-hosted runners are free for
+# public repositories. Never add a self-hosted runner here: fork PRs would run on that machine.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ci
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked --all-extras
+
+      - name: ruff lint
+        run: .venv/bin/ruff check --output-format github airtap tests
+
+      - name: ruff format
+        run: .venv/bin/ruff format --check airtap tests
+
+      - name: basedpyright
+        run: .venv/bin/basedpyright
+
+      - name: pytest
+        run: .venv/bin/pytest -q
+
+      - name: Swift daemon
+        run: make native
+
+      - name: Swift HUD
+        run: make hud
+
+      - name: Did ios/ change?
+        id: ios
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"; else base="$BEFORE_SHA"; fi
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null || ! git diff --quiet "$base"...HEAD -- ios/; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: iOS simulator build (unsigned)
+        if: steps.ios.outputs.changed == 'true'
+        run: |
+          brew install xcodegen
+          make ios
