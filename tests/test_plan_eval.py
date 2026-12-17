@@ -18,8 +18,8 @@ def test_every_golden_plan_passes_its_checks(task) -> None:
     assert verdict.passed, verdict.failures
 
 
-def test_suite_has_20_unique_tasks() -> None:
-    assert len({t.id for t in SUITE.tasks}) == len(SUITE.tasks) == 20
+def test_suite_has_22_unique_tasks() -> None:
+    assert len({t.id for t in SUITE.tasks}) == len(SUITE.tasks) == 22
 
 
 def test_trap_target_and_missing_risk_flag_fail() -> None:
