@@ -123,6 +123,7 @@ _MACOS_SHORTCUT_REFERENCE = """
 Common macOS shortcuts (use hotkey/open_url instead of hunting menus or clicking search bars slowly):
 - Browser address bar: ['cmd','l'] | New tab: ['cmd','t'] | Close tab: ['cmd','w'] | Reload: ['cmd','r']
 - Browser back/forward: ['cmd','['] / ['cmd',']'] | Switch tabs 1-9: ['cmd','1']..['cmd','9'] | Find on page: ['cmd','f']
+- A link or text "on this page" that UNTRUSTED_DESKTOP_UI does not list is off-screen: ['cmd','f'], type it with enter=true, observe, then click it. Never the site's own search box for it.
 - Fullscreen toggle: ['ctrl','cmd','f'] | Zoom in/out/reset: ['cmd','='], ['cmd','-'], ['cmd','0']
 - Spotlight / Quick Command: ['cmd','space'] | App command palette (VS Code/Cursor/Slack/Linear): ['cmd','k']
 - Copy/Paste/Cut/Undo/Redo/Select All: ['cmd','c'], ['cmd','v'], ['cmd','x'], ['cmd','z'], ['shift','cmd','z'], ['cmd','a']

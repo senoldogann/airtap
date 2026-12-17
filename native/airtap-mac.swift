@@ -558,11 +558,11 @@ final class AXService {
         }
         var hitRef: AXUIElement?
         let err = AXUIElementCopyElementAtPosition(appInfo.element, Float(x), Float(y), &hitRef)
+        let wantTitle = expectedTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard err == .success, let hitEl = hitRef else {
-            return ["ok": false, "reason": "hit_test_empty"]
+            return pressContaining(app: appInfo.element, x: x, y: y, wantTitle: wantTitle, role: expectedRole)
         }
 
-        let wantTitle = expectedTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var cur: AXUIElement? = hitEl
         for _ in 0..<4 {
             guard let node = cur else { break }
@@ -583,7 +583,7 @@ final class AXService {
                         cur = (p as! AXUIElement)
                         continue
                     }
-                    return ["ok": false, "reason": "title_mismatch", "actual_title": info.title]
+                    return pressContaining(app: appInfo.element, x: x, y: y, wantTitle: wantTitle, role: expectedRole)
                 }
                 if !wantTitle.isEmpty && nodeTitle.isEmpty && hasActions {
                     // Accept unlabeled pressable button only if caller provided no conflicting title
@@ -602,7 +602,50 @@ final class AXService {
                 break
             }
         }
-        return ["ok": false, "reason": "press_unsupported_at_point"]
+        return pressContaining(app: appInfo.element, x: x, y: y, wantTitle: wantTitle, role: expectedRole)
+    }
+
+    /// Presses the element with this role and title whose frame holds the point, found by walking the
+    /// focused window instead of hit-testing. The hit test lands on whatever is drawn on top: Safari's
+    /// find highlight over a link, or a checkbox's label, and the HID click that followed then hit the
+    /// highlight or lost the race to the next AXPress (action eval, 2026-12-17).
+    private func pressContaining(app: AXUIElement, x: Int, y: Int, wantTitle: String, role: String) -> [String: Any] {
+        if wantTitle.isEmpty || role.isEmpty {
+            return ["ok": false, "reason": "press_unsupported_at_point"]
+        }
+        var winRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+              let winEl = winRef else {
+            return ["ok": false, "reason": "no_focused_window"]
+        }
+        let point = CGPoint(x: x, y: y)
+        var queue: [AXUIElement] = [winEl as! AXUIElement]
+        var head = 0
+        let deadline = Date().addingTimeInterval(0.15)
+        while head < queue.count && head < 3000 && Date() < deadline {
+            let el = queue[head]
+            head += 1
+            let info = batchAttributes(el)
+            let hasFrame = info.w > 0 && info.h > 0
+            // A frame that does not hold the point cannot hold the target either.
+            if hasFrame && !CGRect(x: info.x, y: info.y, width: info.w, height: info.h).insetBy(dx: -1, dy: -1).contains(point) {
+                continue
+            }
+            if hasFrame && info.role == role
+                && info.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wantTitle {
+                let pErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
+                if pErr == .success {
+                    return ["ok": true, "method": "kAXPressAction.containing", "title": info.title, "role": info.role]
+                }
+                return ["ok": false, "reason": "press_failed", "ax_error": pErr.rawValue]
+            }
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+               let children = childrenRef as? [AXUIElement] {
+                queue.append(contentsOf: children.prefix(400))
+            }
+        }
+        return ["ok": false, "reason": "press_unsupported_at_point", "visited": head]
     }
 }
 
