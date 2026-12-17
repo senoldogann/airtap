@@ -177,10 +177,7 @@ def _has_possible_calendar_date(parsed: ParsedCron) -> bool:
     if parsed.dom_wildcard or not parsed.dow_wildcard:
         return True
     # Check against a leap year (2024) so Feb 29 is allowed.
-    return any(
-        any(day <= calendar.monthrange(2024, month)[1] for day in parsed.days_of_month)
-        for month in parsed.months
-    )
+    return any(any(day <= calendar.monthrange(2024, month)[1] for day in parsed.days_of_month) for month in parsed.months)
 
 
 def parse_cron(expr: str) -> ParsedCron:

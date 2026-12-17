@@ -319,9 +319,7 @@ class SQLiteSchedulerStore:
                 "SELECT * FROM scheduled_jobs WHERE enabled = 1 ORDER BY COALESCE(next_run_ms, 0) ASC, job_id ASC"
             ).fetchall()
         else:
-            rows = self._conn.execute(
-                "SELECT * FROM scheduled_jobs ORDER BY COALESCE(next_run_ms, 0) ASC, job_id ASC"
-            ).fetchall()
+            rows = self._conn.execute("SELECT * FROM scheduled_jobs ORDER BY COALESCE(next_run_ms, 0) ASC, job_id ASC").fetchall()
         return [self._row_to_job(row) for row in rows]
 
     def delete_job(self, job_id: str) -> bool:

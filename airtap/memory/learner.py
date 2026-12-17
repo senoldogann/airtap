@@ -165,9 +165,7 @@ class SkillLearner:
     ) -> SkillDefinition:
         """Promote a candidate skill into the verified skill library after approval/confirmation."""
         if not (user_approved or verifier_confirmed):
-            raise PermissionError(
-                "Skill promotion requires user_approved=True or verifier_confirmed=True"
-            )
+            raise PermissionError("Skill promotion requires user_approved=True or verifier_confirmed=True")
 
         target_store = self.store if store is None else store
         if target_store is None:

@@ -232,9 +232,7 @@ class SQLiteMemoryStore:
     def put_entry(self, entry: MemoryEntry) -> MemoryEntry:
         """Persist a memory entry across any of the 6 layers with permission gating."""
         if entry.layer in APPROVAL_REQUIRED_LAYERS and not entry.user_approved:
-            raise MemoryPermissionError(
-                f"Layer {entry.layer!r} requires user_approved=True before storing key {entry.key!r}"
-            )
+            raise MemoryPermissionError(f"Layer {entry.layer!r} requires user_approved=True before storing key {entry.key!r}")
 
         tags_json = json.dumps(entry.tags)
         tags_text = " ".join(entry.tags)
@@ -540,9 +538,7 @@ class SQLiteMemoryStore:
         new_count = skill.run_count + 1
         new_avg = ((skill.avg_latency_ms * skill.run_count) + latency_ms) / new_count
         ts = _now_ms() if now_ms is None else now_ms
-        updated = skill.model_copy(
-            update={"run_count": new_count, "avg_latency_ms": new_avg, "updated_ms": ts}
-        )
+        updated = skill.model_copy(update={"run_count": new_count, "avg_latency_ms": new_avg, "updated_ms": ts})
         return self.put_skill(updated)
 
     def search_all(

@@ -39,13 +39,9 @@ from airtap.scheduler import (
 def test_cron_daily_8am() -> None:
     validate_cron("0 8 * * *")
     # Before 08:00 -> same day 08:00
-    assert next_run_after("0 8 * * *", datetime(2026, 5, 10, 7, 30, tzinfo=UTC)) == datetime(
-        2026, 5, 10, 8, 0, tzinfo=UTC
-    )
+    assert next_run_after("0 8 * * *", datetime(2026, 5, 10, 7, 30, tzinfo=UTC)) == datetime(2026, 5, 10, 8, 0, tzinfo=UTC)
     # Exactly at 08:00 -> strictly after, so next day 08:00
-    assert next_run_after("0 8 * * *", datetime(2026, 5, 10, 8, 0, tzinfo=UTC)) == datetime(
-        2026, 5, 11, 8, 0, tzinfo=UTC
-    )
+    assert next_run_after("0 8 * * *", datetime(2026, 5, 10, 8, 0, tzinfo=UTC)) == datetime(2026, 5, 11, 8, 0, tzinfo=UTC)
 
 
 def test_cron_weekdays_mon_fri() -> None:
@@ -61,37 +57,23 @@ def test_cron_weekdays_mon_fri() -> None:
 def test_cron_friday_evening() -> None:
     validate_cron("0 18 * * FRI")
     # 2026-05-08 is Friday
-    assert next_run_after("0 18 * * FRI", datetime(2026, 5, 4, 12, 0, tzinfo=UTC)) == datetime(
-        2026, 5, 8, 18, 0, tzinfo=UTC
-    )
+    assert next_run_after("0 18 * * FRI", datetime(2026, 5, 4, 12, 0, tzinfo=UTC)) == datetime(2026, 5, 8, 18, 0, tzinfo=UTC)
     # After Friday 18:00 -> next Friday 2026-05-15 18:00
-    assert next_run_after("0 18 * * FRI", datetime(2026, 5, 8, 18, 0, tzinfo=UTC)) == datetime(
-        2026, 5, 15, 18, 0, tzinfo=UTC
-    )
+    assert next_run_after("0 18 * * FRI", datetime(2026, 5, 8, 18, 0, tzinfo=UTC)) == datetime(2026, 5, 15, 18, 0, tzinfo=UTC)
 
 
 def test_cron_first_of_month_and_year_rollover() -> None:
     validate_cron("0 9 1 * *")
-    assert next_run_after("0 9 1 * *", datetime(2026, 5, 1, 9, 1, tzinfo=UTC)) == datetime(
-        2026, 6, 1, 9, 0, tzinfo=UTC
-    )
+    assert next_run_after("0 9 1 * *", datetime(2026, 5, 1, 9, 1, tzinfo=UTC)) == datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
     # Year rollover Dec -> Jan
-    assert next_run_after("0 9 1 * *", datetime(2026, 12, 15, 10, 0, tzinfo=UTC)) == datetime(
-        2027, 1, 1, 9, 0, tzinfo=UTC
-    )
+    assert next_run_after("0 9 1 * *", datetime(2026, 12, 15, 10, 0, tzinfo=UTC)) == datetime(2027, 1, 1, 9, 0, tzinfo=UTC)
 
 
 def test_cron_steps_lists_ranges_and_sun_range() -> None:
-    assert next_run_after("*/15 9-17 * * *", datetime(2026, 5, 10, 9, 16, tzinfo=UTC)) == datetime(
-        2026, 5, 10, 9, 30, tzinfo=UTC
-    )
-    assert next_run_after("0,30 10 * * FRI-SUN", datetime(2026, 5, 9, 10, 0, tzinfo=UTC)) == datetime(
-        2026, 5, 9, 10, 30, tzinfo=UTC
-    )
+    assert next_run_after("*/15 9-17 * * *", datetime(2026, 5, 10, 9, 16, tzinfo=UTC)) == datetime(2026, 5, 10, 9, 30, tzinfo=UTC)
+    assert next_run_after("0,30 10 * * FRI-SUN", datetime(2026, 5, 9, 10, 0, tzinfo=UTC)) == datetime(2026, 5, 9, 10, 30, tzinfo=UTC)
     # Leap day
-    assert next_run_after("0 0 29 2 *", datetime(2026, 3, 1, 0, 0, tzinfo=UTC)) == datetime(
-        2028, 2, 29, 0, 0, tzinfo=UTC
-    )
+    assert next_run_after("0 0 29 2 *", datetime(2026, 3, 1, 0, 0, tzinfo=UTC)) == datetime(2028, 2, 29, 0, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
