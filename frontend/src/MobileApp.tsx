@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -15,7 +15,7 @@ import {
   ZoomOutAreaIcon,
 } from '@hugeicons/core-free-icons'
 import { useAirtap } from '@/hooks/useAirtap'
-import { useDirectGestures } from '@/hooks/useDirectGestures'
+import { type MouseButton, type PointerPhase, useDirectGestures } from '@/hooks/useDirectGestures'
 import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
 import { LiveKeyboard } from './LiveKeyboard'
 
@@ -185,13 +185,24 @@ export function MobileApp() {
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
   const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null)
   const tapMetaRef = useRef({ x: 0, y: 0, t: 0, lastTap: 0 })
+  // Where a finger last pressed on the Mac's screen (normalized): the place a zoomed view keeps in sight.
+  const focusRef = useRef<{ x: number; y: number } | null>(null)
+
+  const { sendPointer } = air
+  const sendPointerTracked = useCallback(
+    (phase: PointerPhase, xNorm: number, yNorm: number, button: MouseButton, clickState: number) => {
+      if (phase === 'press') focusRef.current = { x: xNorm, y: yNorm }
+      sendPointer(phase, xNorm, yNorm, button, clickState)
+    },
+    [sendPointer],
+  )
 
   const direct = useDirectGestures({
     canvasRef: air.canvasRef,
     stageRef,
     zoomScale,
     setZoomScale,
-    sendPointer: air.sendPointer,
+    sendPointer: sendPointerTracked,
     sendScroll: air.sendScroll,
   })
 
@@ -201,7 +212,7 @@ export function MobileApp() {
     zoomScale,
     setZoomScale,
     start: trackpadStart,
-    sendPointer: air.sendPointer,
+    sendPointer: sendPointerTracked,
     sendScroll: air.sendScroll,
   })
 
@@ -223,6 +234,40 @@ export function MobileApp() {
 
   const light = theme === 'light'
   const zoomed = zoomScale > 1.05
+
+  // The keyboard opening shrinks the live view but not its scroll offset, so a zoomed view lost the input
+  // just tapped (it sat below the new bottom edge). Whenever the view changes size while zoomed, scroll
+  // the last pressed point back to its middle. The observer's first call only records the size, so
+  // zooming in itself (button or pinch) never jumps.
+  const canvasRef = air.canvasRef
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || !zoomed) return
+    let last: { w: number; h: number } | null = null
+    let frame = 0
+    const recentre = () => {
+      const focus = focusRef.current
+      const canvas = canvasRef.current
+      if (!focus || !canvas) return
+      const c = canvas.getBoundingClientRect()
+      const v = stage.getBoundingClientRect()
+      stage.scrollLeft += c.left + focus.x * c.width - (v.left + v.width / 2)
+      stage.scrollTop += c.top + focus.y * c.height - (v.top + v.height / 2)
+    }
+    const ro = new ResizeObserver(([entry]) => {
+      const { width: w, height: h } = entry.contentRect
+      const changed = last !== null && (Math.abs(last.w - w) > 1 || Math.abs(last.h - h) > 1)
+      last = { w, h }
+      if (!changed) return
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(recentre)
+    })
+    ro.observe(stage)
+    return () => {
+      ro.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [zoomed, canvasRef])
   const activeMode: RunMode = air.hello.dryRun ? 'dry' : air.hello.yoloMode ? 'yolo' : 'live'
 
   useEffect(() => {
@@ -294,6 +339,7 @@ export function MobileApp() {
     if (!rect.width || !rect.height) return
     const xNorm = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
     const yNorm = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height))
+    focusRef.current = { x: xNorm, y: yNorm }
     air.previewTouch(xNorm, yNorm)
   }
 
@@ -418,10 +464,12 @@ export function MobileApp() {
   const canvasViewport = (
     <div
       ref={stageRef}
-      className={`stage relative flex max-h-full max-w-full items-center justify-center ${zoomed ? 'overflow-auto' : 'overflow-hidden'}`}
+      className={`stage relative flex max-h-full max-w-full ${zoomed ? 'overflow-auto' : 'overflow-hidden'}`}
     >
+      {/* Auto margins, not justify/items-center: centred content that overflows would hang past the left
+          and top edges, where no scroll reaches (a zoomed view lost its left quarter). */}
       <div
-        className="direct-surface relative inline-flex items-center justify-center"
+        className="direct-surface relative m-auto inline-flex shrink-0 items-center justify-center"
         style={{ touchAction: zoomed && !directMode ? 'pan-x pan-y' : 'none' }}
         onPointerDown={gestures.onPointerDown}
         onPointerMove={gestures.onPointerMove}
@@ -442,7 +490,7 @@ export function MobileApp() {
         )}
 
         <canvas
-          ref={air.canvasRef}
+          ref={air.attachCanvas}
           style={zoomed ? { width: `${Math.round(zoomScale * 100)}vw`, maxWidth: 'none', maxHeight: 'none' } : undefined}
           className={`pointer-events-none block object-contain ${air.hasFrame ? '' : 'hidden'} ${
             zoomed
