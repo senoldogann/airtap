@@ -377,3 +377,75 @@ async def test_instant_commands_reach_first_executor_step_under_150ms(tmp_path: 
         assert _percentile_ms(samples, 95) < 150.0, f"{phrase!r} p95 exceeded 150 ms: {_percentile_ms(samples, 95):.2f} ms"
         assert isinstance(orch._last_instant_plan, MacroPlan)
         assert all(isinstance(step, MacroStep) for step in orch._last_instant_plan.steps)
+
+
+def _apps_snap(running: list[str]) -> DesktopSnapshot:
+    return DesktopSnapshot(front_app="Finder", window_title="", screen_w=1440, screen_h=900, elements=[], running_apps=running)
+
+
+@pytest.mark.parametrize(
+    ("phrase", "app"),
+    [
+        ("Chrome kapat", "Google Chrome"),
+        ("Cgçhrome kapat", "Google Chrome"),  # live use, 2026-12-17: each of these took the planner 2.7-7 s
+        ("Google cheome kapat", "Google Chrome"),
+        ("Açık googke chrome lapat", "Google Chrome"),
+        ("Safari'yi kapat", "Safari"),
+        ("quit chrome", "Google Chrome"),
+    ],
+)
+def test_quitting_an_app_by_a_garbled_name_is_instant(phrase: str, app: str) -> None:
+    plan = _try_local_instant_plan(phrase, _apps_snap(["Finder", "Google Chrome", "Safari"]), None, None)
+    assert plan is not None and plan.lane == "instant_1click", phrase
+    assert [(s.op, s.app, s.keys) for s in plan.steps] == [("focus_app", app, None), ("hotkey", app, ["cmd", "q"])]
+
+
+def test_quitting_an_app_that_is_not_running_only_says_so() -> None:
+    plan = _try_local_instant_plan("Slack kapat", _apps_snap(["Finder"]), None, None)
+    assert plan is not None
+    assert [s.op for s in plan.steps] == ["say", "done"]
+
+
+@pytest.mark.parametrize("phrase", ["bunu kapat", "pencereyi kapat", "ekranı kapat", "Chrome kapat ve Safari aç"])
+def test_close_phrases_without_a_known_app_go_to_the_planner(phrase: str) -> None:
+    assert _try_local_instant_plan(phrase, _apps_snap(["Finder", "Google Chrome"]), None, None) is None
+
+
+@pytest.mark.parametrize(("phrase", "app"), [("Safari aç", "Safari"), ("cheome aç", "Google Chrome")])
+def test_opening_an_app_tolerates_its_name_ending_and_a_typo(phrase: str, app: str) -> None:
+    # "Safari aç" used to be read as "safar" + the suffix "i" and went to the planner.
+    plan = _try_local_instant_plan(phrase, _apps_snap(["Finder"]), None, None)
+    assert plan is not None and [(s.op, s.app) for s in plan.steps] == [("focus_app", app)]
+
+
+class _AppsDaemon:
+    def __init__(self) -> None:
+        self.running = ["Finder", "Google Chrome"]
+
+    async def list_apps(self) -> dict[str, object]:
+        return {"ok": True, "installed": ["Safari"], "running": [{"name": n} for n in self.running]}
+
+
+async def test_the_planner_sees_an_app_quit_at_once(tmp_path: Path) -> None:
+    """A 60 s cache kept showing a quit Chrome: the planner then spent 66 s quitting it again (2026-12-17)."""
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=False)
+    cfg.data_dir = tmp_path
+    cfg.demo_mode = False  # load() turns demo on without a planner key
+    daemon = _AppsDaemon()
+    orch = AgentOrchestrator(
+        cfg,
+        ScreenCapture(demo_mode=True),
+        AXInspector(demo_mode=True),
+        DecisionGate(demo_mode=True),
+        MacroPlanner(cfg),
+        SpeculativeExecutor(AXInspector(demo_mode=True), dry_run=True, step_pacing_ms=0),
+        RoutineCache(tmp_path / "r.json"),
+        daemon,  # type: ignore[arg-type]
+    )
+    first = _apps_snap([])
+    await orch._attach_installed_apps(first)
+    assert "Google Chrome" in first.running_apps
+    daemon.running = ["Finder"]
+    second = _apps_snap([])
+    await orch._attach_installed_apps(second)
+    assert second.running_apps == ["Finder"]
