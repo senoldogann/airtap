@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import difflib
 import logging
 import re
 import time
@@ -475,6 +476,76 @@ def _try_deictic_touch_plan(
     return None
 
 
+_TR_OBJECT_SUFFIX_RE = re.compile(r"(?:\s+uygulamas[ıi]n[ıi])?(?:['’](?:y?[iıuü]|n[iıuü]))?$")
+_TR_BARE_SUFFIX_RE = re.compile(r"(?:y|n)?[iıuü]$")
+_OPEN_PREFIX_RE = re.compile(r"^(?:açık|acık|açik|acik)\s+")
+_QUIT_EN_RE = re.compile(r"^(?:quit|close)\s+(?:the\s+)?(.+?)(?:\s+app)?$", re.I)
+_APP_MATCH_CUTOFF = 0.8
+
+
+def _app_name_candidates(raw: str) -> list[str]:
+    """The spoken name as said, then without a Turkish object suffix ("chrome'u", "safariyi", "notları")."""
+    name = raw.strip().replace("İ", "i").lower()
+    with_apostrophe_removed = _TR_OBJECT_SUFFIX_RE.sub("", name).strip()
+    bare_removed = _TR_BARE_SUFFIX_RE.sub("", with_apostrophe_removed).strip()
+    return [c for c in dict.fromkeys((name, with_apostrophe_removed, bare_removed)) if len(c) >= 3]
+
+
+def resolve_app_name(raw: str, running_apps: list[str]) -> str | None:
+    """The app a spoken name means: an alias or a running app, exact first, then the closest one.
+
+    Speech and phone keyboards garble names ("Cgçhrome", "googke chrome", "cheome"); each used to fall
+    through to the cloud planner (2.7-7 s) instead of the instant lane (live use, 2026-12-17)."""
+    choices: dict[str, str] = {**_APP_LAUNCH_ALIASES, **{app.lower(): app for app in running_apps}}
+    candidates = _app_name_candidates(raw)
+    for candidate in candidates:
+        if candidate in choices:
+            return choices[candidate]
+    for candidate in candidates:
+        close = difflib.get_close_matches(candidate, list(choices), n=1, cutoff=_APP_MATCH_CUTOFF)
+        if close:
+            return choices[close[0]]
+    return None
+
+
+def _quit_target(cleaned: str) -> str | None:
+    """The spoken app name of "<app> kapat" / "quit <app>", or None. The verb tolerates one typo ("lapat")."""
+    english = _QUIT_EN_RE.match(cleaned)
+    if english:
+        return english.group(1)
+    low = _OPEN_PREFIX_RE.sub("", cleaned.replace("İ", "i").lower())
+    head, _, verb = low.rpartition(" ")
+    if not head or difflib.SequenceMatcher(None, verb, "kapat").ratio() < _APP_MATCH_CUTOFF:
+        return None
+    return head
+
+
+def _quit_app_plan(goal: str, app: str, running_apps: list[str]) -> MacroPlan:
+    """Quit a running app with ⌘Q after bringing it to the front; an app that is not running is only reported."""
+    if running_apps and app.lower() not in {a.lower() for a in running_apps}:
+        return MacroPlan(
+            goal=goal,
+            summary=f"{app} zaten kapalı.",
+            lane="instant_1click",
+            steps=[MacroStep(op="say", text=f"{app} zaten kapalı.", risk=0), MacroStep(op="done", risk=0)],
+            latency_ms=0,
+            model="local-shortcut-0ms",
+            cost_usd=0.0,
+        )
+    return MacroPlan(
+        goal=goal,
+        summary=f"{app} kapatılıyor.",
+        lane="instant_1click",
+        steps=[
+            MacroStep(op="focus_app", app=app, label=app, risk=0),
+            MacroStep(op="hotkey", keys=["cmd", "q"], app=app, label=f"{app} kapat", risk=0),
+        ],
+        latency_ms=0,
+        model="local-shortcut-0ms",
+        cost_usd=0.0,
+    )
+
+
 def _try_local_instant_plan(
     goal: str,
     snap: DesktopSnapshot,
@@ -576,7 +647,7 @@ def _try_local_instant_plan(
     m_app = _OPEN_APP_RE.match(cleaned)
     if m_app and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned):
         raw_app = (m_app.group(1) or m_app.group(2) or m_app.group(3) or "").strip().replace("İ", "i").lower()
-        canonical = _APP_LAUNCH_ALIASES.get(raw_app)
+        canonical = resolve_app_name(raw_app, snap.running_apps) if raw_app not in _SITE_ALIASES else None
         if canonical:
             return MacroPlan(
                 goal=goal,
@@ -616,6 +687,13 @@ def _try_local_instant_plan(
                 model="local-shortcut-0ms",
                 cost_usd=0.0,
             )
+
+    # 6b. Quit an app by name ("Chrome'u kapat", "quit Slack"), typos included; a site name closed its tab above
+    quit_name = _quit_target(cleaned) if not _MULTI_STEP_CONJUNCTION_RE.search(cleaned) else None
+    if quit_name is not None:
+        quit_app = resolve_app_name(quit_name, snap.running_apps)
+        if quit_app is not None:
+            return _quit_app_plan(goal, quit_app, snap.running_apps)
 
     # 7. Click visible AX element by label ("Search'e tıkla", "click Files changed"), never for risk-2 labels
     click_target = _extract_click_label(cleaned)
@@ -814,7 +892,6 @@ class AgentOrchestrator:
         self.daemon = daemon
         self._current_abort: asyncio.Event | None = None
         self._active_lock = asyncio.Lock()
-        self._apps_cache: tuple[float, list[str], list[str]] | None = None
         self._last_instant_plan: MacroPlan | None = None
         self._prewarmed: tuple[float, DesktopSnapshot] | None = None
 
@@ -853,26 +930,20 @@ class AgentOrchestrator:
     async def _attach_installed_apps(self, snap: DesktopSnapshot) -> None:
         if self.config.demo_mode or self.daemon is None:
             return
-        now = time.monotonic()
-        if self._apps_cache is None or (now - self._apps_cache[0]) > 60.0:
-            try:
-                res = await self.daemon.list_apps()
-                if res.get("ok"):
-                    installed = [str(a) for a in (res.get("installed") or []) if isinstance(a, str)]
-                    running: list[str] = []
-                    for r in res.get("running") or []:
-                        if isinstance(r, str):
-                            running.append(r)
-                        elif isinstance(r, dict) and r.get("name"):
-                            running.append(str(r["name"]))
-                    self._apps_cache = (now, installed, running)
-            except Exception as exc:
-                logger.debug("list_apps cache refresh failed: %s", exc)
-                return
-        if self._apps_cache is not None:
-            _, installed, running = self._apps_cache
-            snap.installed_apps = installed
-            snap.running_apps = running
+        # Read fresh every time (0.3 ms p50): a list kept for 60 s still showed Chrome after it quit, and the
+        # planner spent 8 turns and 66 s "closing" it again with ever harsher shell commands (2026-12-17).
+        res = await self.daemon.list_apps()
+        if not res.get("ok"):
+            logger.warning("list_apps failed", extra={"response": res})
+            return
+        snap.installed_apps = [str(a) for a in (res.get("installed") or []) if isinstance(a, str)]
+        running: list[str] = []
+        for r in res.get("running") or []:
+            if isinstance(r, str):
+                running.append(r)
+            elif isinstance(r, dict) and r.get("name"):
+                running.append(str(r["name"]))
+        snap.running_apps = running
 
     async def _planner_snapshot(self, snap: DesktopSnapshot, want_vision: bool) -> DesktopSnapshot:
         """What the planner sees: OCR text when the AX tree is nearly empty, plus the frame.
