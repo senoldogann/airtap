@@ -185,6 +185,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [lastRunMs, setLastRunMs] = useState<number | null>(null)
   const [fps, setFps] = useState(0)
   const [hasFrame, setHasFrame] = useState(false)
+  const [streamStatus, setStreamStatus] = useState<'connecting' | 'live' | 'interrupted' | 'replaced' | 'unauthorized'>('connecting')
   const [streamCodec, setStreamCodec] = useState<StreamCodec>('jpeg')
   const [steps, setSteps] = useState<StepItem[]>([])
   const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
@@ -635,6 +636,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     if (!options.enableStream) {
       setFps(0)
       setHasFrame(false)
+      setStreamStatus('connecting')
       return
     }
     let closed = false
@@ -675,6 +677,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
         const c = canvas.getContext('2d', { alpha: false, desynchronized: true })
         c?.drawImage(frame, 0, 0, frame.displayWidth, frame.displayHeight)
         setHasFrame(true)
+        if (streamWSRef.current === ws && ws.readyState === WebSocket.OPEN) setStreamStatus('live')
       }
       frame.close()
       decoderFailsRef.current = 0
@@ -701,6 +704,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       try {
         while (pendingBlobRef.current && !closed) {
           const blob = pendingBlobRef.current
+          const source = streamWSRef.current
           pendingBlobRef.current = null
           const bmp = await createImageBitmap(blob)
           await new Promise((r) => requestAnimationFrame(r))
@@ -715,6 +719,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             const c = canvas.getContext('2d', { alpha: false, desynchronized: true })
             c?.drawImage(bmp, 0, 0)
             setHasFrame(true)
+            if (!closed && source && streamWSRef.current === source && source.readyState === WebSocket.OPEN) setStreamStatus('live')
           }
 
           // Ack AFTER drawImage for true render-paced backpressure
@@ -745,6 +750,10 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
         }
         streamWSRef.current = null
       }
+      // A new connection is not live until it actually renders a frame. A still screen can be
+      // healthy at 0 fps, so do not infer interruption from the frame rate.
+      setStreamStatus('connecting')
+      pendingBlobRef.current = null
       const codec = codecRef.current ?? 'jpeg'
       const query = codec === 'h264' ? '&codec=h264' : ''
       const ws = new WebSocket(`${proto}//${window.location.host}/ws/stream?token=${encodeURIComponent(token)}${query}`)
@@ -779,11 +788,19 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       }
       ws.onclose = (ev) => {
         decoder?.close()
-        if (streamWSRef.current === ws) streamWSRef.current = null
+        if (closed || streamWSRef.current !== ws) return
+        streamWSRef.current = null
         setFps(0)
-        if (ev.code === 4401 || ev.code === 4403) return
+        if (ev.code === 4401 || ev.code === 4403) {
+          setStreamStatus('unauthorized')
+          return
+        }
         // Another page took the video stream; coming back to this one reconnects (onResume).
-        if (ev.code === CLOSE_REPLACED) return
+        if (ev.code === CLOSE_REPLACED) {
+          setStreamStatus('replaced')
+          return
+        }
+        setStreamStatus('interrupted')
         if (ev.code === CLOSE_UNSUPPORTED) {
           codecRef.current = 'jpeg'
           setStreamCodec('jpeg')
@@ -1139,6 +1156,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     lastRunMs,
     fps,
     streamCodec,
+    streamStatus,
     hasFrame,
     steps,
     pinnedTouch,
