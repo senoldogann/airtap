@@ -16,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useAirtap } from '@/hooks/useAirtap'
 import { useDirectGestures } from '@/hooks/useDirectGestures'
+import { LiveKeyboard } from './LiveKeyboard'
 
 type Theme = 'dark' | 'light'
 type RunMode = 'dry' | 'live' | 'yolo'
@@ -206,6 +207,30 @@ export function MobileApp() {
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
+  // Keep the phone's screen awake while it shows the Mac; the lock is released whenever the page
+  // is hidden, so take it again on return.
+  useEffect(() => {
+    const wl = (navigator as Navigator & { wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> } })
+      .wakeLock
+    if (!wl) return
+    let lock: { release: () => Promise<void> } | null = null
+    const take = () => {
+      if (document.visibilityState !== 'visible') return
+      wl.request('screen').then(
+        (l) => {
+          lock = l
+        },
+        (err: unknown) => console.warn('wake lock refused', err),
+      )
+    }
+    take()
+    document.addEventListener('visibilitychange', take)
+    return () => {
+      document.removeEventListener('visibilitychange', take)
+      void lock?.release()
+    }
+  }, [])
+
   // Fetch the approval sheet once the screen is up, so a risk-2 pause never waits on the network.
   useEffect(() => {
     const id = window.setTimeout(() => void loadApprovalSheet(), 1500)
@@ -296,9 +321,7 @@ export function MobileApp() {
     e.preventDefault()
     const raw = inputText || air.interimVoice
     if (directMode) {
-      if (raw) air.sendDirectText(raw, true)
-      else air.sendDirectKey('Return')
-      setInputText('')
+      air.sendKeys(['return'])
       return
     }
     const goal = raw.trim()
@@ -350,7 +373,7 @@ export function MobileApp() {
           key={k.label}
           type="button"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => (k.keys.length === 1 ? air.sendDirectKey(k.keys[0]) : air.sendDirectHotkey(k.keys))}
+          onClick={() => air.sendKeys(k.keys)}
           className="key-chip h-8 shrink-0 px-2.5 text-[12px] font-semibold"
         >
           {k.label}
@@ -468,7 +491,7 @@ export function MobileApp() {
               {landInputOpen && (
                 <form onSubmit={handleSubmit} className="composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1.5 pr-1.5 pl-4">
                   {directMode && <div className="absolute right-0 bottom-14 left-0">{directKeys}</div>}
-                  {composerInput(true)}
+                  {directMode ? <LiveKeyboard sendText={air.sendLiveText} sendKeys={air.sendKeys} /> : composerInput(true)}
                   <button type="submit" aria-label="Gönder" className="send-button size-9">
                     <HugeiconsIcon icon={ArrowUp02Icon} className="size-[18px]" strokeWidth={2.2} />
                   </button>
@@ -508,7 +531,7 @@ export function MobileApp() {
                 <span className="wave" />
                 <span className="wave" />
                 <form onSubmit={handleSubmit} className="composer relative flex h-[52px] w-full items-center gap-1.5 pr-1.5 pl-4">
-                  {composerInput(false)}
+                  {directMode ? <LiveKeyboard sendText={air.sendLiveText} sendKeys={air.sendKeys} /> : composerInput(false)}
                   {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} />}
                   {hasText || directMode ? (
                     <button type="submit" aria-label="Gönder" className="send-button size-10">

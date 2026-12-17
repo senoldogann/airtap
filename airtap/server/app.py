@@ -49,7 +49,15 @@ from airtap.os.cdp import close_cdp_client
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.native_bridge import GlobalEscWatcher, NativeDaemonClient, NativeScreenStream, has_native_binary
 from airtap.os.perception import AXInspector, ScreenCapture
-from airtap.server.direct_input import DirectEvent, DirectInput, DirectInputError, DirectPointer, DirectScroll
+from airtap.server.direct_input import (
+    DirectEvent,
+    DirectInput,
+    DirectInputError,
+    DirectKeys,
+    DirectPointer,
+    DirectScroll,
+    DirectText,
+)
 from airtap.server.tunnel import make_qr_svg
 
 logger = logging.getLogger("airtap.server")
@@ -847,30 +855,15 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
 
                         runtime._spawn_bg(_do_type())
 
-                elif etype in ("pointer_direct", "scroll_direct"):
+                elif etype in _DIRECT_MODELS:
                     try:
-                        direct: DirectEvent = (
-                            DirectPointer.model_validate(payload) if etype == "pointer_direct" else DirectScroll.model_validate(payload)
-                        )
+                        direct: DirectEvent = _DIRECT_MODELS[etype].model_validate(payload)
                     except ValidationError as exc:
                         logger.warning("direct input rejected", extra={"type": etype, "errors": exc.errors()})
                         continue
                     refused = await runtime.submit_direct(direct)
                     if refused is not None:
                         await ws.send_text(WSEnvelope(type="assistant_say", payload={"text": refused, "audio_b64": None}).model_dump_json())
-
-                elif etype == "hotkey_direct":
-                    raw_keys = payload.get("keys")
-                    if isinstance(raw_keys, list) and 0 < len(raw_keys) <= 4:
-                        from airtap.models import MacroStep
-
-                        step = MacroStep(op="hotkey", keys=[str(k)[:12] for k in raw_keys], risk=0)
-                        run_dry = runtime.executor.dry_run or runtime.inspector.demo_mode
-
-                        async def _do_hotkey(s: MacroStep = step, dry: bool = run_dry) -> None:
-                            await runtime.executor._run_single_step(s, None, asyncio.Event(), run_dry=dry)
-
-                        runtime._spawn_bg(_do_hotkey())
 
                 elif etype == "key_direct":
                     key_name = str(payload.get("key", "")).strip()
@@ -894,6 +887,15 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
             runtime._spawn_bg(runtime.broadcast("clients_changed", {"connected_clients": len(runtime.control_clients)}))
 
     return app
+
+
+# Direct control messages, all fed to the daemon in order through one queue.
+_DIRECT_MODELS: dict[str, type[DirectPointer] | type[DirectScroll] | type[DirectText] | type[DirectKeys]] = {
+    "pointer_direct": DirectPointer,
+    "scroll_direct": DirectScroll,
+    "text_direct": DirectText,
+    "keys_direct": DirectKeys,
+}
 
 
 def _serve_ui(filename: str, runtime: AirtapRuntime, token: str | None) -> HTMLResponse:

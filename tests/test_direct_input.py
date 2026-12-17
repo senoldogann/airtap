@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from airtap.config import AirtapConfig
 from airtap.os.native_bridge import NativeDaemonClient, has_native_binary
 from airtap.server.app import AirtapRuntime, create_app
-from airtap.server.direct_input import DirectPointer, DirectScroll, merge_backlog, scroll_pixels
+from airtap.server.direct_input import DirectKeys, DirectPointer, DirectScroll, DirectText, merge_backlog, scroll_pixels
 
 
 def _ptr(phase: str, x: float) -> DirectPointer:
@@ -37,6 +37,13 @@ def test_back_to_back_scrolls_add_up_within_one_view() -> None:
     assert isinstance(only, DirectScroll)
     assert (only.x_norm, only.dx_norm, only.dy_norm) == (0.6, 0.1, 1.0)
     assert scroll_pixels(only, (1710, 1112)) == (171, 1112)
+
+
+def test_typed_text_joins_but_never_crosses_a_key_or_a_click() -> None:
+    events = [DirectText(text="He"), DirectText(text="y"), DirectKeys(keys=["delete"]), DirectText(text="!"), _ptr("press", 0.1)]
+    merged = merge_backlog(list(events))
+    assert [e.model_dump() for e in merged[:3]] == [{"text": "Hey"}, {"keys": ["delete"]}, {"text": "!"}]
+    assert isinstance(merged[3], DirectPointer)
 
 
 @pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS airtap-mac daemon")

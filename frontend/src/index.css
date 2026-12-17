@@ -262,6 +262,15 @@ body,
   -webkit-user-select: none;
 }
 
+.live-keyboard {
+  color: transparent;
+  caret-color: transparent;
+  outline: none;
+  padding: 0;
+  line-height: 52px;
+  overflow: hidden;
+}
+
 .finger-mark {
   width: 34px;
   height: 34px;
