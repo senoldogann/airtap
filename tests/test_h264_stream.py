@@ -257,3 +257,23 @@ async def test_h264_survives_another_capture_process_exiting() -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await reader
         await stream.stop()
+
+
+@pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS daemon")
+async def test_h264_keeps_streaming_when_the_encoder_drops_a_frame() -> None:
+    """At a low bitrate VideoToolbox drops frames it cannot fit (status noErr, no output). The daemon used to exit on
+    that, so after the server lowered the bitrate every reconnect died at once (2026-12-17: the phone looped on 1011).
+    Reads the real screen (read-only)."""
+    stream = NativeH264Stream(fps=24, max_width=1710, bitrate=300_000)
+    await stream.start()
+    try:
+        packets = 0
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(3):
+                while True:
+                    packet = await stream.read_packet()
+                    assert packet is not None, f"stream-h264 exited after {packets} packets"
+                    packets += 1
+        assert packets >= 1
+    finally:
+        await stream.stop()

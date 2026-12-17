@@ -387,6 +387,8 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private var lastCacheTime: Date = .distantPast
     private var refineLeft = 0
     private var started = false
+    /// Whether a keyframe has reached the client; until then a dropped frame asks for the keyframe again.
+    private var keyframeOut = false
     private var restartAttempt = 0
 
     init(fps: Int, maxWidth: Int, bitrate: Int) {
@@ -505,8 +507,17 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         started = true
         let pts = CMClockGetTime(CMClockGetHostTimeClock())
         let st = VTCompressionSessionEncodeFrame(session, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
-                                                 frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, out in
+                                                 frameProperties: props, infoFlagsOut: nil) { [weak self] status, flags, out in
             guard let self else { return }
+            // A real-time session drops a frame it cannot fit (seen at 1.25 Mbit/s right after a reconnect, where
+            // exiting cost the phone a reconnect each time). It is no error: the next frame still decodes against
+            // what was encoded. If the dropped frame was the opening keyframe, force the next one to be a keyframe.
+            if status == noErr, out == nil || flags.contains(.frameDropped) {
+                self.encodeQueue.async { [self] in
+                    if !self.keyframeOut { self.started = false }
+                }
+                return
+            }
             guard status == noErr, let out else {
                 fputs("{\"error\":\"h264 encode failed: \(status)\"}\n", stderr)
                 exit(1)
@@ -536,6 +547,7 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private func emitAccessUnit(_ sb: CMSampleBuffer) {
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]]
         let key = !((attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
+        if key { encodeQueue.async { [self] in self.keyframeOut = true } }
         var au = Data()
         let startCode: [UInt8] = [0, 0, 0, 1]
         if key, let fmt = sb.formatDescription {
