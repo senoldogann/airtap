@@ -14,7 +14,6 @@ import hashlib
 import io
 import logging
 import platform
-import re
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -23,6 +22,7 @@ from PIL import Image, ImageDraw
 
 from airtap.models import AXNode, DesktopSnapshot, TouchPoint
 from airtap.os.fingerprint import make_ax_fingerprint
+from airtap.redact import SECRET_RE
 
 if TYPE_CHECKING:
     from airtap.os.native_bridge import NativeDaemonClient
@@ -65,8 +65,6 @@ def build_ax_hash(front_app: str, window_title: str, elements: list[AXNode], con
     return hashlib.sha1(hash_src.encode("utf-8")).hexdigest()[:12]
 
 
-_SECRET_VALUE_RE = re.compile(r"(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9\-_]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9\-_.]{16,})")
-
 _thread_local = threading.local()
 
 
@@ -75,7 +73,7 @@ def _redact_value(role: str, val: str | None) -> str | None:
         return "[REDACTED_SECRET]"
     if not val:
         return val
-    if _SECRET_VALUE_RE.search(val):
+    if SECRET_RE.search(val):
         return "[REDACTED_SECRET]"
     return val[:60]
 
