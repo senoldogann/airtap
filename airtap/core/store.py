@@ -358,9 +358,7 @@ class SQLiteTaskStore:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                rows = self._conn.execute(
-                    "SELECT * FROM tasks WHERE status = 'running' ORDER BY created_ms ASC, rowid ASC"
-                ).fetchall()
+                rows = self._conn.execute("SELECT * FROM tasks WHERE status = 'running' ORDER BY created_ms ASC, rowid ASC").fetchall()
                 if not rows:
                     self._conn.execute("COMMIT")
                     return []
