@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -17,6 +17,7 @@ import {
 import { useAirtap } from '@/hooks/useAirtap'
 import { type MouseButton, type PointerPhase, useDirectGestures } from '@/hooks/useDirectGestures'
 import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
+import { type ZoomAnchor, clampZoom, pointOnCanvas, scrollToAnchor } from '@/lib/zoom'
 import { LiveKeyboard } from './LiveKeyboard'
 
 type Theme = 'dark' | 'light'
@@ -183,7 +184,7 @@ export function MobileApp() {
   )
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
-  const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null)
+  const pinchStartRef = useRef<{ dist: number; scale: number; u: number; v: number } | null>(null)
   const tapMetaRef = useRef({ x: 0, y: 0, t: 0, lastTap: 0 })
   // Where a finger last pressed on the Mac's screen (normalized): the place a zoomed view keeps in sight.
   const focusRef = useRef<{ x: number; y: number } | null>(null)
@@ -197,11 +198,39 @@ export function MobileApp() {
     [sendPointer],
   )
 
+  // Zoom about a point: the anchor's spot of the Mac's screen ends up under its client point. A new scale
+  // scrolls once React has laid out the new width; the same scale (a pan, or a clamped pinch) scrolls now.
+  const zoomScaleRef = useRef(zoomScale)
+  const pendingAnchorRef = useRef<ZoomAnchor | null>(null)
+  const canvasRef = air.canvasRef
+  const zoomAt = useCallback(
+    (scale: number, anchor: ZoomAnchor) => {
+      const next = clampZoom(scale)
+      const stage = stageRef.current
+      const canvas = canvasRef.current
+      if (next === zoomScaleRef.current) {
+        if (stage && canvas) scrollToAnchor(stage, canvas, anchor)
+        return
+      }
+      zoomScaleRef.current = next
+      pendingAnchorRef.current = anchor
+      setZoomScale(next)
+    },
+    [canvasRef],
+  )
+  useLayoutEffect(() => {
+    zoomScaleRef.current = zoomScale
+    const anchor = pendingAnchorRef.current
+    pendingAnchorRef.current = null
+    const stage = stageRef.current
+    const canvas = canvasRef.current
+    if (anchor && stage && canvas) scrollToAnchor(stage, canvas, anchor)
+  }, [zoomScale, canvasRef])
+
   const direct = useDirectGestures({
     canvasRef: air.canvasRef,
-    stageRef,
     zoomScale,
-    setZoomScale,
+    zoomAt,
     sendPointer: sendPointerTracked,
     sendScroll: air.sendScroll,
   })
@@ -210,7 +239,7 @@ export function MobileApp() {
   const trackpad = useTrackpadGestures({
     canvasRef: air.canvasRef,
     zoomScale,
-    setZoomScale,
+    zoomAt,
     start: trackpadStart,
     sendPointer: sendPointerTracked,
     sendScroll: air.sendScroll,
@@ -239,7 +268,6 @@ export function MobileApp() {
   // just tapped (it sat below the new bottom edge). Whenever the view changes size while zoomed, scroll
   // the last pressed point back to its middle. The observer's first call only records the size, so
   // zooming in itself (button or pinch) never jumps.
-  const canvasRef = air.canvasRef
   useEffect(() => {
     const stage = stageRef.current
     if (!stage || !zoomed) return
@@ -330,7 +358,16 @@ export function MobileApp() {
     }
   }
 
-  const toggleZoom = () => setZoomScale((s) => (s > 1.05 ? 1 : ZOOM_IN_SCALE))
+  const toggleZoom = () => {
+    if (zoomed) {
+      setZoomScale(1)
+      return
+    }
+    const v = stageRef.current?.getBoundingClientRect()
+    if (!v) return
+    const focus = focusRef.current ?? { x: 0.5, y: 0.5 }
+    zoomAt(ZOOM_IN_SCALE, { u: focus.x, v: focus.y, clientX: v.left + v.width / 2, clientY: v.top + v.height / 2 })
+  }
 
   const placeTouchAt = (clientX: number, clientY: number) => {
     const canvas = air.canvasRef.current
@@ -348,7 +385,14 @@ export function MobileApp() {
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (pointersRef.current.size === 2) {
       const pts = Array.from(pointersRef.current.values())
-      pinchStartRef.current = { dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y), scale: zoomScale }
+      const canvas = air.canvasRef.current
+      const at = canvas ? pointOnCanvas(canvas, (pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2) : null
+      pinchStartRef.current = {
+        dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        scale: zoomScale,
+        u: at?.u ?? 0.5,
+        v: at?.v ?? 0.5,
+      }
       return
     }
     tapMetaRef.current.x = e.clientX
@@ -363,10 +407,14 @@ export function MobileApp() {
     if (pointersRef.current.size === 2 && pinchStartRef.current) {
       const pts = Array.from(pointersRef.current.values())
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
-      if (pinchStartRef.current.dist > 10) {
-        const nextScale = Math.min(2.6, Math.max(1, pinchStartRef.current.scale * (dist / pinchStartRef.current.dist)))
-        setZoomScale(Number(nextScale.toFixed(2)))
-      }
+      const start = pinchStartRef.current
+      const ratio = start.dist > 10 ? dist / start.dist : 1
+      zoomAt(start.scale * ratio, {
+        u: start.u,
+        v: start.v,
+        clientX: (pts[0].x + pts[1].x) / 2,
+        clientY: (pts[0].y + pts[1].y) / 2,
+      })
     }
   }
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react'
+import { type ZoomAnchor, pointOnCanvas } from '@/lib/zoom'
 
 /**
  * Direct control: the finger on the live view is the Mac's mouse.
@@ -16,7 +17,6 @@ const MULTI_TAP_MS = 360
 const MULTI_TAP_PX = 28
 const TWO_FINGER_TAP_MS = 320
 const TWO_FINGER_SLOP_PX = 12
-const MAX_ZOOM = 2.6
 
 export type PointerPhase = 'press' | 'drag' | 'release' | 'move'
 export type MouseButton = 'left' | 'right'
@@ -31,16 +31,16 @@ type Gesture = {
   startT: number
   timer: number | null
   moved: boolean
-  pinch: { dist: number; scale: number; cx: number; cy: number } | null
+  // u, v: the canvas point under the fingers when the pinch began; it stays under them.
+  pinch: { dist: number; scale: number; cx: number; cy: number; u: number; v: number } | null
 }
 
 type NormPoint = { x: number; y: number; w: number; h: number }
 
 type Options = {
   canvasRef: RefObject<HTMLCanvasElement | null>
-  stageRef: RefObject<HTMLDivElement | null>
   zoomScale: number
-  setZoomScale: (scale: number) => void
+  zoomAt: (scale: number, anchor: ZoomAnchor) => void
   sendPointer: (phase: PointerPhase, xNorm: number, yNorm: number, button: MouseButton, clickState: number) => void
   sendScroll: (xNorm: number, yNorm: number, dxNorm: number, dyNorm: number) => void
 }
@@ -183,7 +183,9 @@ export function useDirectGestures(options: Options) {
       g.moved = false
       g.lastX = t.cx
       g.lastY = t.cy
-      g.pinch = { dist: t.dist, scale: opts.current.zoomScale, cx: t.cx, cy: t.cy }
+      const canvas = opts.current.canvasRef.current
+      const at = canvas ? pointOnCanvas(canvas, t.cx, t.cy) : null
+      g.pinch = at ? { dist: t.dist, scale: opts.current.zoomScale, cx: t.cx, cy: t.cy, u: at.u, v: at.v } : null
     }
   }
 
@@ -199,14 +201,9 @@ export function useDirectGestures(options: Options) {
       if (Math.abs(t.dist - g.pinch.dist) > TWO_FINGER_SLOP_PX || Math.hypot(t.cx - g.pinch.cx, t.cy - g.pinch.cy) > TWO_FINGER_SLOP_PX) {
         g.moved = true
       }
-      if (g.pinch.dist > 10) {
-        opts.current.setZoomScale(Number(clamp(g.pinch.scale * (t.dist / g.pinch.dist), 1, MAX_ZOOM).toFixed(2)))
-      }
-      const stage = opts.current.stageRef.current
-      if (stage) {
-        stage.scrollLeft -= t.cx - g.lastX
-        stage.scrollTop -= t.cy - g.lastY
-      }
+      // Zoom and pan in one: the point that was under the fingers stays under them.
+      const ratio = g.pinch.dist > 10 ? t.dist / g.pinch.dist : 1
+      opts.current.zoomAt(g.pinch.scale * ratio, { u: g.pinch.u, v: g.pinch.v, clientX: t.cx, clientY: t.cy })
       g.lastX = t.cx
       g.lastY = t.cy
       return

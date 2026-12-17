@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react'
+import { type ZoomAnchor, pointOnCanvas } from '@/lib/zoom'
 import type { MouseButton, PointerPhase } from './useDirectGestures'
 
 /**
@@ -16,7 +17,6 @@ const TAP_SLOP_PX = 7
 const MULTI_TAP_MS = 360
 const TWO_FINGER_TAP_MS = 320
 const PINCH_START_PX = 24
-const MAX_ZOOM = 2.6
 
 export type PointerSpot = { x: number; y: number }
 
@@ -29,13 +29,13 @@ type Gesture = {
   startT: number
   timer: number | null
   moved: boolean
-  pinch: { dist: number; scale: number; cx: number; cy: number } | null
+  pinch: { dist: number; scale: number; cx: number; cy: number; u: number; v: number } | null
 }
 
 type Options = {
   canvasRef: RefObject<HTMLCanvasElement | null>
   zoomScale: number
-  setZoomScale: (scale: number) => void
+  zoomAt: (scale: number, anchor: ZoomAnchor) => void
   start: PointerSpot
   sendPointer: (phase: PointerPhase, xNorm: number, yNorm: number, button: MouseButton, clickState: number) => void
   sendScroll: (xNorm: number, yNorm: number, dxNorm: number, dyNorm: number) => void
@@ -178,7 +178,9 @@ export function useTrackpadGestures(options: Options) {
       g.moved = false
       g.lastX = t.cx
       g.lastY = t.cy
-      g.pinch = { dist: t.dist, scale: opts.current.zoomScale, cx: t.cx, cy: t.cy }
+      const canvas = opts.current.canvasRef.current
+      const at = canvas ? pointOnCanvas(canvas, t.cx, t.cy) : null
+      g.pinch = { dist: t.dist, scale: opts.current.zoomScale, cx: t.cx, cy: t.cy, u: at?.u ?? 0.5, v: at?.v ?? 0.5 }
     }
   }
 
@@ -193,7 +195,7 @@ export function useTrackpadGestures(options: Options) {
       const t = twoFingers()
       if (g.kind === 'two' && Math.abs(t.dist - g.pinch.dist) > PINCH_START_PX) g.kind = 'pinch'
       if (g.kind === 'pinch') {
-        opts.current.setZoomScale(Number(clamp(g.pinch.scale * (t.dist / g.pinch.dist), 1, MAX_ZOOM).toFixed(2)))
+        opts.current.zoomAt(g.pinch.scale * (t.dist / g.pinch.dist), { u: g.pinch.u, v: g.pinch.v, clientX: t.cx, clientY: t.cy })
         g.moved = true
       } else {
         const r = rect()
