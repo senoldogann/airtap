@@ -34,6 +34,7 @@ import {
   withModifiers,
 } from '@/lib/modifiers'
 import { LiveKeyboard } from './LiveKeyboard'
+import { AgentCursorGlass } from '@/components/AgentCursorGlass'
 
 type Theme = 'dark' | 'light'
 type RunMode = 'dry' | 'live' | 'yolo'
@@ -722,6 +723,15 @@ export function MobileApp() {
           {air.hasFrame ? streamWarning : ''}
         </div>
 
+        {air.hasFrame && (
+          <AgentCursorGlass
+            event={air.agentCursor}
+            runActive={air.runActive}
+            screenW={air.hello.screenW}
+            screenH={air.hello.screenH}
+          />
+        )}
+
         {control === 'trackpad' && air.hasFrame && (
           <svg
             aria-hidden="true"
@@ -833,7 +843,7 @@ export function MobileApp() {
         ) : (
           <>
             {!air.keyboardOpen && (
-              <header className="relative z-20 flex shrink-0 items-center justify-end gap-2 px-3 pt-[max(10px,env(safe-area-inset-top))] pb-1">
+              <header className="relative z-20 flex shrink-0 items-center justify-end gap-2 px-3 pt-[calc(env(safe-area-inset-top)+12px)] pb-1">
                 {topControls}
               </header>
             )}

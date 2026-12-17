@@ -90,7 +90,8 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - The agent cursor is display-only: the executor emits `AgentCursorEvent`s through a non-blocking
   sink, the server broadcasts `agent_cursor` in order before any other event, the HUD draws it in a
   click-through panel excluded from screen capture (`AIRTAP_CURSOR_CAPTURE=1` to record demos),
-  the iOS app draws it over the stream.
+  the iOS app and the phone page (`components/AgentCursorGlass.tsx`, a WebGL2 canvas that exists only while the
+  cursor or its glitter is shown) draw it over the stream.
 - After coordinate clicks/drags/draws/scrolls the daemon puts the user's real pointer back
   (`pointer_get` / `pointer_move`), unless the user moved it meanwhile. Right clicks are not restored.
   A scroll without a point lands in the middle of `canvas_bounds`, never under the user's pointer.
@@ -110,7 +111,7 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   `setPointerCapture`, which throws for pointers the browser did not create.
 - The phone's controls are liquid glass (`frontend/src/components/liquid-glass`, WebGL2): clear glass pictures
   the page from the body down and leaves out fixed boxes' own backgrounds, so the phone's backdrop is painted
-  on `#root`. Each glass draws on its own canvas: e2e tests find the live view as `.stage canvas`. Many small
+  on `#root`. Each glass draws on its own canvas: e2e tests find the live view as `.stage canvas:not(.agent-cursor)`. Many small
   controls share one glass (the key strip), never one each.
 - ScreenCaptureKit can start refusing every new `airtap-mac` capture ("user declined TCCs") while the TCC
   grant is intact and no prompt is on screen. On 2026-12-17 it followed a daemon rebuild and bursts of capture

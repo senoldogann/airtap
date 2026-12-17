@@ -149,8 +149,20 @@ body:has(.mobile-root),
   height: 100%;
 }
 
+/* A Home Screen app with a translucent status bar gets a layout viewport one status bar short of the screen
+   (iOS, measured 2026-12-17: a 55 pt strip under the page). The strip shows the canvas, so the canvas takes
+   the backdrop's bottom colour and the backdrop fades into it. */
+html:has(.mobile-root[data-theme="dark"]) {
+  background: #272523;
+}
+
+html:has(.mobile-root[data-theme="light"]) {
+  background: #dde1e8;
+}
+
 #root:has(.mobile-root[data-theme="dark"]) {
   background:
+    linear-gradient(180deg, transparent calc(100% - 140px), #272523 100%),
     radial-gradient(120% 60% at 50% -10%, rgba(255, 255, 255, 0.1), transparent 60%),
     linear-gradient(180deg, rgba(8, 8, 10, 0.55) 0%, rgba(8, 8, 10, 0.78) 100%),
     url('/studio-concrete.jpg') center / cover no-repeat,

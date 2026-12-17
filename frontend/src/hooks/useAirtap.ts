@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { type AgentCursorEvent, parseAgentCursorEvent } from '../lib/cursorMotion'
 import {
   CLOSE_BEHIND,
   CLOSE_REPLACED,
@@ -191,6 +192,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
   // Where the Mac's pointer was when the phone last asked (trackpad mode starts from it).
   const [macPointer, setMacPointer] = useState<{ x: number; y: number } | null>(null)
+  const [agentCursor, setAgentCursor] = useState<AgentCursorEvent | null>(null)
   const [approval, setApproval] = useState<ApprovalItem | null>(null)
   const [approvalRemain, setApprovalRemain] = useState(45)
   const [listening, setListening] = useState(false)
@@ -526,6 +528,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           } else if (st === 'reconnecting') {
             showRibbon('Ses oturumu yenileniyor...', false)
           }
+        } else if (msg.type === 'agent_cursor') {
+          setAgentCursor(parseAgentCursorEvent(p))
         } else if (msg.type === 'pointer_at') {
           setMacPointer({ x: Number(p.x_norm), y: Number(p.y_norm) })
         } else if (msg.type === 'touch_resolved') {
@@ -1195,6 +1199,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     sendKeys,
     askPointer,
     macPointer,
+    agentCursor,
     sendPointer,
     sendScroll,
     previewTouch,
