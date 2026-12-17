@@ -383,6 +383,13 @@ _MAC_KEYCODES: dict[str, int] = {
 _CLICK_OPS: frozenset[str] = frozenset({"click_ax", "click_xy", "double_click", "right_click"})
 
 
+def _one_match(matches: list[AXNode], ax_id: str | None) -> AXNode | None:
+    """The single candidate, or the one carrying ax_id among several; None when it stays ambiguous."""
+    if len(matches) == 1:
+        return matches[0]
+    return next((e for e in matches if ax_id is not None and e.id == ax_id), None)
+
+
 class SpeculativeExecutor:
     """Executes multi-step MacroPlans locally with daemon RPC, strict safety checks, and process-group STOP."""
 
@@ -512,17 +519,21 @@ class SpeculativeExecutor:
         return cb["x"] <= x <= (cb["x"] + cb["w"]) and cb["y"] <= y <= (cb["y"] + cb["h"])
 
     def _resolve_target_node(self, step: MacroStep, snap: DesktopSnapshot) -> AXNode | None:
-        """Resolve real OS target strictly: fingerprint MUST match when present (no stale ax_id fallback)."""
+        """Resolve real OS target strictly: fingerprint MUST match when present (no stale ax_id fallback).
+
+        A fingerprint is role, title and a 20x20 screen grid cell, so two equal controls close together (two
+        "Delete" rows) share one. Several matches resolve only through the step's ax_id; otherwise the step
+        fails rather than clicking whichever came first."""
         if step.op == "click_ax":
             if step.ax_fingerprint:
-                return next((e for e in snap.elements if e.fingerprint == step.ax_fingerprint), None)
+                return _one_match([e for e in snap.elements if e.fingerprint == step.ax_fingerprint], step.ax_id)
             if step.ax_id:
                 by_id = next((e for e in snap.elements if e.id == step.ax_id), None)
                 if by_id is not None:
                     return by_id
             if step.label:
                 lbl = step.label.strip().lower()
-                return next((e for e in snap.elements if e.title.strip().lower() == lbl), None)
+                return _one_match([e for e in snap.elements if e.title.strip().lower() == lbl], None)
             return None
 
         if step.op in ("click_xy", "double_click", "right_click") and step.x is not None and step.y is not None:
