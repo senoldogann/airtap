@@ -8,6 +8,7 @@ import {
   type StreamCodec,
   canDecodeH264,
 } from '../lib/h264'
+import { speakOnDevice, stopSpeakingOnDevice } from '../lib/spokenResult'
 
 declare global {
   interface Window {
@@ -155,7 +156,7 @@ function abToBase64(buf: ArrayBuffer): string {
   return btoa(bin)
 }
 
-export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: boolean }) {
+export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: boolean; ttsEnabled?: boolean }) {
   const [token] = useState(() =>
     resolveToken(options.mode === 'mobile' ? 'airtap_token' : 'airtap_desktop_token', options.mode === 'mobile'),
   )
@@ -234,6 +235,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const speechDetectedRef = useRef(false)
   // True while the mic button is held: a release during the async mic setup ends the utterance there.
   const voiceHeldRef = useRef(false)
+  const ttsEnabledRef = useRef(Boolean(options.ttsEnabled))
 
   // Audio playback & capture refs
   const playbackCtxRef = useRef<AudioContext | null>(null)
@@ -257,6 +259,11 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   useEffect(() => {
     pinnedTouchRef.current = pinnedTouch
   }, [pinnedTouch])
+
+  useEffect(() => {
+    ttsEnabledRef.current = Boolean(options.ttsEnabled)
+    if (!options.ttsEnabled) stopSpeakingOnDevice()
+  }, [options.ttsEnabled])
 
   const showRibbon = useCallback((text: string, persist = false) => {
     setStatusMessage(text)
@@ -569,11 +576,18 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           if (navigator.vibrate) navigator.vibrate([40, 30, 40])
         } else if (msg.type === 'assistant_interrupted') {
           flushAudioPlayback()
+          stopSpeakingOnDevice()
         } else if (msg.type === 'user_heard') {
           if (p.text) showRibbon(`Sen: ${String(p.text)}`, false)
         } else if (msg.type === 'assistant_say') {
-          if (typeof p.audio_b64 === 'string' && p.audio_b64) playPcm24k(p.audio_b64)
-          if (p.text) showRibbon(String(p.text), false)
+          const hasServerAudio = typeof p.audio_b64 === 'string' && p.audio_b64.length > 0
+          if (hasServerAudio) playPcm24k(p.audio_b64 as string)
+          if (typeof p.text === 'string' && p.text) {
+            showRibbon(p.text, false)
+            if (options.mode === 'mobile' && !hasServerAudio) {
+              speakOnDevice(p.text, ttsEnabledRef.current)
+            }
+          }
         } else if (msg.type === 'run_finished') {
           setRunActive(false)
           setApproval(null)
@@ -625,6 +639,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
 
     return () => {
       closed = true
+      stopSpeakingOnDevice()
       window.clearInterval(pingInterval)
       document.removeEventListener('visibilitychange', onResume)
       window.removeEventListener('online', onResume)
@@ -633,7 +648,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       ctrlWSRef.current?.close()
       ctrlWSRef.current = null
     }
-  }, [token, showRibbon, upsertStep, flushAudioPlayback, playPcm24k])
+  }, [options.mode, token, showRibbon, upsertStep, flushAudioPlayback, playPcm24k])
 
   // Binary Live Stream WebSocket lifecycle (fixed GPU canvas size + post-draw ack + 10s ping/22s watchdog)
   useEffect(() => {
@@ -924,6 +939,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     (reason = 'user_stop') => {
       if (navigator.vibrate) navigator.vibrate(35)
       flushAudioPlayback()
+      stopSpeakingOnDevice()
       const sent = sendCtrl('stop', { reason })
       if (!sent) {
         fetch(`/api/stop?token=${encodeURIComponent(token)}`, { method: 'POST' }).catch(() => {})
@@ -1031,6 +1047,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   }, [stopLivePcmVoice])
 
   const startVoice = useCallback(async () => {
+    stopSpeakingOnDevice()
     unlockAudioInGesture()
 
     if (liveVoiceRef.current && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
@@ -1154,6 +1171,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
 
   /** Push-to-talk: pressing the mic starts an utterance, releasing it sends it (decision 0001). */
   const pressVoice = useCallback(() => {
+    stopSpeakingOnDevice()
     voiceHeldRef.current = true
     if (!listeningRef.current) void startVoice()
   }, [startVoice])

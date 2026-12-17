@@ -81,6 +81,7 @@ struct ContentView: View {
     @State private var pairError = ""
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoom: CGFloat = 1.0
+    @AppStorage(SpokenResultFormatter.storageKey) private var ttsEnabled = false
     @FocusState private var inputFocused: Bool
 
     var body: some View {
@@ -144,6 +145,9 @@ struct ContentView: View {
         .sheet(isPresented: $showScanner) {
             qrScannerSheet
         }
+        .onChange(of: ttsEnabled) { _, enabled in
+            voice.ttsEnabled = enabled
+        }
         .sheet(isPresented: $showControlSheet) {
             controlSheet
                 .presentationDetents([.medium, .large])
@@ -153,6 +157,7 @@ struct ContentView: View {
 
     private func wireVoice() {
         let eng = voiceHolder.engine
+        eng.ttsEnabled = ttsEnabled
         eng.onVoiceStart = { [weak air] in
             air?.sendVoiceStart()
         }
@@ -164,6 +169,9 @@ struct ContentView: View {
         }
         air.onAssistantAudio = { [weak eng] b64 in
             eng?.playPcm24k(base64: b64)
+        }
+        air.onAssistantText = { [weak eng] txt in
+            eng?.speakResult(txt)
         }
         air.onAssistantInterrupted = { [weak eng] in
             eng?.flushPlayback()
@@ -842,6 +850,20 @@ struct ContentView: View {
                                 .pickerStyle(.segmented)
                                 .disabled(!air.allowLiveMode)
                             }
+
+                            Toggle(isOn: $ttsEnabled) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Sesli Yanıt")
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text("Kısa sonucu cihazda seslendir (0 ms gecikme)")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .tint(.green)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                             if !air.plannerOptions.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {

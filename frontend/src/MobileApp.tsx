@@ -21,6 +21,7 @@ import { useAirtap } from '@/hooks/useAirtap'
 import { type MouseButton, type PointerPhase, useDirectGestures } from '@/hooks/useDirectGestures'
 import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
 import { tokenFromPairingText } from '@/lib/pairing'
+import { loadTtsEnabled, saveTtsEnabled } from '@/lib/spokenResult'
 import { type ZoomAnchor, clampZoom, pointOnCanvas, scrollToAnchor } from '@/lib/zoom'
 import {
   MODIFIERS,
@@ -246,7 +247,13 @@ function SheetSection({ title, children }: { title: string; children: ReactNode 
 }
 
 export function MobileApp() {
-  const air = useAirtap({ mode: 'mobile', enableStream: true })
+  const [ttsEnabled, setTtsEnabled] = useState<boolean>(loadTtsEnabled)
+  const air = useAirtap({ mode: 'mobile', enableStream: true, ttsEnabled })
+  const setSpokenReply = (next: 'off' | 'on') => {
+    const enabled = next === 'on'
+    setTtsEnabled(enabled)
+    saveTtsEnabled(enabled)
+  }
   useEffect(() => {
     setGlassTempo('quick')
   }, [])
@@ -955,6 +962,20 @@ export function MobileApp() {
                     kaydır: sürükle · İki parmakla dokun: sağ tık · İki parmakla kaydır: kaydır · Dock için imleci alt kenara götür.
                   </p>
                 )}
+              </SheetSection>
+
+              <SheetSection title="Sesli yanıt">
+                <Segmented<'off' | 'on'>
+                  value={ttsEnabled ? 'on' : 'off'}
+                  onChange={setSpokenReply}
+                  options={[
+                    { value: 'off', label: 'Kapalı' },
+                    { value: 'on', label: 'Açık' },
+                  ]}
+                />
+                <p className="text-[12px] leading-snug opacity-60">
+                  Kısa sonucu telefonda cihaz içi seslendirir; aksiyon hızına 0 ms ekler.
+                </p>
               </SheetSection>
 
               <SheetSection title="Son adımlar">
