@@ -185,15 +185,11 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [speechDetected, setSpeechDetected] = useState(false)
   const [interimVoice, setInterimVoice] = useState('')
   const [keyboardOpen, setKeyboardOpen] = useState(false)
-  const [auraColor, setAuraColor] = useState('#2b2723')
   const [voiceState, setVoiceState] = useState<'idle' | 'connected' | 'reconnecting' | 'error'>('idle')
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const shellRef = useRef<HTMLDivElement | null>(null)
   const voiceOrbRef = useRef<HTMLDivElement | null>(null)
-  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null)
-  const lastAuraTsRef = useRef(0)
-  const lastAuraRgbRef = useRef<[number, number, number]>([43, 39, 35])
   const ctrlWSRef = useRef<WebSocket | null>(null)
   const streamWSRef = useRef<WebSocket | null>(null)
   const pendingBlobRef = useRef<Blob | null>(null)
@@ -206,6 +202,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const pinnedTouchRef = useRef<TouchTarget | null>(null)
   const listeningRef = useRef(false)
   const speechDetectedRef = useRef(false)
+  // True while the mic button is held: a release during the async mic setup ends the utterance there.
+  const voiceHeldRef = useRef(false)
 
   // Audio playback & capture refs
   const playbackCtxRef = useRef<AudioContext | null>(null)
@@ -627,15 +625,14 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           await new Promise((r) => requestAnimationFrame(r))
           const canvas = canvasRef.current
           if (canvas) {
-            // Keep fixed backing store dimensions (max 1280px wide) to avoid Safari GPU memory reallocs between 960px & 1440px!
-            const targetW = Math.min(1280, Math.max(960, bmp.width))
-            const targetH = Math.max(1, Math.round((targetW * bmp.height) / Math.max(1, bmp.width)))
-            if (canvas.width === 0 || canvas.height === 0 || Math.abs(canvas.width / Math.max(1, canvas.height) - bmp.width / Math.max(1, bmp.height)) > 0.05) {
-              canvas.width = targetW
-              canvas.height = targetH
+            // Draw frames 1:1 at the size the Mac sent: a smaller backing store resampled every frame
+            // twice and blurred text, most visibly when zoomed. Reallocate only when the size changes.
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width
+              canvas.height = bmp.height
             }
             const c = canvas.getContext('2d', { alpha: false, desynchronized: true })
-            c?.drawImage(bmp, 0, 0, canvas.width, canvas.height)
+            c?.drawImage(bmp, 0, 0)
             setHasFrame(true)
           }
 
@@ -649,41 +646,6 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             }
           }
 
-          // Throttled ambient dominant color sampler (<= 1 update / 2s and RGB delta >= 18) — zero full-screen CSS blur!
-          const nowPerf = performance.now()
-          if (nowPerf - lastAuraTsRef.current >= 2000) {
-            lastAuraTsRef.current = nowPerf
-            try {
-              if (!sampleCanvasRef.current) {
-                const sc = document.createElement('canvas')
-                sc.width = 16
-                sc.height = 10
-                sampleCanvasRef.current = sc
-              }
-              const ac = sampleCanvasRef.current.getContext('2d', { alpha: false, willReadFrequently: true })
-              if (ac) {
-                ac.drawImage(bmp, 0, 0, 16, 10)
-                const data = ac.getImageData(0, 0, 16, 10).data
-                let r = 0, g = 0, b = 0
-                const n = data.length / 4
-                for (let i = 0; i < data.length; i += 4) {
-                  r += data[i]
-                  g += data[i + 1]
-                  b += data[i + 2]
-                }
-                const rf = Math.min(255, Math.round((r / n) * 0.48))
-                const gf = Math.min(255, Math.round((g / n) * 0.48))
-                const bf = Math.min(255, Math.round((b / n) * 0.48))
-                const [pr, pg, pb] = lastAuraRgbRef.current
-                if (Math.abs(rf - pr) + Math.abs(gf - pg) + Math.abs(bf - pb) >= 18) {
-                  lastAuraRgbRef.current = [rf, gf, bf]
-                  setAuraColor(`rgb(${rf}, ${gf}, ${bf})`)
-                }
-              }
-            } catch {
-              // ignore
-            }
-          }
           bmp.close()
 
           frameWindowRef.current += 1
@@ -865,9 +827,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     speechDetectedRef.current = false
     setListening(false)
     setSpeechDetected(false)
-    if (voiceOrbRef.current) {
-      voiceOrbRef.current.style.transform = 'scale(1)'
-    }
+    voiceOrbRef.current?.style.setProperty('--lvl', '0')
     sendCtrl('audio_end')
     if (micWorkletRef.current) {
       try { micWorkletRef.current.disconnect() } catch { /* ignore */ }
@@ -885,17 +845,15 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       micStreamRef.current.getTracks().forEach((t) => t.stop())
       micStreamRef.current = null
     }
-    showRibbon('Mikrofon kapatıldı.', false)
-  }, [sendCtrl, showRibbon])
+  }, [sendCtrl])
 
-  const toggleVoice = useCallback(async () => {
+  const stopVoice = useCallback(() => {
+    if (micStreamRef.current) stopLivePcmVoice()
+    if (recRef.current) recRef.current.stop()
+  }, [stopLivePcmVoice])
+
+  const startVoice = useCallback(async () => {
     unlockAudioInGesture()
-
-    if (listeningRef.current) {
-      if (micStreamRef.current) stopLivePcmVoice()
-      if (recRef.current) recRef.current.stop()
-      return
-    }
 
     if (liveVoiceRef.current && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
       const AC = window.AudioContext || window.webkitAudioContext
@@ -933,7 +891,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             const nowMs = performance.now()
             if (first) {
               first = false
-              showRibbon('Dinliyorum — bitirince mikrofona tekrar dokun', true)
+              showRibbon('Dinliyorum — bırakınca gönderilir', true)
             }
 
             // Always stream continuous PCM so Gemini's server-side VAD never gets chopped mid-sentence
@@ -951,10 +909,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
               speechDetectedRef.current = showRing
               setSpeechDetected(showRing)
             }
-            if (voiceOrbRef.current) {
-              const lvl = showRing ? Math.min(1, rms * 5.0) : Math.min(0.18, rms * 1.8)
-              voiceOrbRef.current.style.transform = `scale(${(1 + lvl * 0.14).toFixed(3)})`
-            }
+            // Mic level as a CSS variable on the composer: its waves follow the voice with no re-render.
+            const lvl = showRing ? Math.min(1, rms * 5.0) : Math.min(0.18, rms * 1.8)
+            voiceOrbRef.current?.style.setProperty('--lvl', lvl.toFixed(3))
           }
           src.connect(worklet)
           worklet.connect(gain)
@@ -962,6 +919,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           listeningRef.current = true
           setListening(true)
           if (navigator.vibrate) navigator.vibrate(15)
+          if (!voiceHeldRef.current) stopLivePcmVoice()
           return
         } catch {
           try { void preCtx.close() } catch { /* ignore */ }
@@ -981,6 +939,10 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     rec.lang = navigator.language?.startsWith('en') ? 'en-US' : 'tr-TR'
     rec.interimResults = true
     rec.onstart = () => {
+      if (!voiceHeldRef.current) {
+        rec.stop()
+        return
+      }
       listeningRef.current = true
       setListening(true)
       if (navigator.vibrate) navigator.vibrate(15)
@@ -1012,6 +974,17 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     rec.start()
   }, [sendCommand, sendCtrl, showRibbon, stopLivePcmVoice, unlockAudioInGesture])
 
+  /** Push-to-talk: pressing the mic starts an utterance, releasing it sends it (decision 0001). */
+  const pressVoice = useCallback(() => {
+    voiceHeldRef.current = true
+    if (!listeningRef.current) void startVoice()
+  }, [startVoice])
+
+  const releaseVoice = useCallback(() => {
+    voiceHeldRef.current = false
+    if (listeningRef.current) stopVoice()
+  }, [stopVoice])
+
   return {
     token,
     connected,
@@ -1035,7 +1008,6 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     voiceState,
     interimVoice,
     keyboardOpen,
-    auraColor,
     canvasRef,
     shellRef,
     voiceOrbRef,
@@ -1048,6 +1020,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     respondApproval,
     setMode,
     clearSteps,
-    toggleVoice,
+    pressVoice,
+    releaseVoice,
   }
 }
