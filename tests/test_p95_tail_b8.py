@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from pathlib import Path
 
@@ -155,10 +156,8 @@ async def test_await_reflex_bounded_keeps_fast_reflex_result() -> None:
     plan_task = asyncio.create_task(slower_plan())
     res = await _await_reflex_bounded(reflex_task, plan_task, decider, "Click Button 1", snap, None, 0.05)
     plan_task.cancel()
-    try:
+    with contextlib.suppress(asyncio.CancelledError):
         await plan_task
-    except asyncio.CancelledError:
-        pass
 
     assert res.provider == "gemini-decision-2"
     assert res.is_fast_path is True
