@@ -104,7 +104,8 @@ class AirtapConfig(BaseModel):
     demo_mode: bool = False
     use_tunnel: bool = False
     stream_fps: int = 24
-    stream_max_width: int = 1440
+    # Up to the Mac's logical width (1710 on a 15" Air): a still screen reaches the phone 1:1.
+    stream_max_width: int = 1920
     stream_quality: int = 72
 
     # Pairing security
