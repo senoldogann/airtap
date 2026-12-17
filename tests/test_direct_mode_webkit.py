@@ -24,9 +24,10 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get("AIRTAP_E2E") != "1", reason="set AIRTAP_E2E=1 (needs Playwright WebKit)")
 
 _TOKEN = "e2e-direct-token"
-# The live view's canvas: every glass control draws on a canvas of its own.
-STREAM = ".stage canvas"
-STREAM_READY = ".stage canvas:not(.hidden)"
+# The live view's canvas: every glass control draws on a canvas of its own, the agent cursor too.
+STREAM = ".stage canvas:not(.agent-cursor)"
+STREAM_READY = ".stage canvas:not(.hidden):not(.agent-cursor)"
+AGENT_CURSOR = ".stage canvas.agent-cursor"
 _SERVER = """
 import sys
 import uvicorn
@@ -693,4 +694,62 @@ def test_mac_control_keeps_the_mic_and_can_write_to_the_assistant(server_url: st
         page.keyboard.type("x")
         page.wait_for_timeout(200)
         assert _summary(frames, i) == ["text:x"]
+        browser.close()
+
+
+def _region_change(before: bytes, after: bytes) -> float:
+    """Mean absolute difference per channel (0-255) between two screenshots of one region."""
+    import io
+
+    from PIL import Image, ImageChops
+
+    a = Image.open(io.BytesIO(before)).convert("RGB")
+    b = Image.open(io.BytesIO(after)).convert("RGB")
+    histogram = ImageChops.difference(a, b).histogram()
+    total = sum(i % 256 * n for i, n in enumerate(histogram))
+    return total / (a.width * a.height * 3)
+
+
+def test_agent_cursor_draws_over_the_live_view_and_leaves_after_the_run(server_url: str) -> None:
+    """An `agent_cursor` click draws the glass cursor at its point; after the run ends its canvas goes away.
+
+    No canvas exists before the first event or after the cursor fades: an idle phone runs no WebGL and no
+    animation frame for it."""
+    from playwright.sync_api import FloatRect, WebSocketRoute, sync_playwright
+
+    routes: list[WebSocketRoute] = []
+
+    def control(ws: WebSocketRoute) -> None:
+        ws.connect_to_server()
+        routes.append(ws)
+
+    def push(message_type: str, payload: dict[str, object]) -> None:
+        routes[-1].send(json.dumps({"type": message_type, "ts_ms": 0, "payload": payload}))
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.route_web_socket(re.compile(r".*/ws/control.*"), control)
+        page.goto(server_url)
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        page.wait_for_timeout(300)
+        assert page.locator(AGENT_CURSOR).count() == 0
+        box = page.locator(STREAM).bounding_box()
+        assert box is not None and routes
+        # The click lands at a quarter across, 40 % down the Mac's screen.
+        tip_x, tip_y = box["x"] + box["width"] * 0.25, box["y"] + box["height"] * 0.4
+        region = FloatRect(x=tip_x - 4, y=tip_y - 4, width=24, height=32)
+        elsewhere = FloatRect(x=box["x"] + box["width"] * 0.75, y=box["y"] + box["height"] * 0.7, width=24, height=32)
+        before, before_elsewhere = page.screenshot(clip=region), page.screenshot(clip=elsewhere)
+
+        push("run_accepted", {})
+        event = {"kind": "click", "x": 427.5, "y": 444.8, "path": [], "duration_ms": 0, "label": "", "seq": 1}
+        push("agent_cursor", {**event, "screen_w": 1710, "screen_h": 1112})
+        page.wait_for_selector(AGENT_CURSOR, timeout=2000)
+        page.wait_for_timeout(1000)
+        assert _region_change(before, page.screenshot(clip=region)) > 25, "the arrow must be drawn at the click"
+        assert _region_change(before_elsewhere, page.screenshot(clip=elsewhere)) < 2, "nothing drawn far from it"
+
+        push("run_finished", {"status": "completed", "total_ms": 900})
+        page.wait_for_selector(AGENT_CURSOR, state="detached", timeout=4000)
         browser.close()
