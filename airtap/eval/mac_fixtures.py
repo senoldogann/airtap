@@ -102,8 +102,38 @@ def open_safari_page(url: str) -> None:
     osascript(f'tell application "Safari"\nactivate\nmake new document with properties {{URL:{_as_applescript_string(url)}}}\nend tell')
 
 
-def close_safari_page() -> None:
-    osascript('tell application "Safari" to if (count of documents) > 0 then close front document')
+def safari_url() -> str:
+    """The URL of Safari's front document."""
+    return osascript('tell application "Safari" to if (count of documents) > 0 then get URL of front document')
+
+
+def wait_safari_url(fragment: str, timeout_s: float) -> str:
+    """Safari's front URL once it contains ``fragment``, or the last URL seen when time runs out."""
+    deadline = time.monotonic() + timeout_s
+    url = safari_url()
+    while fragment.lower() not in url.lower() and time.monotonic() < deadline:
+        time.sleep(0.25)
+        url = safari_url()
+    return url
+
+
+def wait_safari_loaded(url: str, timeout_s: float) -> None:
+    """Wait until Safari's front document has left about:blank and has a title."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        state = osascript(
+            'tell application "Safari" to if (count of documents) > 0 then get (URL of front document) & "\t" & (name of front document)'
+        )
+        current, _, title = state.partition("\t")
+        if current.startswith("http") and title.strip() and title.strip() != current:
+            return
+        time.sleep(0.25)
+    raise FixtureSetupError(f"Safari did not load {url} within {timeout_s:.0f} s")
+
+
+def close_safari_window() -> None:
+    """Close the eval's Safari window with every tab the agent opened in it."""
+    osascript('tell application "Safari" to if (count of documents) > 0 then close front window')
 
 
 def open_textedit(text: str) -> None:

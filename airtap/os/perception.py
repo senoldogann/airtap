@@ -278,7 +278,8 @@ class ScreenCapture:
 class AXInspector:
     """Hardened macOS Accessibility Tree inspector backed by persistent Swift daemon when available."""
 
-    def __init__(self, demo_mode: bool = False, max_nodes: int = 40):
+    # Visible controls kept per snapshot; prompts show a goal-ranked PROMPT_ELEMENTS of them.
+    def __init__(self, demo_mode: bool = False, max_nodes: int = 150):
         self.demo_mode = demo_mode
         self.max_nodes = max_nodes
         self._ocr_cache_key: str = ""

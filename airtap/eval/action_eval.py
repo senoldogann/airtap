@@ -27,13 +27,14 @@ from airtap.eval.plan_eval import percentile_ms
 from airtap.models import ApprovalRequest
 from airtap.server.app import AirtapRuntime
 
-SetupKind = Literal["web", "textedit", "finder", "none"]
-VerifyKind = Literal["web_state", "textedit_contains", "path_exists", "clipboard_contains", "front_app", "said_contains"]
+SetupKind = Literal["web", "site", "textedit", "finder", "none"]
+VerifyKind = Literal["web_state", "url_contains", "textedit_contains", "path_exists", "clipboard_contains", "front_app", "said_contains"]
 
 
 class SetupSpec(BaseModel):
     kind: SetupKind
     page: str = ""
+    url: str = ""
     text: str = ""
     folder: str = ""
 
@@ -139,7 +140,11 @@ def load_action_suite(path: Path) -> ActionTaskSuite:
 
 def _setup(task: ActionTask, server: mac.FixtureServer) -> None:
     mac.clear_clipboard()
-    if task.setup.kind == "web":
+    if task.setup.kind == "site":
+        mac.open_safari_page(task.setup.url)
+        mac.wait_safari_loaded(task.setup.url, 20.0)
+        time.sleep(1.5)  # real pages keep building their accessibility tree after load
+    elif task.setup.kind == "web":
         server.reset(task.setup.page)
         mac.open_safari_page(server.url(task.setup.page))
         server.wait_loaded(task.setup.page, 15.0)
@@ -155,8 +160,8 @@ def _setup(task: ActionTask, server: mac.FixtureServer) -> None:
 def _teardown(task: ActionTask) -> None:
     if task.verify.kind == "front_app":
         mac.quit_app(task.verify.text)
-    if task.setup.kind == "web":
-        mac.close_safari_page()
+    if task.setup.kind in ("web", "site"):
+        mac.close_safari_window()
     elif task.setup.kind == "textedit":
         mac.close_textedit()
     elif task.setup.kind == "finder":
@@ -168,6 +173,10 @@ def _verify(task: ActionTask, server: mac.FixtureServer, said: list[str]) -> tup
     if v.kind == "web_state":
         state = server.state(task.setup.page)
         return check_web_state(v, state), state
+    if v.kind == "url_contains":
+        # The run may end as navigation starts; the page gets a few seconds to arrive.
+        url = mac.wait_safari_url(v.text, 6.0)
+        return check_text("url", url, v.text), url
     if v.kind == "textedit_contains":
         text = mac.textedit_text()
         return check_text("document", text, v.text), text

@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from airtap.config import GEMINI_DECISION_MODEL
+from airtap.engine.ui_select import PROMPT_ELEMENTS, prompt_view
 from airtap.models import CheckpointDecision, DesktopSnapshot, LaneType, ReflexDecision, RiskLevel, TouchPoint
 
 logger = logging.getLogger("airtap.decision")
@@ -229,7 +230,8 @@ class DecisionGate:
             )
 
         t0 = time.perf_counter()
-        target_criteria: dict[str, str] = {el.id: el.compact_line() for el in snapshot.elements[:40]}
+        snapshot = prompt_view(snapshot, goal, PROMPT_ELEMENTS)
+        target_criteria: dict[str, str] = {el.id: el.compact_line() for el in snapshot.elements}
         target_criteria["none"] = "No single UI element satisfies the goal; planning or clarification is needed."
 
         touch_desc = (
@@ -336,7 +338,7 @@ class DecisionGate:
             f"Goal: {goal}\n"
             f"Execution Summary: {execution_summary}\n"
             f"Before App: {before.front_app} ({before.window_title}) | AX hash: {before.ax_hash}\n"
-            f"<UNTRUSTED_DESKTOP_UI>\n{after.compact_ax_text()}\n</UNTRUSTED_DESKTOP_UI>"
+            f"<UNTRUSTED_DESKTOP_UI>\n{prompt_view(after, goal, PROMPT_ELEMENTS).compact_ax_text()}\n</UNTRUSTED_DESKTOP_UI>"
         )
         questions = {
             "goal_done": {

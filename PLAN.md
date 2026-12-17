@@ -11,6 +11,10 @@ screen, point by touch, talk, approve risky steps, from anywhere. Claude Dispatc
 are asynchronous task inboxes; Skydive and Freefall need you at the desk. We win only where we can
 publish numbers: speed, success rate, safety, ease of install.
 
+Order of priority, always: fast action, fast plan, correct plan, correct action, each proven by
+`airtap eval-plan` / `airtap eval-action` numbers before a new feature. Keep solutions simple; take
+the harder path only when the simple one is measurably not good enough.
+
 ## Phases
 
 ### 0. Foundations (now)

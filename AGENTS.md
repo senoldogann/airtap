@@ -83,7 +83,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   A scroll without a point lands in the middle of `canvas_bounds`, never under the user's pointer.
 - Real-input ordering: a direct AXPress runs at once, HID events later, so the executor waits
   `HID_SETTLE_S` before an AXPress and `MENU_SETTLE_S` before keys after opening a menu. Text inputs
-  are focused (`AXFocused`), never AXPressed; the daemon types line breaks as Return presses.
+  get a real click (never AXPress or `AXFocused`: pages swap inputs); the daemon types line breaks as
+  Return presses.
+- The daemon walks only what is inside the focused window (off-window subtrees are skipped) and keeps
+  up to 150 visible controls; every prompt shows a goal-ranked 40 of them (`airtap/engine/ui_select.py`).
 - `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so
   `ax_changed` sees page-text changes; focus clicks and caret keys never expect a change.
 - Browsers ignore input posted to a background process (`postToPid`); injected events must go to
