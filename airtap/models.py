@@ -9,7 +9,9 @@ import time
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from airtap.redact import redact_secrets
 
 
 def now_ms() -> int:
@@ -49,6 +51,17 @@ class AXNode(BaseModel):
     fingerprint: str = ""
     source: str = "ax"
 
+    @field_validator("title")
+    @classmethod
+    def _mask_title(cls, title: str) -> str:
+        """Screen text leaves the Mac in prompts and events: secrets are masked where it is read."""
+        return redact_secrets(title)
+
+    @field_validator("value")
+    @classmethod
+    def _mask_value(cls, value: str | None) -> str | None:
+        return None if value is None else redact_secrets(value)
+
     @property
     def cx(self) -> int:
         return self.x + self.w // 2
@@ -77,6 +90,11 @@ class DesktopSnapshot(BaseModel):
     frame_webp_b64: str | None = None
     frame_mime: str = "image/webp"
     captured_ms: int = 0
+
+    @field_validator("window_title")
+    @classmethod
+    def _mask_window_title(cls, window_title: str) -> str:
+        return redact_secrets(window_title)
 
     def compact_ax_text(self) -> str:
         lines = [f"APP: {self.front_app} | WINDOW: {self.window_title or '(none)'} | SCREEN: {self.screen_w}x{self.screen_h}pt"]
