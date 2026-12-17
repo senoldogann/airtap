@@ -24,10 +24,11 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get("AIRTAP_E2E") != "1", reason="set AIRTAP_E2E=1 (needs Playwright WebKit)")
 
 _TOKEN = "e2e-direct-token"
-# The live view's canvas: every glass control draws on a canvas of its own, the agent cursor too.
-STREAM = ".stage canvas:not(.agent-cursor)"
-STREAM_READY = ".stage canvas:not(.hidden):not(.agent-cursor)"
-AGENT_CURSOR = ".stage canvas.agent-cursor"
+# The live view's canvas: every glass control draws on a canvas of its own. The agent cursor's canvas lies
+# beside the stage, so the live view stays the stage's only canvas.
+STREAM = ".stage canvas"
+STREAM_READY = ".stage canvas:not(.hidden)"
+AGENT_CURSOR = "canvas.agent-cursor"
 _SERVER = """
 import sys
 import uvicorn
@@ -746,6 +747,8 @@ def test_agent_cursor_draws_over_the_live_view_and_leaves_after_the_run(server_u
         event = {"kind": "click", "x": 427.5, "y": 444.8, "path": [], "duration_ms": 0, "label": "", "seq": 1}
         push("agent_cursor", {**event, "screen_w": 1710, "screen_h": 1112})
         page.wait_for_selector(AGENT_CURSOR, timeout=2000)
+        assert page.locator(".stage canvas").count() == 1, "the live view stays the stage's only canvas"
+        assert page.locator(AGENT_CURSOR).get_attribute("data-glass-skip") == "", "glass must never picture it"
         page.wait_for_timeout(1000)
         assert _region_change(before, page.screenshot(clip=region)) > 25, "the arrow must be drawn at the click"
         assert _region_change(before_elsewhere, page.screenshot(clip=elsewhere)) < 2, "nothing drawn far from it"
