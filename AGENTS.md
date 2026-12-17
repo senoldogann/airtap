@@ -62,7 +62,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - iOS app: `cd ios/Airtap && xcodegen generate`, then
   `xcodebuild -project ios/Airtap/Airtap.xcodeproj -scheme Airtap -destination 'id=<udid>' -configuration Debug -derivedDataPath ios/Airtap/build build`
   and `xcrun devicectl device install app --device <udid> ios/Airtap/build/Build/Products/Debug-iphoneos/Airtap.app`
-- Run: `.venv/bin/airtap start --yolo --tunnel --hud` (a restart issues a new pairing token: rescan the QR)
+- Run: `.venv/bin/airtap start --yolo --tailscale --hud` (a restart issues a new pairing token: rescan the QR).
+  `--tailscale` pairs at the Mac's Tailscale address (phone and Mac on one tailnet, any network); `--tunnel`
+  uses a cloudflared quick tunnel, whose single edge connection resets every so often and drops the stream
+  (three resets in 80 s on 2026-12-17), so it is only for a phone without Tailscale or for PWA mic (HTTPS).
 - Server log (events, planner routes, reflex errors with the API body): `~/.airtap/logs/server.log`
 - The phone switches the planner at runtime (`set_planner`, `airtap/engine/planner_choices.py`); a CLI
   choice is offered only when its binary is on PATH.
