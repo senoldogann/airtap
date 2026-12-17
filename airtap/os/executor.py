@@ -450,12 +450,12 @@ class SpeculativeExecutor:
         if op in ("focus_app", "launch_app"):
             app = step.app or "Finder"
             self._show_cursor("status", None, [], 0, step.label or app, cur_snap)
+            if use_daemon and self.daemon is not None:
+                res = await self.daemon.launch_app(app)
+                if res.get("ok"):
+                    return True, f"Launched/Focused {res.get('app', app)}"
+                return False, f"App '{app}' failed: {res.get('reason', 'not found')}"
             if not run_dry and platform.system() == "Darwin":
-                if use_daemon and self.daemon is not None:
-                    res = await self.daemon.launch_app(app)
-                    if res.get("ok"):
-                        return True, f"Launched/Focused {res.get('app', app)}"
-                    return False, f"App '{app}' failed: {res.get('reason', 'not found')}"
                 try:
                     proc_res = await asyncio.to_thread(subprocess.run, ["open", "-a", app], check=False, timeout=3)
                     if proc_res.returncode != 0:
@@ -478,11 +478,11 @@ class SpeculativeExecutor:
             if not is_safe_url(url):
                 return False, f"Blocked unsafe URL scheme: {url}"
             self._show_cursor("status", None, [], 0, step.label or url, cur_snap)
+            if use_daemon and self.daemon is not None:
+                res = await self.daemon.open_url(url)
+                if res.get("ok"):
+                    return True, f"Opened {url}"
             if not run_dry and platform.system() == "Darwin":
-                if use_daemon and self.daemon is not None:
-                    res = await self.daemon.open_url(url)
-                    if res.get("ok"):
-                        return True, f"Opened {url}"
                 try:
                     await asyncio.to_thread(subprocess.run, ["open", url], check=False, timeout=3)
                 except subprocess.TimeoutExpired:
