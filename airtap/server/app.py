@@ -821,18 +821,20 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         if codec not in (None, "jpeg"):
             await ws.close(code=CLOSE_UNSUPPORTED)
             return
-        runtime.stream_clients.add(ws)
-        runtime._stream_inflight[ws] = 0
-
-        # Zero-delay first frame from cached GPU bytes when already warm
-        first_bytes = runtime.screen.get_latest_frame_raw()
-        if first_bytes is None:
-            first_bytes, _ = await asyncio.to_thread(runtime.screen.capture_frame_bytes, force=True, overlay_text=runtime._overlay_note)
-        if first_bytes:
-            runtime._stream_inflight[ws] = 1
-            await ws.send_bytes(first_bytes)
-        runtime.ensure_stream_running()
+        # Registered inside the try: a client lost while its first frame is sent stays out of stream_clients,
+        # which would otherwise keep the capture loop running for nobody.
         try:
+            runtime.stream_clients.add(ws)
+            runtime._stream_inflight[ws] = 0
+
+            # Zero-delay first frame from cached GPU bytes when already warm
+            first_bytes = runtime.screen.get_latest_frame_raw()
+            if first_bytes is None:
+                first_bytes, _ = await asyncio.to_thread(runtime.screen.capture_frame_bytes, force=True, overlay_text=runtime._overlay_note)
+            if first_bytes:
+                runtime._stream_inflight[ws] = 1
+                await ws.send_bytes(first_bytes)
+            runtime.ensure_stream_running()
             while True:
                 msg = await ws.receive_text()
                 if msg == "ping":
@@ -864,6 +866,14 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         runtime._overlay_note = f"Touch-to-Point: {tp.resolved_ax_id or 'xy'} {tp.resolved_label or ''} @({tp.screen_x},{tp.screen_y})"
         await runtime.broadcast("touch_resolved", tp.model_dump())
 
+    async def _answer_pointer_where(ws: WebSocket, direct_input: DirectInput) -> None:
+        try:
+            px, py = await direct_input.pointer_norm()
+        except DirectInputError as exc:
+            logger.warning("pointer position unavailable", extra={"reason": str(exc)})
+            return
+        await runtime.tell(ws, "pointer_at", {"x_norm": px, "y_norm": py})
+
     @app.websocket("/ws/control")
     async def ws_control(ws: WebSocket, token: str | None = Query(default=None)) -> None:
         if not runtime.verify_token(token):
@@ -873,11 +883,12 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
             await _reject(ws, 4403)
             return
         await ws.accept()
-        runtime.control_clients.add(ws)
-        await ws.send_text(WSEnvelope(type="hello", payload=runtime.hello_payload()).model_dump_json())
-        runtime._spawn_bg(runtime.broadcast("clients_changed", {"connected_clients": len(runtime.control_clients)}))
-
+        # Registered inside the try: a phone lost during the hello must not stay counted, or approvals wait
+        # for a client that is gone.
         try:
+            runtime.control_clients.add(ws)
+            await ws.send_text(WSEnvelope(type="hello", payload=runtime.hello_payload()).model_dump_json())
+            runtime._spawn_bg(runtime.broadcast("clients_changed", {"connected_clients": len(runtime.control_clients)}))
             while True:
                 raw = await ws.receive_text()
                 try:
@@ -989,14 +1000,10 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                         runtime._spawn_bg(_do_type())
 
                 elif etype == "pointer_where":
-                    if runtime.direct_input is None:
-                        continue
-                    try:
-                        px, py = await runtime.direct_input.pointer_norm()
-                    except DirectInputError as exc:
-                        logger.warning("pointer position unavailable", extra={"reason": str(exc)})
-                        continue
-                    await ws.send_text(WSEnvelope(type="pointer_at", payload={"x_norm": px, "y_norm": py}).model_dump_json())
+                    # Answered in the background: the daemon call waits behind a running agent step, and STOP
+                    # must still be read meanwhile.
+                    if runtime.direct_input is not None:
+                        runtime._spawn_bg(_answer_pointer_where(ws, runtime.direct_input))
 
                 elif etype in _DIRECT_MODELS:
                     try:
