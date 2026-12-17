@@ -50,12 +50,16 @@ from airtap.models import (
     RiskLevel,
 )
 from airtap.os.browser import (
+    CHROME_BUNDLE_ID,
     PAGE_URL_TOKEN,
     SAFARI_BUNDLE_ID,
     BrowserUrlError,
+    close_tab_by_host,
     fill_page_url,
+    focus_tab_by_host,
     front_url,
     is_scriptable_browser,
+    normalize_host,
     set_front_url,
 )
 from airtap.os.host import host_processes
@@ -622,6 +626,10 @@ class SpeculativeExecutor:
             if not is_safe_url(url):
                 return False, f"Blocked unsafe URL scheme: {url}"
             self._show_cursor("status", None, [], 0, step.label or url, cur_snap)
+            if not run_dry and platform.system() == "Darwin":
+                reused = await self._focus_open_tab_by_host(url, cur_snap.bundle_id)
+                if reused:
+                    return True, f"Reused open tab for {normalize_host(url)}"
             if use_daemon and self.daemon is not None:
                 res = await self.daemon.open_url(url)
                 if res.get("ok"):
@@ -767,6 +775,18 @@ class SpeculativeExecutor:
             if not keys:
                 return False, "Empty hotkey"
             self._show_cursor("key", None, [], 0, step.label or "+".join(keys), cur_snap)
+            if keys == ["cmd", "w"] and step.url:
+                target_host = normalize_host(step.url)
+                if not target_host:
+                    return False, f"Invalid site host in {step.url!r}"
+                if run_dry:
+                    return True, f"{prefix}Closed tab for {target_host}"
+                if platform.system() == "Darwin":
+                    closed = await self._close_open_tab_by_host(target_host, cur_snap.bundle_id)
+                    if closed:
+                        return True, f"Closed tab for {target_host}"
+                    return False, f"No open tab matching {target_host}"
+                return True, f"{prefix}Closed tab for {target_host}"
             if not run_dry:
                 if use_daemon and self.daemon is not None:
                     res = await self.daemon.hotkey(keys)
@@ -978,6 +998,31 @@ class SpeculativeExecutor:
         except BrowserUrlError as exc:
             return False, f"Cannot open {template} in the current tab: {exc}"
         return True, f"Opened {target} in the current tab"
+
+    def _browser_search_order(self, front_bundle_id: str) -> list[str]:
+        browsers = [SAFARI_BUNDLE_ID, CHROME_BUNDLE_ID]
+        if front_bundle_id in browsers:
+            browsers.remove(front_bundle_id)
+            browsers.insert(0, front_bundle_id)
+        return browsers
+
+    async def _focus_open_tab_by_host(self, url: str, front_bundle_id: str) -> bool:
+        for bundle_id in self._browser_search_order(front_bundle_id):
+            try:
+                if await focus_tab_by_host(bundle_id, url, 1.5):
+                    return True
+            except BrowserUrlError as exc:
+                logger.debug("focus_tab_by_host skipped for %s: %s", bundle_id, exc)
+        return False
+
+    async def _close_open_tab_by_host(self, target_host: str, front_bundle_id: str) -> bool:
+        for bundle_id in self._browser_search_order(front_bundle_id):
+            try:
+                if await close_tab_by_host(bundle_id, target_host, 1.5):
+                    return True
+            except BrowserUrlError as exc:
+                logger.debug("close_tab_by_host skipped for %s: %s", bundle_id, exc)
+        return False
 
     async def _settle_after_hid(self) -> None:
         """Let the front app drain HID events posted just before, so a direct AXPress can't overtake them."""

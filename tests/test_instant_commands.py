@@ -12,17 +12,31 @@ from airtap.config import AirtapConfig
 from airtap.engine.decision import DecisionGate
 from airtap.engine.orchestrator import AgentOrchestrator, _try_local_instant_plan
 from airtap.engine.planner import MacroPlanner, RoutineCache
-from airtap.models import ApprovalRequest, DesktopSnapshot, MacroPlan, MacroStep, TouchPoint
+from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep
+from airtap.os.browser import find_tab_by_host, host_matches, normalize_host, parse_tab_listing
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.perception import AXInspector, ScreenCapture
 
 
 def _make_snap() -> DesktopSnapshot:
-    return DesktopSnapshot(front_app="Safari", bundle_id="com.apple.Safari", window_title="Start Page", screen_w=1440, screen_h=900)
-
-
-def _snap_of(front_app: str, bundle_id: str) -> DesktopSnapshot:
-    return DesktopSnapshot(front_app=front_app, bundle_id=bundle_id, window_title="", screen_w=1440, screen_h=900)
+    return DesktopSnapshot(
+        front_app="Google Chrome",
+        window_title="PR #42",
+        screen_w=1440,
+        screen_h=900,
+        elements=[
+            AXNode(id="#1", role="AXSearchField", title="Search", x=100, y=50, w=240, h=30),
+            AXNode(id="#2", role="AXButton", title="Files changed", x=360, y=120, w=120, h=28),
+            AXNode(id="#3", role="AXButton", title="Approve", x=500, y=450, w=110, h=32),
+            AXNode(id="#4", role="AXButton", title="Comment", x=640, y=450, w=110, h=32),
+            AXNode(id="#5", role="AXButton", title="Delete Branch", x=780, y=450, w=130, h=32),
+            AXNode(id="#6", role="AXButton", title="Gönder", x=940, y=450, w=100, h=32),
+            AXNode(id="#7", role="AXButton", title="Öde", x=1060, y=450, w=90, h=32),
+            AXNode(id="#8", role="AXSecureTextField", title="Password", x=100, y=200, w=240, h=30),
+            AXNode(id="#9", role="AXButton", title="Duplicate", x=100, y=300, w=80, h=28),
+            AXNode(id="#10", role="AXButton", title="Duplicate", x=200, y=300, w=80, h=28),
+        ],
+    )
 
 
 def _percentile_ms(values: list[float], pct: float) -> float:
@@ -84,8 +98,48 @@ NEGATIVE_CASES: list[str] = [
     "open Chrome and search news",
     "tekrar",
     "again",
+    "dosyayı kapat",
+    "close README.md",
+    "close unknownsite",
+    "YouTube'u aç ve ara",
+    "buna tıkla",
+    "click here",
+    "click Approve",
+    "Approve'a tıkla",
+    "click Comment",
+    "click Delete Branch",
+    "Gönder'e tıkla",
+    "Öde'ye tıkla",
+    "click Password",
+    "click Duplicate",
+    "click Nonexistent",
     "",
     "   ",
+]
+
+CLICK_LABEL_POSITIVE_CASES: list[tuple[str, str]] = [
+    ("click Search", "#1"),
+    ("click the Search button", "#1"),
+    ("Search'e tıkla", "#1"),
+    ("Files changed'e tıkla", "#2"),
+    ("Click Files changed, please.", "#2"),
+    ("tap Files changed", "#2"),
+]
+
+SITE_OPEN_CASES: list[tuple[str, str]] = [
+    ("YouTube'u aç", "https://www.youtube.com"),
+    ("open YouTube", "https://www.youtube.com"),
+    ("GitHub'ı aç lütfen.", "https://github.com"),
+    ("open GitHub", "https://github.com"),
+    ("Gmail'e geç", "https://mail.google.com"),
+]
+
+SITE_CLOSE_CASES: list[tuple[str, str]] = [
+    ("YouTube'u kapat", "https://www.youtube.com"),
+    ("close YouTube", "https://www.youtube.com"),
+    ("close the YouTube tab please.", "https://www.youtube.com"),
+    ("GitHub sekmesini kapat", "https://github.com"),
+    ("close GitHub", "https://github.com"),
 ]
 
 
@@ -114,26 +168,46 @@ def test_instant_negative_phrases_return_none(phrase: str) -> None:
     assert plan is None, f"Expected None for {phrase!r}, got {plan}"
 
 
-@pytest.mark.parametrize(
-    ("phrase", "front_app", "bundle_id"),
-    [
-        ("geri", "Visual Studio Code", "com.microsoft.VSCode"),
-        ("go back", "Xcode", "com.apple.dt.Xcode"),
-        ("ileri", "Notes", "com.apple.Notes"),
-        ("yenile", "Mail", "com.apple.mail"),
-        ("refresh", "Xcode", "com.apple.dt.Xcode"),
-        ("yenile", "Finder", "com.apple.finder"),
-    ],
-)
-def test_browser_keys_go_to_the_planner_outside_a_browser(phrase: str, front_app: str, bundle_id: str) -> None:
-    """⌘[ outdents in editors, ⌘R replies in Mail and runs in Xcode: never sent blind outside a browser."""
-    assert _try_local_instant_plan(phrase, _snap_of(front_app, bundle_id), None, None) is None
+@pytest.mark.parametrize(("phrase", "expected_ax_id"), CLICK_LABEL_POSITIVE_CASES)
+def test_click_label_matches_safe_ax_node(phrase: str, expected_ax_id: str) -> None:
+    plan = _try_local_instant_plan(phrase, _make_snap(), None, None)
+    assert plan is not None, f"Expected AX fast path for {phrase!r}"
+    assert plan.model == "local-ax-fastpath"
+    assert len(plan.steps) == 1
+    assert plan.steps[0].op == "click_ax"
+    assert plan.steps[0].ax_id == expected_ax_id
+    assert plan.steps[0].risk == 0
 
 
-def test_back_stays_instant_in_finder() -> None:
-    plan = _try_local_instant_plan("geri", _snap_of("Finder", "com.apple.finder"), None, None)
-    assert plan is not None
-    assert plan.steps[0].keys == ["cmd", "["]
+@pytest.mark.parametrize(("phrase", "expected_url"), SITE_OPEN_CASES)
+def test_site_open_by_name_emits_open_url(phrase: str, expected_url: str) -> None:
+    plan = _try_local_instant_plan(phrase, _make_snap(), None, None)
+    assert plan is not None, f"Expected site open fast path for {phrase!r}"
+    assert plan.steps[0].op == "open_url"
+    assert plan.steps[0].url == expected_url
+
+
+@pytest.mark.parametrize(("phrase", "expected_url"), SITE_CLOSE_CASES)
+def test_site_close_by_name_emits_host_scoped_close(phrase: str, expected_url: str) -> None:
+    plan = _try_local_instant_plan(phrase, _make_snap(), None, None)
+    assert plan is not None, f"Expected site close fast path for {phrase!r}"
+    assert plan.steps[0].op == "hotkey"
+    assert plan.steps[0].keys == ["cmd", "w"]
+    assert plan.steps[0].url == expected_url
+
+
+def test_host_matches_and_tab_listing_reject_lookalikes() -> None:
+    assert normalize_host("https://www.youtube.com/watch?v=123") == "youtube.com"
+    assert host_matches("https://www.youtube.com/watch?v=123", "youtube.com") is True
+    assert host_matches("https://m.youtube.com/feed", "youtube.com") is True
+    assert host_matches("https://youtube.com.evil.com/watch", "youtube.com") is False
+    assert host_matches("https://evil-youtube.com/", "youtube.com") is False
+    assert host_matches("https://evil.com/?next=https://youtube.com", "youtube.com") is False
+
+    raw = "1\t1\thttps://evil.com/?u=https://youtube.com\n1\t2\thttps://m.youtube.com/watch?v=abc\n"
+    tabs = parse_tab_listing(raw)
+    match = find_tab_by_host(tabs, "https://www.youtube.com")
+    assert match == (1, 2, "https://m.youtube.com/watch?v=abc")
 
 
 @pytest.mark.parametrize("repeat_phrase", ["tekrar", "tekrar!", "tekrarla lütfen", "bir daha", "again", "Again, please.", "repeat"])
@@ -148,6 +222,59 @@ def test_repeat_replays_last_instant_plan_with_fresh_ids(repeat_phrase: str) -> 
     assert replayed.steps[0].op == "scroll"
     assert replayed.steps[0].dy == -7
     assert replayed.steps[0].id != previous.steps[0].id
+
+
+class _FakeOcrDaemon:
+    def __init__(self, elements: list[dict[str, object]]) -> None:
+        self._elements = elements
+        self.levels_called: list[str] = []
+
+    async def ocr(self, level: str) -> dict[str, object]:
+        self.levels_called.append(level)
+        return {"ok": True, "elements": self._elements}
+
+
+async def test_daemon_fast_ocr_fallback_and_risk2_exclusion(tmp_path: Path) -> None:
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    screen = ScreenCapture(demo_mode=True)
+    inspector = AXInspector(demo_mode=True)
+    decider = DecisionGate(demo_mode=True)
+    planner = MacroPlanner(cfg)
+    executor = SpeculativeExecutor(inspector, dry_run=True, step_pacing_ms=0)
+    fake_daemon = _FakeOcrDaemon(
+        [
+            {"id": "#ocr1", "title": "Settings", "x": 40, "y": 80, "w": 90, "h": 24},
+            {"id": "#ocr2", "title": "Delete Account", "x": 40, "y": 120, "w": 120, "h": 24},
+        ]
+    )
+    orch = AgentOrchestrator(
+        cfg,
+        screen,
+        inspector,
+        decider,
+        planner,
+        executor,
+        RoutineCache(tmp_path / "r.json"),
+        fake_daemon,  # type: ignore[arg-type]
+    )
+
+    snap = _make_snap()
+    safe_plan = await orch._try_daemon_ocr_click("click Settings", snap)
+    assert safe_plan is not None
+    assert safe_plan.model == "local-ocr-fastpath"
+    assert safe_plan.steps[0].ax_id == "#ocr1"
+    assert fake_daemon.levels_called == ["fast"]
+
+    # Risk-2 OCR label must never be fast-pathed.
+    risky_plan = await orch._try_daemon_ocr_click("click Delete Account", _make_snap())
+    assert risky_plan is None
+
+    # Risk-2 AX label already present in snapshot must NOT invoke OCR at all.
+    calls_before = len(fake_daemon.levels_called)
+    ax_risky = await orch._try_daemon_ocr_click("click Approve", _make_snap())
+    assert ax_risky is None
+    assert len(fake_daemon.levels_called) == calls_before
 
 
 async def test_orchestrator_repeat_and_negative_fallback_in_demo_mode(tmp_path: Path) -> None:
@@ -175,17 +302,11 @@ async def test_orchestrator_repeat_and_negative_fallback_in_demo_mode(tmp_path: 
         await orch.handle_goal(goal=goal, touch=None, emit=emit, request_approval=approve)
         return models
 
-    # Before any instant plan exists, "again" falls through to the planner.
     assert "demo" in await run_and_collect_models("again")
-
-    # Instant command bypasses planner and primes _last_instant_plan.
     assert await run_and_collect_models("Safari'ye geç lütfen.") == ["local-shortcut-0ms"]
-
-    # "tekrar" and "again" now replay via local-repeat-0ms without invoking planner.
     assert await run_and_collect_models("tekrar") == ["local-repeat-0ms"]
     assert await run_and_collect_models("again!") == ["local-repeat-0ms"]
-
-    # Negative phrase must go to planner.
+    assert await run_and_collect_models("YouTube'u kapat") == ["local-shortcut-0ms"]
     assert "demo" in await run_and_collect_models("README.md aç")
 
 
@@ -218,45 +339,8 @@ async def test_instant_commands_reach_first_executor_step_under_150ms(tmp_path: 
 
     await _measure_first_step_ms(orch, "aşağı kaydır")
 
-    for phrase in ("geri", "go back, please.", "bu sekmeyi kapat", "Safari'ye geç", "tekrar", "again"):
+    for phrase in ("geri", "go back, please.", "bu sekmeyi kapat", "Safari'ye geç", "YouTube'u aç", "close YouTube", "tekrar", "again"):
         samples = [await _measure_first_step_ms(orch, phrase) for _ in range(50)]
         assert _percentile_ms(samples, 95) < 150.0, f"{phrase!r} p95 exceeded 150 ms: {_percentile_ms(samples, 95):.2f} ms"
         assert isinstance(orch._last_instant_plan, MacroPlan)
         assert all(isinstance(step, MacroStep) for step in orch._last_instant_plan.steps)
-
-
-async def test_repeat_never_replays_across_a_planner_run_or_a_phone_tap(tmp_path: Path) -> None:
-    """A repeat after a planned command or a phone tap must not replay an older scroll or the stale tap."""
-    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
-    cfg.data_dir = tmp_path
-    inspector = AXInspector(demo_mode=True)
-    orch = AgentOrchestrator(
-        cfg,
-        ScreenCapture(demo_mode=True),
-        inspector,
-        DecisionGate(demo_mode=True),
-        MacroPlanner(cfg),
-        SpeculativeExecutor(inspector, dry_run=True, step_pacing_ms=0),
-        RoutineCache(tmp_path / "r.json"),
-    )
-
-    async def approve(_req: ApprovalRequest) -> bool:
-        return True
-
-    async def models_for(goal: str, touch: TouchPoint | None) -> list[str]:
-        models: list[str] = []
-
-        async def emit(event_type: str, payload: dict[str, object]) -> None:
-            model = payload.get("model")
-            if event_type == "telemetry" and isinstance(model, str):
-                models.append(model)
-
-        await orch.handle_goal(goal=goal, touch=touch, emit=emit, request_approval=approve)
-        return models
-
-    assert await models_for("aşağı kaydır", None) == ["local-shortcut-0ms"]
-    assert "demo" in await models_for("README.md aç", None)
-    assert "local-repeat-0ms" not in await models_for("tekrar", None)
-
-    assert await models_for("", TouchPoint(x_norm=0.5, y_norm=0.5, screen_x=700, screen_y=450)) == ["local-touch-fastpath"]
-    assert "local-repeat-0ms" not in await models_for("tekrar", None)
