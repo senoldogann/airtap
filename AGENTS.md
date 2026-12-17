@@ -47,6 +47,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - Local CI, same gates as GitHub: `make ci` (ruff, basedpyright, pytest, Swift builds, iOS build if
   `ios/` changed, gitleaks). `AIRTAP_CI_IOS=1 make ci` forces the iOS build.
 - Test: `.venv/bin/pytest -q` (the real image-model test runs only with `GEMINI_API_KEY` set)
+- Phone e2e in Safari's engine (headless WebKit, demo server, never the real screen):
+  `.venv/bin/playwright install webkit` once, then `AIRTAP_E2E=1 .venv/bin/pytest tests/test_direct_mode_webkit.py`.
+  Run it after any change to the phone's gestures, keyboard or direct-control messages.
 - Planning eval (speed + plan correctness, raw runs in `evals/runs/`): `.venv/bin/airtap eval-plan -n 3 --spec <spec> ...`;
   see evals/README.md. Planner changes report its numbers before and after.
 - Planner specs: `gemini:`, `opencode:` (Zen paid), `opencode-go:` (`OPENCODE_GO_API_KEY`), and the

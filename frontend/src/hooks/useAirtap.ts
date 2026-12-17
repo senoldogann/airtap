@@ -829,15 +829,23 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   )
 
   const sendScroll = useCallback(
-    (xNorm: number, yNorm: number, dx: number, dy: number) => {
-      sendCtrl('scroll_direct', { x_norm: xNorm, y_norm: yNorm, dx, dy })
+    (xNorm: number, yNorm: number, dxNorm: number, dyNorm: number) => {
+      sendCtrl('scroll_direct', { x_norm: xNorm, y_norm: yNorm, dx_norm: dxNorm, dy_norm: dyNorm })
     },
     [sendCtrl],
   )
 
-  const sendDirectHotkey = useCallback(
+  // Live keyboard: text and keys share the pointer's ordered queue on the Mac.
+  const sendLiveText = useCallback(
+    (text: string) => {
+      sendCtrl('text_direct', { text })
+    },
+    [sendCtrl],
+  )
+
+  const sendKeys = useCallback(
     (keys: string[]) => {
-      sendCtrl('hotkey_direct', { keys })
+      sendCtrl('keys_direct', { keys })
     },
     [sendCtrl],
   )
@@ -1036,7 +1044,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     sendCommand,
     sendDirectText,
     sendDirectKey,
-    sendDirectHotkey,
+    sendLiveText,
+    sendKeys,
     sendPointer,
     sendScroll,
     previewTouch,

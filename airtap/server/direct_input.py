@@ -45,7 +45,19 @@ class DirectScroll(BaseModel):
     dy_norm: float = Field(ge=-1.0, le=1.0)
 
 
-DirectEvent = DirectPointer | DirectScroll
+class DirectText(BaseModel):
+    """Characters typed on the phone's live keyboard, sent as they are typed."""
+
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class DirectKeys(BaseModel):
+    """One key or one combination, in the daemon's key names (e.g. ["delete"], ["cmd", "c"])."""
+
+    keys: list[str] = Field(min_length=1, max_length=4)
+
+
+DirectEvent = DirectPointer | DirectScroll | DirectText | DirectKeys
 
 
 def to_screen_point(x_norm: float, y_norm: float, screen_size: tuple[int, int]) -> tuple[float, float]:
@@ -59,9 +71,10 @@ def scroll_pixels(ev: DirectScroll, screen_size: tuple[int, int]) -> tuple[int, 
 
 
 def merge_backlog(events: list[DirectEvent]) -> list[DirectEvent]:
-    """Drop drag moves that a later move of the same drag replaces, and sum back-to-back scrolls.
+    """Drop drag moves that a later move of the same drag replaces, sum back-to-back scrolls and join
+    back-to-back typed text into one typing call.
 
-    Presses and releases are never dropped or reordered.
+    Presses, releases and keys are never dropped or reordered.
     """
     merged: list[DirectEvent] = []
     for ev in events:
@@ -75,6 +88,8 @@ def merge_backlog(events: list[DirectEvent]) -> list[DirectEvent]:
                 dx_norm=max(-1.0, min(1.0, last.dx_norm + ev.dx_norm)),
                 dy_norm=max(-1.0, min(1.0, last.dy_norm + ev.dy_norm)),
             )
+        elif isinstance(ev, DirectText) and isinstance(last, DirectText) and len(last.text) + len(ev.text) <= 2000:
+            merged[-1] = DirectText(text=last.text + ev.text)
         else:
             merged.append(ev)
     return merged
@@ -126,6 +141,16 @@ class DirectInput:
                     await self._on_error(exc)
 
     async def _send(self, ev: DirectEvent) -> None:
+        if isinstance(ev, DirectText):
+            res = await self._daemon.type_fast(ev.text, False)
+            if not res.get("ok"):
+                raise DirectInputError(f"typing {len(ev.text)} chars: {res.get('reason') or res.get('error') or res}")
+            return
+        if isinstance(ev, DirectKeys):
+            res = await self._daemon.hotkey(ev.keys)
+            if not res.get("ok"):
+                raise DirectInputError(f"keys {'+'.join(ev.keys)}: {res.get('reason') or res.get('error') or res}")
+            return
         size = self._screen_size()
         x, y = to_screen_point(ev.x_norm, ev.y_norm, size)
         if isinstance(ev, DirectScroll):
