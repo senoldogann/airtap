@@ -26,3 +26,20 @@ def test_manifest_start_url_carries_only_a_valid_token(tmp_path: Path) -> None:
         assert client.get("/manifest.webmanifest?token=home-screen-token").json()["start_url"] == "/m?token=home-screen-token"
         assert client.get("/manifest.webmanifest?token=forged").json()["start_url"] == "/m"
         assert client.get("/manifest.webmanifest").json()["start_url"] == "/m"
+
+
+def test_home_screen_strip_colour_matches_the_backdrop_bottom(tmp_path: Path) -> None:
+    """iOS 26 draws the strip under a Home Screen app itself, in a colour taken from the page when the app
+    starts (WebKit bug 301994): the first paint, theme-color and the manifest all carry the backdrop's bottom
+    colour, never the old #0b0b0d that showed as a black strip."""
+    bottom = "#272523"
+    page = MOBILE_TEMPLATE.read_text()
+    assert f'<meta name="theme-color" content="{bottom}" />' in page
+    assert f"html, body {{ background: {bottom}; }}" in page
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    app = create_app(AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8942"))
+    with TestClient(app) as client:
+        manifest = client.get("/manifest.webmanifest").json()
+    assert manifest["theme_color"] == bottom
+    assert manifest["background_color"] == bottom

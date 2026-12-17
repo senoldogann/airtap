@@ -170,6 +170,9 @@ def test_trackpad_mode_moves_the_pointer_then_clicks_and_drags_where_it_is(serve
         page.wait_for_selector(STREAM_READY, timeout=20000)
         page.wait_for_timeout(300)
         assert any(m["type"] == "pointer_where" for m in frames), "trackpad mode must ask where the Mac's pointer is"
+        # The phone's pointer is drawn as glass on the shared cursor canvas, beside the stage.
+        assert page.locator(AGENT_CURSOR).count() == 1
+        assert page.locator(".stage canvas").count() == 1
         box = page.locator(STREAM).bounding_box()
         assert box is not None
         cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2

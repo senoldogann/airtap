@@ -731,17 +731,6 @@ export function MobileApp() {
           {air.hasFrame ? streamWarning : ''}
         </div>
 
-        {control === 'trackpad' && air.hasFrame && (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            className={`trackpad-cursor pointer-events-none absolute z-20 ${trackpad.holding ? 'is-holding' : ''}`}
-            style={{ left: `${trackpad.spot.x * 100}%`, top: `${trackpad.spot.y * 100}%` }}
-          >
-            <path d="M3 2 L3 19 L7.5 14.5 L10.5 21 L13.5 19.7 L10.6 13.3 L17 13.3 Z" />
-          </svg>
-        )}
-
         {control === 'direct' && direct.mark && (
           <div
             key={direct.mark.kind === 'hold' ? 'hold' : direct.mark.id}
@@ -807,6 +796,7 @@ export function MobileApp() {
         screenH={air.hello.screenH}
         streamRef={air.canvasRef}
         stageRef={stageRef}
+        pointer={control === 'trackpad' ? { x: trackpad.spot.x, y: trackpad.spot.y, holding: trackpad.holding } : null}
       />
     )}
     </>

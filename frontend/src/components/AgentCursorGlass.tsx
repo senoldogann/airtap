@@ -1,8 +1,11 @@
-/** The agent's own cursor over the phone's live view: an iridescent liquid-glass arrow that sheds glitter.
+/** The cursors over the phone's live view, as iridescent liquid-glass arrows that shed glitter: the agent's own
+ * (following the server's `agent_cursor` events, `lib/cursorMotion.ts`) and, in trackpad mode, the phone's pointer.
+ * Both share one canvas: many small glass pieces, one glass.
  *
- * Display only: it follows the server's `agent_cursor` events (`lib/cursorMotion.ts`) and never sends anything.
- * The canvas exists only while the cursor is shown or sparks are alive, so an idle phone has no WebGL context
- * and no animation frame. Sized in CSS pixels, so the arrow keeps its size whatever the zoom.
+ * Display only: it never sends anything. The canvas exists only while a cursor is shown or sparks are alive, and
+ * its animation frame runs only while the agent's cursor is shown or sparks are alive: a resting trackpad pointer
+ * keeps the last frame on screen and costs nothing. Sized in CSS pixels, so an arrow keeps its size whatever the
+ * zoom.
  *
  * It lies beside `.stage`, not inside it (the live view stays the stage's only canvas), covers its positioned
  * parent, finds the live view by its box every frame and draws only inside the part of it the stage shows.
@@ -46,6 +49,7 @@ uniform float u_time;
 uniform float u_alpha;
 uniform float u_ripple;
 uniform float u_scale;
+uniform float u_pressed;
 out vec4 o;
 const vec2 V[7] = vec2[7](vec2(0.0, 0.0), vec2(0.0, 20.5), vec2(4.9, 16.0), vec2(8.3, 23.6),
                           vec2(11.6, 22.1), vec2(8.3, 14.7), vec2(14.6, 14.7));
@@ -113,7 +117,7 @@ void main() {
     float marble = fbm(q * 1.6 + warp * 2.2 + u_time * 0.05);
     vec3 film = min(rainbow(marble * 2.2 + (1.0 - n.z) * 0.5 - u_time * 0.08) * 1.15, 1.0);
     float vein = smoothstep(0.3, 0.62, marble);
-    float tint = clamp(vein * 0.8 + edge * edge * 0.7, 0.0, 1.0);
+    float tint = clamp(vein * 0.8 + edge * edge * 0.7 + u_pressed * 0.35, 0.0, 1.0);
     float glassA = (0.06 + 0.78 * tint) * inside;
     col = over(vec4(film * glassA, glassA), col);
     // A white rim just inside the edge, brightest where it faces the light, and a soft specular sheen.
@@ -192,6 +196,8 @@ interface CursorFrame {
   /** 0...1 through a click's ripple, -1 for none. */
   ripple: number
   time: number
+  /** 1 while the trackpad pointer holds the button down: a smaller, deeper-tinted arrow. */
+  pressed: number
 }
 
 /** A rectangle in the overlay's CSS pixels. */
@@ -203,7 +209,7 @@ interface Box {
 }
 
 interface Renderer {
-  draw: (cursor: CursorFrame | null, sparks: readonly Spark[], time: number, clip: Box) => void
+  draw: (cursors: readonly CursorFrame[], sparks: readonly Spark[], time: number, clip: Box) => void
   dispose: () => void
 }
 
@@ -256,6 +262,7 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
     alpha: uniform(gl, cursorProgram, 'u_alpha'),
     ripple: uniform(gl, cursorProgram, 'u_ripple'),
     scale: uniform(gl, cursorProgram, 'u_scale'),
+    pressed: uniform(gl, cursorProgram, 'u_pressed'),
   }
   const su = { res: uniform(gl, sparkProgram, 'u_res'), dpr: uniform(gl, sparkProgram, 'u_dpr') }
 
@@ -293,7 +300,7 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
   return {
-    draw(cursor, sparks, time, clip) {
+    draw(cursors, sparks, time, clip) {
       const cssW = canvas.clientWidth
       const cssH = canvas.clientHeight
       const dpr = Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(MAX_BACKING_PIXELS / Math.max(1, cssW * cssH)))
@@ -330,17 +337,19 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, sparkData.subarray(0, count * FLOATS_PER_SPARK))
         gl.drawArrays(gl.POINTS, 0, count)
       }
-      if (cursor && cursor.alpha > 0) {
-        gl.useProgram(cursorProgram)
-        gl.uniform2f(cu.res, cssW, cssH)
+      gl.useProgram(cursorProgram)
+      gl.uniform2f(cu.res, cssW, cssH)
+      gl.uniform2f(cu.min, QUAD_MIN.x, QUAD_MIN.y)
+      gl.uniform2f(cu.max, QUAD_MAX.x, QUAD_MAX.y)
+      gl.bindVertexArray(quadVao)
+      for (const cursor of cursors) {
+        if (cursor.alpha <= 0) continue
         gl.uniform2f(cu.tip, cursor.tip.x, cursor.tip.y)
-        gl.uniform2f(cu.min, QUAD_MIN.x, QUAD_MIN.y)
-        gl.uniform2f(cu.max, QUAD_MAX.x, QUAD_MAX.y)
         gl.uniform1f(cu.time, cursor.time)
         gl.uniform1f(cu.alpha, cursor.alpha)
         gl.uniform1f(cu.ripple, cursor.ripple)
-        gl.uniform1f(cu.scale, CURSOR_SCALE)
-        gl.bindVertexArray(quadVao)
+        gl.uniform1f(cu.scale, CURSOR_SCALE * (1 - 0.1 * cursor.pressed))
+        gl.uniform1f(cu.pressed, cursor.pressed)
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       }
       gl.bindVertexArray(null)
@@ -379,6 +388,13 @@ function rippleAt(motion: CursorMotion, now: number): number {
   return u >= 0 && u <= 1 ? u : -1
 }
 
+/** The phone's own pointer in trackpad mode, normalized over the Mac's screen. */
+export interface TrackpadPointer {
+  x: number
+  y: number
+  holding: boolean
+}
+
 interface AgentCursorGlassProps {
   event: AgentCursorEvent | null
   runActive: boolean
@@ -388,9 +404,10 @@ interface AgentCursorGlassProps {
   /** The live view's canvas and the stage that scrolls it when zoomed. */
   streamRef: { current: HTMLCanvasElement | null }
   stageRef: { current: HTMLElement | null }
+  pointer: TrackpadPointer | null
 }
 
-export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef, stageRef }: AgentCursorGlassProps) {
+export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef, stageRef, pointer }: AgentCursorGlassProps) {
   const [live, setLive] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const motionRef = useRef<CursorMotion | null>(null)
@@ -398,6 +415,10 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
   const hideAtRef = useRef(0)
   const screenRef = useRef({ w: screenW, h: screenH })
   screenRef.current = { w: screenW, h: screenH }
+  const pointerRef = useRef<TrackpadPointer | null>(pointer)
+  pointerRef.current = pointer
+  /** Starts the animation frame again if it sleeps; set while the canvas is live. */
+  const wakeRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!event) return
@@ -408,11 +429,21 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
     motionRef.current = next
     hideAtRef.current = now + IDLE_HIDE_MS
     setLive(true)
+    wakeRef.current?.()
   }, [event])
 
   useEffect(() => {
     if (!runActive) hideAtRef.current = Math.min(hideAtRef.current, performance.now() + RUN_END_HIDE_MS)
   }, [runActive])
+
+  const shown = pointer !== null
+  const px = pointer?.x
+  const py = pointer?.y
+  const holding = pointer?.holding
+  useEffect(() => {
+    if (shown) setLive(true)
+    wakeRef.current?.()
+  }, [shown, px, py, holding])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -421,9 +452,11 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     let sparks: Spark[] = []
     let previousTip: Point | null = null
+    let previousPointerTip: Point | null = null
     let burstSeq = -1
     let last = performance.now()
     let raf = 0
+    let running = false
     const frame = (now: number) => {
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000))
       last = now
@@ -431,7 +464,7 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
       const motion = motionRef.current
       const stream = streamRef.current
       const stage = stageRef.current
-      if (!stream || !stage) throw new Error('The agent cursor is shown without the live view it draws over')
+      if (!stream || !stage) throw new Error('A glass cursor is shown without the live view it draws over')
       const overlay = canvas.getBoundingClientRect()
       const view = boxIn(stream.getBoundingClientRect(), overlay)
       const clip = intersect(view, boxIn(stage.getBoundingClientRect(), overlay))
@@ -440,6 +473,8 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
         : 0
       const pos = motion ? positionAt(motion, now) : null
       const tip = pos ? { x: view.x + pos.x * view.w, y: view.y + pos.y * view.h } : null
+      const own = pointerRef.current
+      const pointerTip = own ? { x: view.x + own.x * view.w, y: view.y + own.y * view.h } : null
       const hue = (time * 0.25) % 1
       let born: Spark[] = []
       if (!reducedMotion && tip && alpha > 0.5) {
@@ -450,18 +485,35 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
           born = born.concat(burstSparks(tip, BURST_COUNT, hue, Math.random))
         }
       }
+      if (!reducedMotion && pointerTip && previousPointerTip) {
+        born = born.concat(trailSparks(previousPointerTip, pointerTip, hue, Math.random))
+      }
       previousTip = tip
+      previousPointerTip = pointerTip
       sparks = stepSparks(sparks, dt).concat(born).slice(-MAX_SPARKS)
-      renderer.draw(motion && tip ? { tip, alpha, ripple: rippleAt(motion, now), time } : null, sparks, time, clip)
-      if (alpha <= 0 && now > hideAtRef.current && sparks.length === 0) {
-        motionRef.current = null
-        setLive(false)
+      const cursors: CursorFrame[] = []
+      if (own && pointerTip) cursors.push({ tip: pointerTip, alpha: 1, ripple: -1, time, pressed: own.holding ? 1 : 0 })
+      if (motion && tip) cursors.push({ tip, alpha, ripple: rippleAt(motion, now), time, pressed: 0 })
+      renderer.draw(cursors, sparks, time, clip)
+      const agentShown = motion !== null && (alpha > 0 || now <= hideAtRef.current)
+      if (agentShown || sparks.length > 0) {
+        raf = requestAnimationFrame(frame)
         return
       }
+      motionRef.current = null
+      running = false
+      if (!own) setLive(false)
+    }
+    const wake = () => {
+      if (running) return
+      running = true
+      last = performance.now()
       raf = requestAnimationFrame(frame)
     }
-    raf = requestAnimationFrame(frame)
+    wakeRef.current = wake
+    wake()
     return () => {
+      wakeRef.current = null
       cancelAnimationFrame(raf)
       renderer.dispose()
     }

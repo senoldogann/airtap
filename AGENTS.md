@@ -90,8 +90,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - The agent cursor is display-only: the executor emits `AgentCursorEvent`s through a non-blocking
   sink, the server broadcasts `agent_cursor` in order before any other event, the HUD draws it in a
   click-through panel excluded from screen capture (`AIRTAP_CURSOR_CAPTURE=1` to record demos),
-  the iOS app and the phone page draw it over the stream. The page's (`components/AgentCursorGlass.tsx`, WebGL2) exists
-  only while the cursor or its glitter is shown, lies beside `.stage` under the bars and carries `data-glass-skip`.
+  the iOS app and the phone page draw it over the stream. The page's canvas (`components/AgentCursorGlass.tsx`, WebGL2)
+  also draws the trackpad pointer, exists only while one is shown or glitter is alive, animates only while the agent's
+  cursor or glitter is shown, lies beside `.stage` under the bars and carries `data-glass-skip`.
 - After coordinate clicks/drags/draws/scrolls the daemon puts the user's real pointer back
   (`pointer_get` / `pointer_move`), unless the user moved it meanwhile. Right clicks are not restored.
   A scroll without a point lands in the middle of `canvas_bounds`, never under the user's pointer.
