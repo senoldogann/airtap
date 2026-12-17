@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import secrets
 import shutil
 import socket
@@ -88,6 +89,17 @@ class VoiceUtterance:
     chunks: asyncio.Queue[str | None]
     audio_ms: float
     abandoned: bool
+
+
+_VOICE_CANCEL_PHRASES: frozenset[str] = frozenset(
+    {"dur", "durdur", "iptal", "iptal et", "vazgeç", "vazgec", "boşver", "bosver", "stop", "cancel", "never mind", "nevermind", "hold on"}
+)
+
+
+def is_voice_cancel_phrase(text: str) -> bool:
+    """True when a short voice utterance is an explicit stop/cancel command."""
+    cleaned = re.sub(r"[.!?…,:;]+$", "", re.sub(r"\s+", " ", text.strip())).strip().replace("İ", "i").lower()
+    return cleaned in _VOICE_CANCEL_PHRASES
 
 
 class AirtapRuntime:
@@ -447,7 +459,8 @@ class AirtapRuntime:
             return
         utterance = VoiceUtterance(owner=ws, chunks=asyncio.Queue(), audio_ms=0.0, abandoned=False)
         self._utterance = utterance
-        # Starts the (lazy) session connect now, while the user is still holding the button.
+        # Starts the (lazy) session connect and AX snapshot pre-warm now, while the user is still holding the button.
+        self._spawn_bg(self.orchestrator.prewarm_snapshot())
         self._spawn_bg(self._run_utterance(self.transcriber, utterance))
 
     async def voice_chunk(self, ws: WebSocket, pcm_b64: str) -> None:
@@ -502,6 +515,10 @@ class AirtapRuntime:
             )
             return
         await self.broadcast("user_heard", {"text": text, "final": True})
+        if is_voice_cancel_phrase(text) and not self._pending_approvals:
+            self.trigger_stop()
+            await self.broadcast("assistant_say", {"text": "Durduruldu.", "audio_b64": None})
+            return
         self._overlay_note = f"Running: {text[:72]}"
         if not self.launch_command(text, self._get_fresh_touch(utterance.owner)):
             await self.tell(utterance.owner, "assistant_say", {"text": _BUSY_TEXT, "audio_b64": None})

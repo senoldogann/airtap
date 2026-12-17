@@ -237,6 +237,28 @@ def posted_hid_input(op: str, detail: str) -> bool:
     return op in _HID_OPS or (op == "click_ax" and not detail.startswith("AXPress"))
 
 
+def should_retry_axpress_as_click(
+    step: MacroStep,
+    eff_risk: RiskLevel,
+    detail: str,
+    drift_reason: str,
+    resolved_node: AXNode | None,
+) -> bool:
+    """True when a safe background AXPress produced no AX change (suspected no-op) and merits one local HID click.
+
+    Web buttons frequently return kAXErrorSuccess to AXPress without firing DOM click handlers; retrying once
+    at the resolved node's coordinates locally (~40 ms) avoids a 2.4-2.9 s smart-lane replan. Risk-2 steps
+    are never retried automatically.
+    """
+    return (
+        step.op == "click_ax"
+        and eff_risk < 2
+        and detail.startswith("AXPress(bg)")
+        and resolved_node is not None
+        and "AX hash unchanged" in drift_reason
+    )
+
+
 def should_restore_pointer(now: tuple[float, float], left_at: tuple[float, float], tolerance: float) -> bool:
     """True when the pointer has not moved since our action left it at ``left_at``."""
     return abs(now[0] - left_at[0]) <= tolerance and abs(now[1] - left_at[1]) <= tolerance
@@ -1277,6 +1299,21 @@ class SpeculativeExecutor:
 
             if not ok and keep_committed_step(eff_risk, drift_reason):
                 ok, detail = True, f"{detail} (no visible change to confirm)"
+
+            if (
+                not ok
+                and not run_dry
+                and not abort_event.is_set()
+                and should_retry_axpress_as_click(step, eff_risk, detail, drift_reason, resolved_node)
+                and resolved_node is not None
+            ):
+                node_pt = (float(resolved_node.cx), float(resolved_node.cy))
+                saved = await self._pointer_position() if self.daemon is not None else None
+                await asyncio.to_thread(self._inject_click, resolved_node.cx, resolved_node.cy)
+                await self._restore_pointer(saved, node_pt)
+                detail = f'Click fallback @({resolved_node.cx},{resolved_node.cy}) {resolved_node.id} "{resolved_node.title}"'
+                ok, drift_reason, snap = await self._verify_expect(verify_step, snap, abort_event, run_dry=run_dry)
+                dur = int((time.perf_counter() - step_t0) * 1000)
 
             if not ok:
                 if on_step:
