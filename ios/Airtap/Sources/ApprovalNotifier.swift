@@ -5,7 +5,9 @@ import UserNotifications
 /// Delivers local notifications for risk-2 approval requests with the step screenshot
 /// and resolves them over REST so Approve / Deny works from the iOS lock screen even
 /// while the WebSocket is suspended in the background.
-final class ApprovalNotifier: NSObject, UNUserNotificationCenterDelegate {
+/// `@unchecked Sendable`: one shared instance is reached from the main actor and from notification and URLSession
+/// callbacks; every mutable field is read and written only while holding `lock`.
+final class ApprovalNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = ApprovalNotifier()
 
     static let categoryId = "AIRTAP_APPROVAL"
@@ -21,7 +23,20 @@ final class ApprovalNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var authToken: String = ""
     private var registered = false
 
-    var onDecisionSent: ((String, Bool) -> Void)?
+    private var decisionSent: (@Sendable (String, Bool) -> Void)?
+
+    var onDecisionSent: (@Sendable (String, Bool) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return decisionSent
+        }
+        set {
+            lock.lock()
+            decisionSent = newValue
+            lock.unlock()
+        }
+    }
 
     private override init() {
         super.init()
@@ -119,9 +134,8 @@ final class ApprovalNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
+        didReceive response: UNNotificationResponse
+    ) async {
         let approved: Bool
         switch response.actionIdentifier {
         case Self.approveActionId:
@@ -129,17 +143,15 @@ final class ApprovalNotifier: NSObject, UNUserNotificationCenterDelegate {
         case Self.denyActionId:
             approved = false
         default:
-            completionHandler()
             return
         }
 
         guard let approvalId = response.notification.request.content.userInfo[Self.approvalIdKey] as? String,
               !approvalId.isEmpty else {
-            completionHandler()
             return
         }
 
-        sendDecision(approvalId: approvalId, approved: approved, completion: completionHandler)
+        await sendDecision(approvalId: approvalId, approved: approved)
     }
 
     // MARK: - Private Helpers
@@ -173,17 +185,15 @@ final class ApprovalNotifier: NSObject, UNUserNotificationCenterDelegate {
         return (cleanBase, tokenVal)
     }
 
-    private func sendDecision(approvalId: String, approved: Bool, completion: @escaping () -> Void) {
+    private func sendDecision(approvalId: String, approved: Bool) async {
         guard let (baseURL, token) = resolveCredentials(),
               var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            completion()
             return
         }
 
         let safeId = approvalId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? approvalId
         comps.path = "/api/approvals/\(safeId)"
         guard let endpoint = comps.url else {
-            completion()
             return
         }
 
@@ -194,13 +204,8 @@ final class ApprovalNotifier: NSObject, UNUserNotificationCenterDelegate {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["approved": approved])
 
-        let callback = onDecisionSent
-        URLSession.shared.dataTask(with: req) { _, _, _ in
-            DispatchQueue.main.async {
-                callback?(approvalId, approved)
-                completion()
-            }
-        }.resume()
+        _ = try? await URLSession.shared.data(for: req)
+        onDecisionSent?(approvalId, approved)
     }
 
     private static func makeImageAttachment(approvalId: String, base64: String, mime: String) -> UNNotificationAttachment? {
