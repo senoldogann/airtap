@@ -843,6 +843,50 @@ struct ContentView: View {
                                 .disabled(!air.allowLiveMode)
                             }
 
+                            if !air.plannerOptions.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Model")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    VStack(spacing: 0) {
+                                        ForEach(air.plannerOptions) { opt in
+                                            Button {
+                                                air.setPlanner(opt.id)
+                                            } label: {
+                                                HStack(spacing: 12) {
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(opt.label)
+                                                            .font(.system(size: 15, weight: .semibold))
+                                                        Text(opt.detail)
+                                                            .font(.system(size: 12))
+                                                            .foregroundStyle(.secondary)
+                                                    }
+                                                    Spacer()
+                                                    if air.plannerChoice == opt.id {
+                                                        Image(systemName: "checkmark")
+                                                            .font(.system(size: 14, weight: .bold))
+                                                    }
+                                                }
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 11)
+                                                .contentShape(Rectangle())
+                                            }
+                                            .accessibilityAddTraits(air.plannerChoice == opt.id ? .isSelected : [])
+                                            if opt.id != air.plannerOptions.last?.id {
+                                                Divider().overlay(Color.white.opacity(0.08))
+                                            }
+                                        }
+                                    }
+                                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    if air.plannerChoice == nil, !air.plannerModel.isEmpty {
+                                        Text("Şu an: \(air.plannerModel)")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Hızlı Aksiyonlar")
                                     .font(.system(size: 12, weight: .semibold))

@@ -35,6 +35,14 @@ _CLICK_WORDS_RE = re.compile(r"\b(click|tap|press|open|hit|tıkla|bas|aç|seç)\
 _SHELL_WORDS_RE = re.compile(r"\b(git |pytest|npm |docker|ls |terminal|komut|testleri çalıştır)\b", re.I)
 
 
+class DecisionApiError(RuntimeError):
+    """The Decisions API answered an HTTP error; the message carries status and body."""
+
+
+def _choice_counts(questions: dict[str, Any]) -> dict[str, int]:
+    return {name: len(q.get("criteria") or ()) for name, q in questions.items() if isinstance(q, dict)}
+
+
 def _parse_noul(ans: dict[str, Any]) -> tuple[bool, float]:
     if "noul" not in ans:
         raise KeyError("Missing 'noul' field in Decision 2 answer")
@@ -145,7 +153,12 @@ class DecisionGate:
                     logger.warning("Gemini Decision 2 HTTP %s, retrying in %.2fs", resp.status_code, delay)
                     await asyncio.sleep(delay)
                     continue
-                resp.raise_for_status()
+                if resp.is_error:
+                    # The body names the rejected field; without it a 400 is undebuggable.
+                    raise DecisionApiError(
+                        f"Decision 2 HTTP {resp.status_code} (choices={_choice_counts(questions)}, "
+                        f"image={image_webp_b64 is not None}, input_chars={len(input_text)}): {resp.text[:600]}"
+                    )
                 data = resp.json()
                 answers = data.get("answers")
                 if not isinstance(answers, dict):

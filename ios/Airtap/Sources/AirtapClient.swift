@@ -14,6 +14,21 @@ struct TouchTarget: Equatable {
     let resolvedLabel: String?
 }
 
+/// One planner model the Mac offers (`hello.planner_choices`).
+struct PlannerOption: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let detail: String
+
+    static func list(from raw: Any?) -> [PlannerOption]? {
+        guard let items = raw as? [[String: Any]] else { return nil }
+        return items.compactMap { item in
+            guard let id = item["id"] as? String, let label = item["label"] as? String else { return nil }
+            return PlannerOption(id: id, label: label, detail: (item["detail"] as? String) ?? "")
+        }
+    }
+}
+
 struct StepItem: Identifiable, Equatable {
     let id: String
     var status: String
@@ -59,6 +74,9 @@ final class AirtapClient: ObservableObject {
     @Published var d2Ms: Int?
     @Published var cachePct: Int?
     @Published var totalCostUsd: Double = 0
+    @Published var plannerOptions: [PlannerOption] = []
+    @Published var plannerChoice: String?
+    @Published var plannerModel: String = ""
 
     var onAssistantAudio: ((String) -> Void)?
     var onAssistantInterrupted: (() -> Void)?
@@ -323,6 +341,8 @@ final class AirtapClient: ObservableObject {
             allowLiveMode = (p["allow_live_mode"] as? Bool) ?? allowLiveMode
             demoMode = (p["demo_mode"] as? Bool) ?? demoMode
             liveVoiceAvailable = (p["live_voice_available"] as? Bool) ?? liveVoiceAvailable
+            plannerOptions = PlannerOption.list(from: p["planner_choices"]) ?? plannerOptions
+            applyPlanner(p)
             if let pending = p["pending_approvals"] as? [[String: Any]], let first = pending.first {
                 setApprovalFromDict(first)
             } else {
@@ -394,6 +414,11 @@ final class AirtapClient: ObservableObject {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         case "assistant_interrupted":
             onAssistantInterrupted?()
+        case "planner_changed":
+            applyPlanner(p)
+            if let id = plannerChoice, let opt = plannerOptions.first(where: { $0.id == id }) {
+                flashRibbon("Model: \(opt.label)", persist: false)
+            }
         case "user_heard":
             if let txt = p["text"] as? String, !txt.isEmpty {
                 flashRibbon("Sen: \(txt)", persist: false)
@@ -596,6 +621,17 @@ final class AirtapClient: ObservableObject {
                 session.dataTask(with: req).resume()
             }
         }
+    }
+
+    private func applyPlanner(_ p: [String: Any]) {
+        plannerChoice = p["planner_choice"] as? String
+        plannerModel = (p["planner_model"] as? String) ?? plannerModel
+    }
+
+    func setPlanner(_ id: String) {
+        guard id != plannerChoice else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        sendControl(type: "set_planner", payload: ["choice": id])
     }
 
     func setMode(_ mode: String) {

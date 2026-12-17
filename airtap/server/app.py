@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import secrets
+import shutil
 import socket
 import time
 from collections import deque
@@ -26,6 +27,13 @@ from airtap.engine.decision import DecisionGate
 from airtap.engine.imagegen import GEMINI_IMAGE_MODEL, GeminiImageClient
 from airtap.engine.orchestrator import AgentOrchestrator
 from airtap.engine.planner import MacroPlanner
+from airtap.engine.planner_choices import (
+    PlannerChoice,
+    available_choices,
+    cli_binaries,
+    current_choice_id,
+    find_choice,
+)
 from airtap.engine.transcribe import (
     MIN_UTTERANCE_MS,
     SAMPLE_RATE,
@@ -48,6 +56,9 @@ UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 UI_DIST_DIR = UI_DIR / "dist"
 _TOUCH_TTL_MS = 10_000
 _BUSY_TEXT = "Önceki görev hâlâ çalışıyor. İptal etmek için STOP'a bas."
+# High-rate events kept out of the server log file.
+_UNLOGGED_EVENTS: frozenset[str] = frozenset({"agent_cursor", "touch_resolved", "clients_changed"})
+_LOGGED_PAYLOAD_CHARS = 2000
 # A held button longer than this is a stuck client, not speech.
 _MAX_UTTERANCE_MS = 60_000
 
@@ -81,6 +92,14 @@ class AirtapRuntime:
             demo_mode=config.demo_mode,
         )
         self.planner = MacroPlanner(config)
+        self.planner_choices: tuple[PlannerChoice, ...] = (
+            ()
+            if config.demo_mode
+            else available_choices(
+                bool(config.gemini_api_key),
+                frozenset(b for b in cli_binaries() if shutil.which(b) is not None),
+            )
+        )
         self.executor = SpeculativeExecutor(
             self.inspector,
             dry_run=config.dry_run,
@@ -229,11 +248,38 @@ class AirtapRuntime:
         # run_finished never overtakes the last click ripple.
         if event_type != "agent_cursor" and self._cursor_queue:
             await self._drain_cursor_queue()
-        await self._send_to(list(self.control_clients), WSEnvelope(type=event_type, payload=payload).model_dump_json())
+        message = WSEnvelope(type=event_type, payload=payload).model_dump_json()
+        if event_type not in _UNLOGGED_EVENTS and not (event_type == "user_heard" and not payload.get("final")):
+            logger.info("event", extra={"event": event_type, "payload": message[:_LOGGED_PAYLOAD_CHARS]})
+        await self._send_to(list(self.control_clients), message)
 
     async def tell(self, ws: WebSocket, event_type: str, payload: dict[str, Any]) -> None:
         """Send one event to one control client (e.g. the phone that is talking)."""
         await self._send_to([ws], WSEnvelope(type=event_type, payload=payload).model_dump_json())
+
+    def planner_payload(self) -> dict[str, object]:
+        """The running planner, as `hello` and `planner_changed` carry it."""
+        return {
+            "planner_choice": current_choice_id(self.planner_choices, self.config.planner_spec, self.config.effective_smart_planner_spec),
+            "planner_model": self.config.planner_spec,
+            "smart_planner_model": self.config.effective_smart_planner_spec,
+        }
+
+    async def set_planner(self, ws: WebSocket, choice_id: str) -> None:
+        """Switch every following planning call to the chosen model; a run in flight picks it up on its next turn."""
+        choice = find_choice(self.planner_choices, choice_id)
+        if choice is None:
+            await self.tell(
+                ws,
+                "assistant_say",
+                {"text": f"Bu Mac'te '{choice_id}' modeli kullanılamıyor.", "audio_b64": None},
+            )
+            return
+        # The planner and orchestrator share this config object and read the specs per call.
+        self.config.planner_spec = choice.fast_spec
+        self.config.smart_planner_spec = choice.smart_spec
+        logger.info("planner changed", extra={"choice": choice.id, "fast": choice.fast_spec, "smart": choice.smart_spec})
+        await self.broadcast("planner_changed", self.planner_payload())
 
     async def _send_to(self, targets: list[WebSocket], message: str) -> None:
         if not targets:
@@ -524,6 +570,8 @@ class AirtapRuntime:
             "esc_armed": bool(self._esc_watcher and self._esc_watcher.armed),
             "pending_approvals": [r.model_dump() for r in self._pending_approval_reqs.values()],
             **self.config.public_summary(),
+            **self.planner_payload(),
+            "planner_choices": [{"id": c.id, "label": c.label, "detail": c.detail} for c in self.planner_choices],
         }
 
 
@@ -753,6 +801,9 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                         accepted = runtime.launch_command(goal, touch)
                         if not accepted:
                             await runtime.tell(ws, "assistant_say", {"text": _BUSY_TEXT, "audio_b64": None})
+
+                elif etype == "set_planner":
+                    await runtime.set_planner(ws, str(payload.get("choice", "")))
 
                 elif etype == "voice_start":
                     await runtime.voice_start(ws)

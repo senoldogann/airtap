@@ -63,6 +63,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   `xcodebuild -project ios/Airtap/Airtap.xcodeproj -scheme Airtap -destination 'id=<udid>' -configuration Debug -derivedDataPath ios/Airtap/build build`
   and `xcrun devicectl device install app --device <udid> ios/Airtap/build/Build/Products/Debug-iphoneos/Airtap.app`
 - Run: `.venv/bin/airtap start --yolo --tunnel --hud` (a restart issues a new pairing token: rescan the QR)
+- Server log (events, planner routes, reflex errors with the API body): `~/.airtap/logs/server.log`
+- The phone switches the planner at runtime (`set_planner`, `airtap/engine/planner_choices.py`); a CLI
+  choice is offered only when its binary is on PATH.
 
 ## Gotchas
 

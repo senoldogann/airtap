@@ -1,0 +1,46 @@
+"""The phone switches the planner model at runtime (`set_planner`)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from airtap.config import AirtapConfig
+from airtap.engine.planner_choices import available_choices
+from airtap.server.app import AirtapRuntime
+from tests.test_transcribe import Phone
+
+
+def runtime_with_choices(tmp_path: Path) -> AirtapRuntime:
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    runtime = AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8942")
+    runtime.planner_choices = available_choices(True, frozenset({"claude"}))
+    return runtime
+
+
+async def test_set_planner_switches_both_lanes_for_the_planner_and_tells_every_phone(tmp_path: Path) -> None:
+    runtime = runtime_with_choices(tmp_path)
+    phone, other = Phone(), Phone()
+    runtime.control_clients.update({phone.ws, other.ws})
+
+    await runtime.set_planner(phone.ws, "claude-sonnet")
+
+    assert (runtime.planner.config.planner_spec, runtime.planner.config.effective_smart_planner_spec) == (
+        "claude-cli:sonnet",
+        "claude-cli:sonnet",
+    )
+    changed = {"planner_choice": "claude-sonnet", "planner_model": "claude-cli:sonnet", "smart_planner_model": "claude-cli:sonnet"}
+    assert ("planner_changed", changed) in other.events
+    assert runtime.hello_payload()["planner_choice"] == "claude-sonnet"
+
+
+async def test_set_planner_refuses_a_model_this_mac_does_not_offer(tmp_path: Path) -> None:
+    runtime = runtime_with_choices(tmp_path)
+    phone = Phone()
+    runtime.control_clients.add(phone.ws)
+    before = runtime.config.planner_spec
+
+    await runtime.set_planner(phone.ws, "antigravity")
+
+    assert runtime.config.planner_spec == before
+    assert phone.details("assistant_say") == ["Bu Mac'te 'antigravity' modeli kullanılamıyor."]
