@@ -109,7 +109,7 @@ class DecisionGate:
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
-                timeout=8.0,
+                timeout=2.0,
                 limits=httpx.Limits(max_keepalive_connections=10, max_connections=20, keepalive_expiry=60.0),
             )
         return self._client
@@ -118,6 +118,21 @@ class DecisionGate:
         if self._client and not self._client.is_closed:
             await self._client.aclose()
             self._client = None
+
+    def conservative_fallback(
+        self,
+        goal: str,
+        snapshot: DesktopSnapshot,
+        touch: TouchPoint | None,
+    ) -> ReflexDecision:
+        """Return a conservative planner-routed reflex decision without fast-path when live reflex is capped."""
+        return self._heuristic_reflex(
+            goal,
+            snapshot,
+            touch,
+            allow_fast_path=False,
+            provider_label="reflex-timeout-fallback",
+        )
 
     async def _call_decisions_api(
         self,
@@ -150,7 +165,7 @@ class DecisionGate:
         }
         client = self._get_client()
 
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 resp = await client.post(
                     DECISIONS_ENDPOINT,
@@ -160,8 +175,8 @@ class DecisionGate:
                     },
                     json=payload,
                 )
-                if resp.status_code in (429, 502, 503) and attempt < 2:
-                    delay = 0.35 * (2**attempt)
+                if resp.status_code in (429, 502, 503) and attempt < 1:
+                    delay = 0.15
                     logger.warning("Gemini Decision 2 HTTP %s, retrying in %.2fs", resp.status_code, delay)
                     await asyncio.sleep(delay)
                     continue
@@ -178,8 +193,8 @@ class DecisionGate:
                 in_tokens = int(data.get("usage", {}).get("total_input_tokens") or data.get("usageMetadata", {}).get("inputTokenCount", 0))
                 return answers, in_tokens
             except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if attempt < 2:
-                    delay = 0.35 * (2**attempt)
+                if attempt < 1:
+                    delay = 0.15
                     logger.warning("Gemini Decision 2 network error (%s), retrying in %.2fs", exc, delay)
                     await asyncio.sleep(delay)
                     continue

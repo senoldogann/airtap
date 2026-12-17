@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
 from airtap.config import AirtapConfig, estimate_cost_usd
@@ -93,7 +95,7 @@ _VISUAL_OR_DISCOVERY_RE = re.compile(
 _OPEN_APP_RE = re.compile(
     r"^(?:"
     r"(?:open|switch\s+to|focus|launch)\s+([a-z0-9 ]+)"
-    r"|([a-zçğıöşü0-9 ]+?)(?:\s+uygulamasını|\s+uygulamasini)?(?:['’]?(?:yi|yı|yu|yü|i|ı|u|ü))?\s+(?:aç|ac)"
+    r"|([a-zçğıöşü0-9 ]+?)(?:\s+uygulamasını|\s+uygulamasini)?(?:['’]?(?:ni|nı|nu|nü|yi|yı|yu|yü|i|ı|u|ü))?\s+(?:aç|ac)"
     r"|([a-zçğıöşü0-9 ]+?)(?:['’]?(?:ye|ya|e|a))?\s+(?:geç|gec)"
     r")$",
     re.I,
@@ -181,6 +183,116 @@ def _normalize_instant_goal(goal: str) -> tuple[str, str]:
     return cleaned, low
 
 
+_PIVOT_RE = re.compile(
+    r"^.+?(?:[,;]\s*|\s+)(?:dur\s+hayır|dur\s+yok|hayır\s+bekle|yok\s+boşver|boşver|hayır|yok|"
+    r"no\s+wait|wait\s+no|actually|never\s+mind|i\s+mean)\b[\s,:-]+(.+)$",
+    re.I,
+)
+_PIVOT_TAIL_RE = re.compile(r"[\s,]+(?:instead|yerine)$", re.I)
+
+_MATH_PREFIX_RE = re.compile(
+    r"^(?:what\s+is|what's|whats|how\s+much\s+is|calculate|compute|solve|hesapla)\s+",
+    re.I,
+)
+_MATH_SUFFIX_RE = re.compile(r"\s+(?:kaç\s+eder|kac\s+eder|kaç\s+yapar|kac\s+yapar|kaçtır|kactir|kaç|kac)$", re.I)
+_TR_PERCENT_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(?:['’]?(?:ın|in|un|ün|nın|nin|nun|nün))?\s+yüzde\s+(\d+(?:[.,]\d+)?)(?:['’]?(?:si|sı|su|sü|i|ı|u|ü))?",
+    re.I,
+)
+_EN_PERCENT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:[.,]\d+)?)", re.I)
+_MATH_WORD_OPS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:multiplied\s+by|times|çarpı|carpi|kere)\b", re.I), " * "),
+    (re.compile(r"\b(?:divided\s+by|over|bölü|bolu)\b", re.I), " / "),
+    (re.compile(r"\b(?:plus|artı|arti)\b", re.I), " + "),
+    (re.compile(r"\b(?:minus|eksi)\b", re.I), " - "),
+)
+_MATH_X_OP_RE = re.compile(r"(?<=\d)\s*[x×·]\s*(?=\d)", re.I)
+_DECIMAL_COMMA_RE = re.compile(r"(?<=\d),(?=\d{1,2}\b)")
+
+
+def extract_mid_sentence_pivot(goal: str) -> str:
+    """Return the corrected tail when the user changes their mind mid-sentence.
+
+    Examples: "Hesap Makinesi'ni aç, hayır Notlar'ı aç" -> "Notlar'ı aç";
+    "open Chess, no wait, open Notes instead" -> "open Notes".
+    Standalone "hayır" / "no" without a preceding clause is left unchanged.
+    """
+    text = re.sub(r"\s+", " ", goal.strip())
+    match = _PIVOT_RE.match(text)
+    if match is None:
+        return goal
+    revised = _PIVOT_TAIL_RE.sub("", match.group(1).strip()).strip()
+    return revised if revised else goal
+
+
+def _eval_math_ast(node: ast.AST) -> tuple[Fraction, int]:
+    """Safely evaluate a numeric AST using exact Fractions; returns (value, operator_count)."""
+    if isinstance(node, ast.Expression):
+        return _eval_math_ast(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, int | float) and not isinstance(node.value, bool):
+        return Fraction(str(node.value)), 0
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd | ast.USub):
+        val, ops = _eval_math_ast(node.operand)
+        return (-val if isinstance(node.op, ast.USub) else val), ops
+    if isinstance(node, ast.BinOp):
+        left, l_ops = _eval_math_ast(node.left)
+        right, r_ops = _eval_math_ast(node.right)
+        ops = l_ops + r_ops + 1
+        if isinstance(node.op, ast.Add):
+            return left + right, ops
+        if isinstance(node.op, ast.Sub):
+            return left - right, ops
+        if isinstance(node.op, ast.Mult):
+            return left * right, ops
+        if isinstance(node.op, ast.Div):
+            if right == 0:
+                raise ZeroDivisionError("division by zero")
+            return left / right, ops
+        if isinstance(node.op, ast.Pow):
+            if right.denominator != 1 or abs(right.numerator) > 200:
+                raise ValueError("unsupported exponent")
+            return left**right.numerator, ops
+    raise ValueError("unsupported math AST node")
+
+
+def _format_fraction(val: Fraction) -> str:
+    if val.denominator == 1:
+        return str(val.numerator)
+    dec = f"{float(val):.8f}".rstrip("0").rstrip(".")
+    return dec
+
+
+def evaluate_local_math(goal: str) -> str | None:
+    """Evaluate an unambiguous arithmetic query locally in < 1 ms using exact rationals.
+
+    Returns None for non-math goals, bare numbers with no operator, multi-step commands,
+    or anything with leftover words.
+    """
+    cleaned, _low = _normalize_instant_goal(goal)
+    if not cleaned or len(cleaned) > 120:
+        return None
+    expr = _MATH_PREFIX_RE.sub("", cleaned).strip()
+    expr = _MATH_SUFFIX_RE.sub("", expr).strip()
+    expr = expr.rstrip("?=").strip()
+    expr = _TR_PERCENT_RE.sub(lambda m: f"({m.group(1)} * {m.group(2)} / 100)", expr)
+    expr = _EN_PERCENT_RE.sub(lambda m: f"({m.group(1)} / 100 * {m.group(2)})", expr)
+    expr = _DECIMAL_COMMA_RE.sub(".", expr)
+    expr = expr.replace("÷", " / ").replace("−", " - ").replace("–", " - ").replace("^", " ** ")
+    expr = _MATH_X_OP_RE.sub(" * ", expr)
+    for pat, repl in _MATH_WORD_OPS:
+        expr = pat.sub(repl, expr)
+    if not re.fullmatch(r"[\d.\s+\-*/()]+", expr):
+        return None
+    try:
+        tree = ast.parse(expr, mode="eval")
+        value, op_count = _eval_math_ast(tree)
+    except (SyntaxError, ValueError, ZeroDivisionError):
+        return None
+    if op_count < 1:
+        return None
+    return _format_fraction(value)
+
+
 # After open_url / launch_app the next turn waits for the screen to settle, not a fixed 1.0 s: YouTube's results
 # were still loading after it, and a whole planner turn went to "wait 1.5 s, look again" (real use, 2026-12-17).
 SETTLE_POLL_S = 0.25
@@ -206,7 +318,8 @@ def _try_local_instant_plan(
     Note: SpeculativeExecutor STILL runs evaluate_step_risk() against the real AX node,
     so clicking any Risk-2 button (Delete/Send/Approve) still pauses for phone confirmation.
     """
-    cleaned, low = _normalize_instant_goal(goal)
+    effective_goal = extract_mid_sentence_pivot(goal) if touch is None else goal
+    cleaned, low = _normalize_instant_goal(effective_goal)
 
     # 1. Explicit Phone Touch-to-Click ("Tıkla" button or single-word click)
     if touch is not None and (not cleaned or (_DIRECT_CLICK_GOAL_RE.match(cleaned) and not _MULTI_STEP_CONJUNCTION_RE.search(cleaned))):
@@ -337,6 +450,20 @@ def _try_local_instant_plan(
         if matched_node is not None:
             return _build_safe_click_plan(goal, matched_node, snap, "local-ax-fastpath")
 
+    # 8. Exact 0 ms local arithmetic ("509 * 100", "840'ın yüzde 12.5'i kaç", "what is 12.5% of 840")
+    math_ans = evaluate_local_math(effective_goal)
+    if math_ans is not None:
+        return MacroPlan(
+            goal=goal,
+            summary=math_ans,
+            lane="instant_1click",
+            steps=[MacroStep(op="say", text=math_ans, label=math_ans, risk=0)],
+            done=True,
+            latency_ms=0,
+            model="local-math-0ms",
+            cost_usd=0.0,
+        )
+
     return None
 
 
@@ -402,6 +529,21 @@ def _build_safe_click_plan(goal: str, node: AXNode, snap: DesktopSnapshot, model
     )
 
 
+_RICH_AX_ELEMENT_FLOOR = 8
+_REFLEX_POST_PLAN_GRACE_S = 0.20
+_PREWARM_TTL_S = 1.5
+
+
+def should_replan_with_vision(reflex: ReflexDecision, element_count: int) -> bool:
+    """Only discard an in-flight text-only plan for vision when the AX tree is sparse.
+
+    On rich AX trees (>= 8 elements), reflex.needs_vision false-positives accounted for 15 of 21
+    action-eval runs >= 2.0 s; if a text-only plan actually drifts, _checkpoint_and_replan
+    already enables vision on recovery.
+    """
+    return reflex.needs_vision and element_count < _RICH_AX_ELEMENT_FLOOR
+
+
 async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
     """Cancel a speculative planner call whose result is no longer wanted.
 
@@ -415,6 +557,47 @@ async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
             raise
     except PlannerError as exc:
         logger.warning("discarded speculative plan failed", extra={"error": str(exc)})
+
+
+async def _await_reflex_bounded(
+    reflex_task: asyncio.Task[ReflexDecision],
+    plan_task: asyncio.Task[MacroPlan],
+    decider: DecisionGate,
+    goal: str,
+    snap: DesktopSnapshot,
+    touch: TouchPoint | None,
+    grace_s: float,
+) -> ReflexDecision:
+    """Await reflex without letting a stalled reflex block a finished plan.
+
+    If reflex finishes first (the common ~190 ms case), fast-path cancellation works as usual.
+    If plan_task finishes first, reflex gets at most ``grace_s`` before being cancelled and
+    replaced by a conservative fallback (safety.py still gates every step in SpeculativeExecutor).
+    """
+    first_done = asyncio.Event()
+
+    def _mark_done(_done: object) -> None:
+        first_done.set()
+
+    reflex_task.add_done_callback(_mark_done)
+    plan_task.add_done_callback(_mark_done)
+    await first_done.wait()
+    if reflex_task.done():
+        return await reflex_task
+    try:
+        return await asyncio.wait_for(asyncio.shield(reflex_task), timeout=grace_s)
+    except TimeoutError:
+        pass
+    reflex_task.cancel()
+    try:
+        await reflex_task
+    except asyncio.CancelledError:
+        if not reflex_task.cancelled():
+            raise
+    except Exception as exc:
+        logger.warning("cancelled slow reflex raised (%s); using conservative fallback", exc)
+    logger.warning("reflex exceeded post-plan grace (%.2fs); proceeding with conservative fallback", grace_s)
+    return decider.conservative_fallback(goal, snap, touch)
 
 
 class AgentOrchestrator:
@@ -443,6 +626,23 @@ class AgentOrchestrator:
         self._active_lock = asyncio.Lock()
         self._apps_cache: tuple[float, list[str], list[str]] | None = None
         self._last_instant_plan: MacroPlan | None = None
+        self._prewarmed: tuple[float, DesktopSnapshot] | None = None
+
+    async def prewarm_snapshot(self) -> None:
+        """Capture an AX snapshot + app list while the user is holding push-to-talk."""
+        try:
+            snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
+            await self._attach_installed_apps(snap)
+            self._prewarmed = (time.monotonic(), snap)
+        except Exception as exc:
+            logger.debug("prewarm_snapshot skipped: %s", exc)
+
+    def _consume_prewarmed_snapshot(self) -> DesktopSnapshot | None:
+        item = self._prewarmed
+        self._prewarmed = None
+        if item is not None and (time.monotonic() - item[0]) <= _PREWARM_TTL_S:
+            return item[1]
+        return None
 
     def abort(self) -> None:
         if self._current_abort is not None:
@@ -701,12 +901,18 @@ class AgentOrchestrator:
             plan_id = ""
 
             try:
+                if touch is None:
+                    goal = extract_mid_sentence_pivot(goal)
                 await emit("run_accepted", {"goal": goal})
 
-                # Fast ~15-30ms snapshot (always attach cached installed/running apps so ANY novel goal sees the full Mac!)
+                # Fast ~15-30ms snapshot (reuses PTT pre-warmed snapshot when fresh, non-visual, and non-touch)
                 is_visual_goal = bool(_VISUAL_OR_DISCOVERY_RE.search(goal))
-                snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
-                await self._attach_installed_apps(snap)
+                prewarmed = self._consume_prewarmed_snapshot() if (not is_visual_goal and touch is None) else None
+                if prewarmed is not None:
+                    snap = prewarmed
+                else:
+                    snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=False)
+                    await self._attach_installed_apps(snap)
                 # Up front, only the reflex needs a frame (it attaches one below 3 AX elements);
                 # vision planning captures its frame while the reflex is already in flight.
                 if is_visual_goal or len(snap.elements) < 3:
@@ -760,7 +966,7 @@ class AgentOrchestrator:
                     # still cancel it (fast-path / clarify / abort) or force a vision re-plan.
                     # canvas_bounds is not a vision signal: the daemon reports the largest scroll/web
                     # area, which nearly every window has. A frame costs ~300ms of planner latency.
-                    speculative_vision = is_visual_goal or len(snap.elements) < 8
+                    speculative_vision = is_visual_goal or len(snap.elements) < _RICH_AX_ELEMENT_FLOOR
                     reflex_snap = snap
                     reflex_task: asyncio.Task[ReflexDecision] = asyncio.create_task(self.decider.reflex(goal, reflex_snap, touch))
                     try:
@@ -772,7 +978,15 @@ class AgentOrchestrator:
                         reflex_task.cancel()
                         raise
                     try:
-                        reflex = await reflex_task
+                        reflex = await _await_reflex_bounded(
+                            reflex_task,
+                            plan_task,
+                            self.decider,
+                            goal,
+                            reflex_snap,
+                            touch,
+                            _REFLEX_POST_PLAN_GRACE_S,
+                        )
                     except BaseException:
                         await _discard_plan_task(plan_task)
                         raise
@@ -834,7 +1048,7 @@ class AgentOrchestrator:
                         )
                     else:
                         snap = plan_snap
-                        if reflex.needs_vision and not speculative_vision:
+                        if not speculative_vision and should_replan_with_vision(reflex, len(snap.elements)):
                             # The reflex saw something the snapshot heuristic missed: re-plan with the frame.
                             await _discard_plan_task(plan_task)
                             if not snap.frame_webp_b64:

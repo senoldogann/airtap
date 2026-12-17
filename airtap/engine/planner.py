@@ -183,7 +183,7 @@ class MacroPlanner:
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
-                timeout=22.0,
+                timeout=12.0,
                 limits=httpx.Limits(max_keepalive_connections=10, max_connections=20, keepalive_expiry=60.0),
             )
         return self._client
@@ -287,7 +287,7 @@ class MacroPlanner:
             try:
                 resp = await client.post(url, headers=headers, json=body)
                 if resp.status_code in (429, 502, 503) and attempt < 2:
-                    delay = 0.5 * (2**attempt)
+                    delay = 0.25 * (2**attempt)
                     logger.warning("Planner HTTP %s from %s, retrying in %.2fs", resp.status_code, url, delay)
                     await asyncio.sleep(delay)
                     continue
@@ -302,7 +302,7 @@ class MacroPlanner:
                 return data
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if attempt < 2:
-                    delay = 0.5 * (2**attempt)
+                    delay = 0.25 * (2**attempt)
                     logger.warning("Planner network error (%s), retrying in %.2fs", exc, delay)
                     await asyncio.sleep(delay)
                     continue
@@ -330,7 +330,7 @@ class MacroPlanner:
         body = {
             "model": endpoint.model,
             "temperature": 0.1,
-            "max_tokens": 2200,
+            "max_tokens": 1024,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
@@ -374,7 +374,7 @@ class MacroPlanner:
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {
                 "temperature": 0.1,
-                "maxOutputTokens": 2560,
+                "maxOutputTokens": 1024,
                 "responseMimeType": "application/json",
                 "thinkingConfig": {"thinkingLevel": thinking_level},
             },
