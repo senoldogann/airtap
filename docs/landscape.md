@@ -90,3 +90,9 @@ plan quality are measured with `airtap eval-plan` (evals/README.md) before any o
 - Gaps nobody in this table covers together: open source + any model + **real-time** phone
   cockpit (live screen, point by touch, talk, approve) + measured speed/success numbers +
   signed releases.
+
+## Stream status UX — 2026-12-17
+
+- [noVNC example client](https://github.com/novnc/noVNC/blob/master/vnc_lite.html) distinguishes connection and disconnect events in its UI. [noVNC API](https://github.com/novnc/noVNC/blob/master/docs/API.md) documents the disconnect event and clean/error distinction. Airtap retains its existing last picture but labels it during interruption; this is not a transport change.
+- [MDN: status role](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/status_role) recommends a polite live region for non-interrupting status updates. [MDN: Page Visibility API](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API) documents background timer throttling. FPS is not a liveness signal: an unchanged screen can legitimately produce no new frames. Keep the existing transport watchdog and clear the warning only after rendering on the current socket.
+- Phase A3 acceptance: a mocked H.264 disconnect retains the image, shows a warning, and clears it after a frame from the next connection. The real 10-minute LTE soak and stall-duration target remain unmeasured; no latency or throughput improvement is claimed.
