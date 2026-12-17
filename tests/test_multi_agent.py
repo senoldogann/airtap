@@ -87,10 +87,7 @@ async def test_coordinator_bounded_parallel_execution() -> None:
         return f"done:{spec.task_id}:{profile.role.value}"
 
     coordinator = MultiAgentCoordinator(max_concurrency=2, mode="live", executor=tracked_executor)
-    specs = [
-        SubTaskSpec(task_id=f"t-{i}", role=AgentRole.RESEARCH, goal=f"Query {i}")
-        for i in range(6)
-    ]
+    specs = [SubTaskSpec(task_id=f"t-{i}", role=AgentRole.RESEARCH, goal=f"Query {i}") for i in range(6)]
 
     results = await coordinator.dispatch(specs)
     assert len(results) == 6
