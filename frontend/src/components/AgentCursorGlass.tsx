@@ -2,7 +2,11 @@
  *
  * Display only: it follows the server's `agent_cursor` events (`lib/cursorMotion.ts`) and never sends anything.
  * The canvas exists only while the cursor is shown or sparks are alive, so an idle phone has no WebGL context
- * and no animation frame. Sized in CSS pixels, so the arrow keeps its size whatever the zoom. */
+ * and no animation frame. Sized in CSS pixels, so the arrow keeps its size whatever the zoom.
+ *
+ * It lies beside `.stage`, not inside it (the live view stays the stage's only canvas), covers its positioned
+ * parent, finds the live view by its box every frame and draws only inside the part of it the stage shows.
+ * It sits under the bars and the composer, and glass never pictures it (`data-glass-skip`): no glass on glass. */
 
 import { useEffect, useRef, useState } from 'react'
 import { type AgentCursorEvent, type CursorMotion, hasRipple, nextMotion, type Point, positionAt } from '../lib/cursorMotion'
@@ -190,8 +194,16 @@ interface CursorFrame {
   time: number
 }
 
+/** A rectangle in the overlay's CSS pixels. */
+interface Box {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 interface Renderer {
-  draw: (cursor: CursorFrame | null, sparks: readonly Spark[], time: number) => void
+  draw: (cursor: CursorFrame | null, sparks: readonly Spark[], time: number, clip: Box) => void
   dispose: () => void
 }
 
@@ -281,7 +293,7 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
   return {
-    draw(cursor, sparks, time) {
+    draw(cursor, sparks, time, clip) {
       const cssW = canvas.clientWidth
       const cssH = canvas.clientHeight
       const dpr = Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(MAX_BACKING_PIXELS / Math.max(1, cssW * cssH)))
@@ -292,8 +304,18 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
         canvas.height = h
       }
       gl.viewport(0, 0, w, h)
+      gl.disable(gl.SCISSOR_TEST)
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
+      const sx = w / Math.max(1, cssW)
+      const sy = h / Math.max(1, cssH)
+      gl.enable(gl.SCISSOR_TEST)
+      gl.scissor(
+        Math.round(clip.x * sx),
+        Math.round(h - (clip.y + clip.h) * sy),
+        Math.max(0, Math.round(clip.w * sx)),
+        Math.max(0, Math.round(clip.h * sy)),
+      )
 
       const count = Math.min(sparks.length, MAX_SPARKS)
       if (count > 0) {
@@ -339,6 +361,17 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v))
 }
 
+/** `inner` in the coordinates of `outer`'s top-left corner. */
+function boxIn(inner: DOMRect, outer: DOMRect): Box {
+  return { x: inner.left - outer.left, y: inner.top - outer.top, w: inner.width, h: inner.height }
+}
+
+function intersect(a: Box, b: Box): Box {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  return { x, y, w: Math.max(0, Math.min(a.x + a.w, b.x + b.w) - x), h: Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y) }
+}
+
 /** 0...1 through the click ripple that starts when the cursor lands, -1 outside it. */
 function rippleAt(motion: CursorMotion, now: number): number {
   if (!hasRipple(motion)) return -1
@@ -352,9 +385,12 @@ interface AgentCursorGlassProps {
   /** The Mac's screen size from `hello`, for events that carry none. */
   screenW: number
   screenH: number
+  /** The live view's canvas and the stage that scrolls it when zoomed. */
+  streamRef: { current: HTMLCanvasElement | null }
+  stageRef: { current: HTMLElement | null }
 }
 
-export function AgentCursorGlass({ event, runActive, screenW, screenH }: AgentCursorGlassProps) {
+export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef, stageRef }: AgentCursorGlassProps) {
   const [live, setLive] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const motionRef = useRef<CursorMotion | null>(null)
@@ -393,13 +429,17 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH }: AgentCu
       last = now
       const time = now / 1000
       const motion = motionRef.current
-      const cssW = canvas.clientWidth
-      const cssH = canvas.clientHeight
+      const stream = streamRef.current
+      const stage = stageRef.current
+      if (!stream || !stage) throw new Error('The agent cursor is shown without the live view it draws over')
+      const overlay = canvas.getBoundingClientRect()
+      const view = boxIn(stream.getBoundingClientRect(), overlay)
+      const clip = intersect(view, boxIn(stage.getBoundingClientRect(), overlay))
       const alpha = motion
         ? clamp01((now - shownAtRef.current) / FADE_MS) * clamp01((hideAtRef.current + FADE_MS - now) / FADE_MS)
         : 0
       const pos = motion ? positionAt(motion, now) : null
-      const tip = pos ? { x: pos.x * cssW, y: pos.y * cssH } : null
+      const tip = pos ? { x: view.x + pos.x * view.w, y: view.y + pos.y * view.h } : null
       const hue = (time * 0.25) % 1
       let born: Spark[] = []
       if (!reducedMotion && tip && alpha > 0.5) {
@@ -412,7 +452,7 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH }: AgentCu
       }
       previousTip = tip
       sparks = stepSparks(sparks, dt).concat(born).slice(-MAX_SPARKS)
-      renderer.draw(motion && tip ? { tip, alpha, ripple: rippleAt(motion, now), time } : null, sparks, time)
+      renderer.draw(motion && tip ? { tip, alpha, ripple: rippleAt(motion, now), time } : null, sparks, time, clip)
       if (alpha <= 0 && now > hideAtRef.current && sparks.length === 0) {
         motionRef.current = null
         setLive(false)
@@ -425,13 +465,14 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH }: AgentCu
       cancelAnimationFrame(raf)
       renderer.dispose()
     }
-  }, [live])
+  }, [live, streamRef, stageRef])
 
   if (!live) return null
   return (
     <canvas
       ref={canvasRef}
       aria-hidden="true"
+      data-glass-skip=""
       className="agent-cursor pointer-events-none absolute inset-0 z-20 size-full"
     />
   )

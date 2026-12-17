@@ -670,6 +670,7 @@ export function MobileApp() {
             : 'Mac ekranına bağlanılıyor'
 
   const canvasViewport = (
+    <>
     <div
       ref={stageRef}
       data-stream-status={air.streamStatus}
@@ -722,15 +723,6 @@ export function MobileApp() {
         >
           {air.hasFrame ? streamWarning : ''}
         </div>
-
-        {air.hasFrame && (
-          <AgentCursorGlass
-            event={air.agentCursor}
-            runActive={air.runActive}
-            screenW={air.hello.screenW}
-            screenH={air.hello.screenH}
-          />
-        )}
 
         {control === 'trackpad' && air.hasFrame && (
           <svg
@@ -800,6 +792,17 @@ export function MobileApp() {
         )}
       </div>
     </div>
+    {air.hasFrame && (
+      <AgentCursorGlass
+        event={air.agentCursor}
+        runActive={air.runActive}
+        screenW={air.hello.screenW}
+        screenH={air.hello.screenH}
+        streamRef={air.canvasRef}
+        stageRef={stageRef}
+      />
+    )}
+    </>
   )
 
   return (
