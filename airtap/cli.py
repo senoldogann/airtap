@@ -26,6 +26,7 @@ from airtap.os.native_bridge import has_native_binary, run_native_info
 from airtap.os.perception import check_macos_permissions
 from airtap.server.app import AirtapRuntime, create_app
 from airtap.server.logfile import attach_server_log
+from airtap.server.shutdown import install_exit_signals
 from airtap.server.tunnel import QuickTunnel, render_terminal_qr
 
 app = typer.Typer(help="Airtap — Control your computer from your phone by voice & touch.", no_args_is_help=True)
@@ -191,6 +192,7 @@ def _launch(
     log_path = attach_server_log(cfg.data_dir / "logs")
     console.print(f"[dim]Log:[/dim] {log_path}")
 
+    install_exit_signals()
     try:
         uvicorn.run(
             fastapi_app,
