@@ -246,6 +246,21 @@ _MATH_WORD_OPS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 _MATH_X_OP_RE = re.compile(r"(?<=\d)\s*[x×·]\s*(?=\d)", re.I)
 _DECIMAL_COMMA_RE = re.compile(r"(?<=\d),(?=\d{1,2}\b)")
+_DATE_LIKE_RE = re.compile(
+    r"^(?:"
+    r"\d{4}[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])"
+    r"|(?:0?[1-9]|[12]\d|3[01])[-/](?:0?[1-9]|1[0-2])[-/]\d{4}"
+    r"|(?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])[-/]\d{4}"
+    r"|(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])"
+    r")$"
+)
+_PHONE_LIKE_RE = re.compile(
+    r"^(?:"
+    r"(?:\+\d{1,3}[\s-]?)?\(\d{3}\)[\s-]?\d{3}[\s-]?\d{4}"
+    r"|(?:\+\d{1,3}-)?\d{3}-\d{3}-\d{4}"
+    r")$"
+)
+_MAX_MATH_BITS = 1024
 
 
 def extract_mid_sentence_pivot(goal: str) -> str:
@@ -281,20 +296,33 @@ def _eval_math_ast(node: ast.AST) -> tuple[Fraction, int]:
         left, l_ops = _eval_math_ast(node.left)
         right, r_ops = _eval_math_ast(node.right)
         ops = l_ops + r_ops + 1
+        val: Fraction
         if isinstance(node.op, ast.Add):
-            return left + right, ops
-        if isinstance(node.op, ast.Sub):
-            return left - right, ops
-        if isinstance(node.op, ast.Mult):
-            return left * right, ops
-        if isinstance(node.op, ast.Div):
+            val = left + right
+        elif isinstance(node.op, ast.Sub):
+            val = left - right
+        elif isinstance(node.op, ast.Mult):
+            val = left * right
+        elif isinstance(node.op, ast.Div):
             if right == 0:
                 raise ZeroDivisionError("division by zero")
-            return left / right, ops
-        if isinstance(node.op, ast.Pow):
+            val = left / right
+        elif isinstance(node.op, ast.Pow):
             if right.denominator != 1 or abs(right.numerator) > 200:
                 raise ValueError("unsupported exponent")
-            return left**right.numerator, ops
+            exp = right.numerator
+            abs_exp = abs(exp)
+            if abs_exp > 1:
+                if left.numerator not in (-1, 0, 1) and (left.numerator.bit_length() - 1) * abs_exp > _MAX_MATH_BITS:
+                    raise ValueError("math result too large")
+                if left.denominator > 1 and (left.denominator.bit_length() - 1) * abs_exp > _MAX_MATH_BITS:
+                    raise ValueError("math result too large")
+            val = left**exp
+        else:
+            raise ValueError("unsupported math AST node")
+        if val.numerator.bit_length() > _MAX_MATH_BITS or val.denominator.bit_length() > _MAX_MATH_BITS:
+            raise ValueError("math result too large")
+        return val, ops
     raise ValueError("unsupported math AST node")
 
 
@@ -309,10 +337,12 @@ def evaluate_local_math(goal: str) -> str | None:
     """Evaluate an unambiguous arithmetic query locally in < 1 ms using exact rationals.
 
     Returns None for non-math goals, bare numbers with no operator, multi-step commands,
-    or anything with leftover words.
+    date/phone strings, out-of-bounds values, or anything with leftover words.
     """
     cleaned, _low = _normalize_instant_goal(goal)
     if not cleaned or len(cleaned) > 120:
+        return None
+    if _DATE_LIKE_RE.match(cleaned) or _PHONE_LIKE_RE.match(cleaned):
         return None
     expr = _MATH_PREFIX_RE.sub("", cleaned).strip()
     expr = _MATH_SUFFIX_RE.sub("", expr).strip()
@@ -329,11 +359,11 @@ def evaluate_local_math(goal: str) -> str | None:
     try:
         tree = ast.parse(expr, mode="eval")
         value, op_count = _eval_math_ast(tree)
-    except (SyntaxError, ValueError, ZeroDivisionError):
+        if op_count < 1:
+            return None
+        return _format_fraction(value)
+    except (SyntaxError, ValueError, ZeroDivisionError, OverflowError):
         return None
-    if op_count < 1:
-        return None
-    return _format_fraction(value)
 
 
 # After open_url / launch_app the next turn waits for the screen to settle, not a fixed 1.0 s: YouTube's results

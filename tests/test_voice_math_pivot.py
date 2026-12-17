@@ -53,6 +53,26 @@ def test_evaluate_local_math_negative_boundaries() -> None:
     assert evaluate_local_math("open page 2 of 5") is None
 
 
+def test_evaluate_local_math_rejects_dates_and_phones() -> None:
+    for non_math in (
+        "2026-12-17",
+        "17-12-2026",
+        "01/15/2026",
+        "15/01/2026",
+        "12/25",
+        "555-123-4567",
+        "(555) 123-4567",
+        "+1-555-123-4567",
+    ):
+        assert evaluate_local_math(non_math) is None
+
+
+def test_evaluate_local_math_bounds_nested_powers() -> None:
+    assert evaluate_local_math("(10**200)**2 / 3") is None
+    assert evaluate_local_math("((2**200)**200)") is None
+    assert evaluate_local_math("(10**200) * (10**200)") is None
+
+
 def test_local_math_hits_zero_ms_instant_plan() -> None:
     plan = _try_local_instant_plan("840'ın yüzde 12.5'i kaç?", _snap(), None, None)
     assert plan is not None
