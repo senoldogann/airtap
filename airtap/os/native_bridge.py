@@ -406,7 +406,7 @@ class NativeScreenStream:
                 logger.warning("Native stream invalid frame length: %d", length)
                 return None
             return await self._proc.stdout.readexactly(length)
-        except (asyncio.IncompleteReadError, asyncio.CancelledError):
+        except asyncio.IncompleteReadError:
             return None
 
     async def stop(self) -> None:
