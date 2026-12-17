@@ -52,6 +52,18 @@ def _parse_noul(ans: dict[str, Any]) -> tuple[bool, float]:
     return val, conf
 
 
+def instant_target_criteria(snapshot: DesktopSnapshot) -> dict[str, str] | None:
+    """The one-click target options for the reflex, or None when the window lists no element.
+
+    The API needs 2 to 255 options per choice question; a window without elements left only "none",
+    and every such reflex failed with HTTP 400, which disabled the fast path (action eval, 2026-12-17)."""
+    if not snapshot.elements:
+        return None
+    criteria = {el.id: el.compact_line() for el in snapshot.elements}
+    criteria["none"] = "No single UI element satisfies the goal; planning or clarification is needed."
+    return criteria
+
+
 def _as_lane(value: str) -> LaneType:
     """Narrow the model's free-text lane answer; unknown answers take the safe planner lane."""
     match value:
@@ -244,8 +256,7 @@ class DecisionGate:
 
         t0 = time.perf_counter()
         snapshot = prompt_view(snapshot, goal, PROMPT_ELEMENTS)
-        target_criteria: dict[str, str] = {el.id: el.compact_line() for el in snapshot.elements}
-        target_criteria["none"] = "No single UI element satisfies the goal; planning or clarification is needed."
+        target_criteria = instant_target_criteria(snapshot)
 
         touch_desc = (
             f"TouchPoint: screen=({touch.screen_x},{touch.screen_y}) ax={touch.resolved_ax_id} label={touch.resolved_label}"
@@ -265,11 +276,6 @@ class DecisionGate:
                     "clarify_user": "The goal is ambiguous or missing critical parameters; ask the user first.",
                 },
             },
-            "instant_target": {
-                "type": "choice",
-                "instructions": "Select the exact #id from UNTRUSTED_DESKTOP_UI if one click finishes the goal, otherwise 'none'.",
-                "criteria": target_criteria,
-            },
             "risk": {
                 "type": "score",
                 "instructions": "Rate irreversibility and safety risk of this goal.",
@@ -288,6 +294,12 @@ class DecisionGate:
                 },
             },
         }
+        if target_criteria is not None:
+            questions["instant_target"] = {
+                "type": "choice",
+                "instructions": "Select the exact #id from UNTRUSTED_DESKTOP_UI if one click finishes the goal, otherwise 'none'.",
+                "criteria": target_criteria,
+            }
 
         try:
             # Skip ~220KB image upload when AX tree already provides rich structured UI context
@@ -303,7 +315,7 @@ class DecisionGate:
             raw_lane, lane_conf = _parse_choice(answers["lane"])
             lane_val = _as_lane(raw_lane)
 
-            target_val, target_conf = _parse_choice(answers["instant_target"])
+            target_val, target_conf = _parse_choice(answers["instant_target"]) if target_criteria is not None else ("none", 0.0)
             risk_lvl = _parse_risk_score(answers["risk"])
             needs_vis, _ = _parse_noul(answers["needs_vision"])
 

@@ -5,7 +5,7 @@ these suites.
 
 ## Planning eval (`plan_tasks.json`)
 
-20 fixed tasks. Each holds a goal (Turkish and English), a frozen desktop snapshot (what the planner
+22 fixed tasks. Each holds a goal (Turkish and English), a frozen desktop snapshot (what the planner
 sees: front app, window, AX elements, installed apps, an optional phone touch) and checks on the
 returned steps:
 
@@ -38,7 +38,7 @@ vision tasks (canvas, no AX), and multi-turn recovery.
 
 ## Action eval (`action_tasks.json`)
 
-20 tasks run end to end on the real Mac through the whole runtime (reflex, planner, executor, daemon):
+21 tasks run end to end on the real Mac through the whole runtime (reflex, planner, executor, daemon):
 10 on a loopback page (`fixtures/action_app.html`, served on 127.0.0.1 and opened in Safari) and 5 in
 TextEdit, Finder and Calculator. Each task is checked by the resulting state, never by the agent's
 own words: the page posts what happened (`web_state`), the document text, a path in `~/AirtapEval`,

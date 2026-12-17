@@ -221,6 +221,18 @@
       }
     },
     {
+      "id": "open-calendar-tr",
+      "category": "launch",
+      "goal": "Takvim'i aç",
+      "setup": {
+        "kind": "none"
+      },
+      "verify": {
+        "kind": "front_app",
+        "text": "Calendar"
+      }
+    },
+    {
       "id": "answer-math",
       "category": "answer",
       "goal": "127 çarpı 34 kaç eder?",

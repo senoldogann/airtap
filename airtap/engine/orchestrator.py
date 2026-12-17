@@ -374,6 +374,17 @@ class AgentOrchestrator:
                 drift_context=exec_res.drift_reason or ("Blocking modal detected" if chk.blocked_by_modal else "Incomplete goal"),
             )
             extra_cost += replan.cost_usd
+            await emit(
+                "telemetry",
+                {
+                    "phase": "replan",
+                    "latency_ms": replan.latency_ms,
+                    "cache_hit_pct": replan.cache_hit_pct,
+                    "model": replan.model,
+                    "cost_usd": replan.cost_usd,
+                    "prefix_sha": replan.cache_prefix_sha256[:8],
+                },
+            )
 
             await emit(
                 "plan_started",

@@ -165,6 +165,20 @@ def expectation_to_verify(step: MacroStep, node: AXNode | None) -> ExpectAsserti
     return exp.model_copy(update={"ax_changed": None})
 
 
+FRONT_CONFIRMED_PREFIX = "Front app is now "
+
+
+def with_confirmed_front_app(exp: ExpectAssertion | None, detail: str) -> ExpectAssertion | None:
+    """The expectation checked against the app name the daemon saw come to the front.
+
+    The planner names apps in English ("Calculator") while the front app reports its localized name
+    ("Hesap Makinesi"), so a launch the daemon had confirmed failed as UI drift and cost a smart re-plan
+    of ~5 s (action eval, 2026-12-17)."""
+    if exp is None or not exp.front_app or not detail.startswith(FRONT_CONFIRMED_PREFIX):
+        return exp
+    return exp.model_copy(update={"front_app": detail.removeprefix(FRONT_CONFIRMED_PREFIX)})
+
+
 def scroll_point(step_point: tuple[float, float] | None, canvas: dict[str, int] | None) -> tuple[int, int] | None:
     """Where a scroll lands: the planner's point, else the middle of the window's main scroll area.
 
@@ -227,6 +241,13 @@ _MAC_KEYCODES: dict[str, int] = {
     "right": 124,
     "down": 125,
     "up": 126,
+    "home": 115,
+    "end": 119,
+    "pageup": 116,
+    "pagedown": 121,
+    "page_up": 116,
+    "page_down": 121,
+    "forwarddelete": 117,
     "a": 0,
     "b": 11,
     "c": 8,
@@ -532,6 +553,8 @@ class SpeculativeExecutor:
             self._show_cursor("status", None, [], 0, step.label or app, cur_snap)
             if use_daemon and self.daemon is not None:
                 res = await self.daemon.launch_app(app)
+                if res.get("ok") and res.get("method") == "launch_wait":
+                    return True, f"{FRONT_CONFIRMED_PREFIX}{res.get('app', app)}"
                 if res.get("ok"):
                     return True, f"Launched/Focused {res.get('app', app)}"
                 return False, f"App '{app}' failed: {res.get('reason', 'not found')}"
@@ -1138,7 +1161,8 @@ class SpeculativeExecutor:
                     step_logs=step_logs,
                 )
 
-            verify_step = step.model_copy(update={"expect": expectation_to_verify(step, resolved_node)})
+            verify_expect = with_confirmed_front_app(expectation_to_verify(step, resolved_node), detail)
+            verify_step = step.model_copy(update={"expect": verify_expect})
             ok, drift_reason, snap = await self._verify_expect(verify_step, snap, abort_event, run_dry=run_dry)
             dur = int((time.perf_counter() - step_t0) * 1000)
 
