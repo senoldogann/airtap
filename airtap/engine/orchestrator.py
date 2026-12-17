@@ -74,7 +74,7 @@ _VISUAL_OR_DISCOVERY_RE = re.compile(
 _OPEN_APP_RE = re.compile(
     r"^(?:"
     r"(?:open|switch\s+to|focus|launch)\s+([a-z0-9 ]+)"
-    r"|([a-zçğıöşü0-9 ]+?)(?:\s+uygulamasını|\s+uygulamasini)?(?:['’]?(?:yi|yı|yu|yü|i|ı|u|ü))?\s+(?:aç|ac)"
+    r"|([a-zçğıöşü0-9 ]+?)(?:\s+uygulamasını|\s+uygulamasini)?(?:['’]?(?:ni|nı|nu|nü|yi|yı|yu|yü|i|ı|u|ü))?\s+(?:aç|ac)"
     r"|([a-zçğıöşü0-9 ]+?)(?:['’]?(?:ye|ya|e|a))?\s+(?:geç|gec)"
     r")$",
     re.I,
@@ -291,6 +291,20 @@ def _try_local_instant_plan(
     return None
 
 
+_RICH_AX_ELEMENT_FLOOR = 8
+_REFLEX_POST_PLAN_GRACE_S = 0.20
+
+
+def should_replan_with_vision(reflex: ReflexDecision, element_count: int) -> bool:
+    """Only discard an in-flight text-only plan for vision when the AX tree is sparse.
+
+    On rich AX trees (>= 8 elements), reflex.needs_vision false-positives accounted for 15 of 21
+    action-eval runs >= 2.0 s; if a text-only plan actually drifts, _checkpoint_and_replan
+    already enables vision on recovery.
+    """
+    return reflex.needs_vision and element_count < _RICH_AX_ELEMENT_FLOOR
+
+
 async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
     """Cancel a speculative planner call whose result is no longer wanted.
 
@@ -304,6 +318,47 @@ async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
             raise
     except PlannerError as exc:
         logger.warning("discarded speculative plan failed", extra={"error": str(exc)})
+
+
+async def _await_reflex_bounded(
+    reflex_task: asyncio.Task[ReflexDecision],
+    plan_task: asyncio.Task[MacroPlan],
+    decider: DecisionGate,
+    goal: str,
+    snap: DesktopSnapshot,
+    touch: TouchPoint | None,
+    grace_s: float,
+) -> ReflexDecision:
+    """Await reflex without letting a stalled reflex block a finished plan.
+
+    If reflex finishes first (the common ~190 ms case), fast-path cancellation works as usual.
+    If plan_task finishes first, reflex gets at most ``grace_s`` before being cancelled and
+    replaced by a conservative fallback (safety.py still gates every step in SpeculativeExecutor).
+    """
+    first_done = asyncio.Event()
+
+    def _mark_done(_done: object) -> None:
+        first_done.set()
+
+    reflex_task.add_done_callback(_mark_done)
+    plan_task.add_done_callback(_mark_done)
+    await first_done.wait()
+    if reflex_task.done():
+        return await reflex_task
+    try:
+        return await asyncio.wait_for(asyncio.shield(reflex_task), timeout=grace_s)
+    except TimeoutError:
+        pass
+    reflex_task.cancel()
+    try:
+        await reflex_task
+    except asyncio.CancelledError:
+        if not reflex_task.cancelled():
+            raise
+    except Exception as exc:
+        logger.warning("cancelled slow reflex raised (%s); using conservative fallback", exc)
+    logger.warning("reflex exceeded post-plan grace (%.2fs); proceeding with conservative fallback", grace_s)
+    return decider.conservative_fallback(goal, snap, touch)
 
 
 class AgentOrchestrator:
@@ -622,7 +677,7 @@ class AgentOrchestrator:
                     # still cancel it (fast-path / clarify / abort) or force a vision re-plan.
                     # canvas_bounds is not a vision signal: the daemon reports the largest scroll/web
                     # area, which nearly every window has. A frame costs ~300ms of planner latency.
-                    speculative_vision = is_visual_goal or len(snap.elements) < 8
+                    speculative_vision = is_visual_goal or len(snap.elements) < _RICH_AX_ELEMENT_FLOOR
                     reflex_snap = snap
                     reflex_task: asyncio.Task[ReflexDecision] = asyncio.create_task(self.decider.reflex(goal, reflex_snap, touch))
                     try:
@@ -634,7 +689,15 @@ class AgentOrchestrator:
                         reflex_task.cancel()
                         raise
                     try:
-                        reflex = await reflex_task
+                        reflex = await _await_reflex_bounded(
+                            reflex_task,
+                            plan_task,
+                            self.decider,
+                            goal,
+                            reflex_snap,
+                            touch,
+                            _REFLEX_POST_PLAN_GRACE_S,
+                        )
                     except BaseException:
                         await _discard_plan_task(plan_task)
                         raise
@@ -696,8 +759,8 @@ class AgentOrchestrator:
                         )
                     else:
                         snap = plan_snap
-                        if reflex.needs_vision and not speculative_vision:
-                            # The reflex saw something the snapshot heuristic missed: re-plan with the frame.
+                        if not speculative_vision and should_replan_with_vision(reflex, len(snap.elements)):
+                            # The reflex saw something the snapshot heuristic missed on a sparse tree: re-plan with frame.
                             await _discard_plan_task(plan_task)
                             if not snap.frame_webp_b64:
                                 await self._attach_visual_frame(snap, fresh=True)
