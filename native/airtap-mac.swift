@@ -376,6 +376,11 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private static let refineFrames = 6
     private static let cacheInterval: TimeInterval = 0.4
     private static let cacheWidth: CGFloat = 1024
+    /// A capture stopped before its first frame and restarted in-process can stay silent on a still screen
+    /// (measured 2026-12-17: 20 s without a frame), and the phone would wait on a black view for ever. With
+    /// no frame by this time the process exits, so the server ends the socket and the phone reconnects to a
+    /// fresh process, whose first capture delivers the screen at once.
+    private static let firstFrameDeadline: TimeInterval = 3
     // Only touched on encodeQueue.
     private var lastFrame: CVPixelBuffer?
     private var lastFrameTime: Date = .distantPast
@@ -391,6 +396,12 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     }
 
     func start() async {
+        // Armed first: a start that is interrupted can leave `startCapture` waiting too.
+        encodeQueue.asyncAfter(deadline: .now() + Self.firstFrameDeadline) { [self] in
+            guard lastFrame == nil else { return }
+            fputs("{\"error\":\"no frame within \(Self.firstFrameDeadline) s of starting\"}\n", stderr)
+            exit(1)
+        }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let display = mainDisplay(from: content) else {

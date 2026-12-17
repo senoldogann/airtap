@@ -112,6 +112,11 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   the page from the body down and leaves out fixed boxes' own backgrounds, so the phone's backdrop is painted
   on `#root`. Each glass draws on its own canvas: e2e tests find the live view as `.stage canvas`. Many small
   controls share one glass (the key strip), never one each.
+- ScreenCaptureKit can start refusing every new `airtap-mac` capture ("user declined TCCs") while the TCC
+  grant is intact and no prompt is on screen. On 2026-12-17 it followed a daemon rebuild and bursts of capture
+  tests; the running server's phone stream went black each time. `kill -9 $(pgrep -x replayd)` cures it
+  (launchd restarts it; `launchctl kickstart` is blocked by SIP). Avoid capture tests and rebuilds on the Mac
+  while the phone is in use.
 - The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002): one `stream-h264`
   daemon process per client, every access unit decoded in order (never drop one), a client that falls
   behind is closed (4408) and reconnects on a keyframe. The process's kind-2 JPEGs keep the planner's
