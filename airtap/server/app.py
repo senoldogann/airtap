@@ -65,7 +65,14 @@ from airtap.server.direct_input import (
     DirectScroll,
     DirectText,
 )
-from airtap.server.h264_stream import CLOSE_REPLACED, CLOSE_UNSUPPORTED, H264Client, bitrate_after_run, unacked_limit
+from airtap.server.h264_stream import (
+    CLOSE_REPLACED,
+    CLOSE_UNSUPPORTED,
+    MAX_LAG_S,
+    START_GRACE_S,
+    H264Client,
+    bitrate_after_run,
+)
 from airtap.server.tunnel import make_qr_svg
 
 logger = logging.getLogger("airtap.server")
@@ -639,7 +646,8 @@ class AirtapRuntime:
         client = H264Client(
             ws,
             NativeH264Stream(fps=fps, max_width=self.config.stream_h264_max_width, bitrate=bitrate),
-            unacked_limit(fps),
+            MAX_LAG_S,
+            START_GRACE_S,
             lambda jpeg: self.screen.update_latest_frame(jpeg, "image/jpeg"),
         )
         started = time.monotonic()

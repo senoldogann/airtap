@@ -3,8 +3,8 @@
 `/ws/stream?codec=h264` gets its own `airtap-mac stream-h264` process. Each websocket message is
 `[u8 kind][Annex B access unit]`, kind 1 for a keyframe (SPS and PPS first) and 0 for a delta frame;
 the first one is always a keyframe. The client sends `ack` after each decoded frame and `ping` as a
-heartbeat (answered with `pong`). A client more than `unacked_limit` frames behind is closed with
-`CLOSE_BEHIND`; it reconnects and its new process starts on a keyframe, so no frame is ever skipped
+heartbeat (answered with `pong`). A client whose oldest unacknowledged frame is older than `MAX_LAG_S`
+(`START_GRACE_S` before its first ack) is closed with `CLOSE_BEHIND`; it reconnects and its new process starts on a keyframe, so no frame is ever skipped
 inside a group of pictures. The process's JPEG packets refresh the planner's frame cache and never
 reach the client.
 """
@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections import deque
 from collections.abc import Callable
 from typing import Protocol
 
@@ -61,9 +62,13 @@ def bitrate_after_run(current: int, ceiling: int, close_code: int | None, run_s:
     return current
 
 
-def unacked_limit(fps: int) -> int:
-    """How many decoded-but-unacknowledged frames a client may owe: about one second of video."""
-    return max(8, fps)
+MAX_LAG_S = 1.5
+"""How old the oldest unacknowledged frame may get once the client decodes: older, a fresh keyframe is faster."""
+START_GRACE_S = 4.0
+"""The same bound before the first ack: the 2560 px keyframe (~130 kB) plus the decoder's set-up.
+
+A count of 24 frames (0.8 s at 30 fps) closed streams 1.9-6.1 s after they started, at 5 down to 1 Mbit/s,
+each close costing a new capture process, a frozen picture and half the bitrate (server.log, 2026-12-17)."""
 
 
 def ws_message(packet: H264Packet) -> bytes:
@@ -80,14 +85,17 @@ class H264Client:
         self,
         ws: WebSocket,
         source: PacketSource,
-        limit: int,
+        max_lag_s: float,
+        start_grace_s: float,
         on_cache_jpeg: Callable[[bytes], None],
     ) -> None:
         self._ws = ws
         self._source = source
-        self._limit = limit
+        self._max_lag_s = max_lag_s
+        self._start_grace_s = start_grace_s
         self._on_cache_jpeg = on_cache_jpeg
-        self._unacked = 0
+        self._sent_at: deque[float] = deque()
+        self._acked_any = False
 
     async def run(self) -> int | None:
         """Serve until the client leaves (None) or must be closed (the close code to send)."""
@@ -118,10 +126,15 @@ class H264Client:
             if packet.kind is H264PacketKind.CACHE_JPEG:
                 self._on_cache_jpeg(packet.payload)
                 continue
-            if self._unacked >= self._limit:
-                logger.warning("H.264 client fell behind", extra={"unacked": self._unacked, "limit": self._limit})
+            now = asyncio.get_running_loop().time()
+            allowed_s = self._max_lag_s if self._acked_any else self._start_grace_s
+            if self._sent_at and now - self._sent_at[0] > allowed_s:
+                logger.warning(
+                    "H.264 client fell behind",
+                    extra={"unacked": len(self._sent_at), "lag_s": round(now - self._sent_at[0], 2), "allowed_s": allowed_s},
+                )
                 return CLOSE_BEHIND
-            self._unacked += 1
+            self._sent_at.append(now)
             try:
                 await asyncio.wait_for(self._ws.send_bytes(ws_message(packet)), timeout=SEND_TIMEOUT_S)
             except TimeoutError:
@@ -136,7 +149,8 @@ class H264Client:
                 msg = await self._ws.receive_text()
                 if msg == "ping":
                     await self._ws.send_text("pong")
-                elif msg == "ack":
-                    self._unacked = max(0, self._unacked - 1)
+                elif msg == "ack" and self._sent_at:
+                    self._sent_at.popleft()
+                    self._acked_any = True
         except WebSocketDisconnect:
             return

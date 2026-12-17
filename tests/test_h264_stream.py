@@ -19,7 +19,9 @@ from airtap.server.h264_stream import (
     CLOSE_BEHIND,
     CLOSE_STREAM_ENDED,
     CLOSE_UNSUPPORTED,
+    MAX_LAG_S,
     MIN_BITRATE,
+    START_GRACE_S,
     H264Client,
     bitrate_after_run,
     ws_message,
@@ -93,13 +95,21 @@ def test_packet_kinds_parse_and_unknown_kind_fails() -> None:
         ws_message(JPEG)
 
 
-async def test_client_that_never_acks_is_closed_after_the_limit() -> None:
+class _PacedSource(_ScriptedSource):
+    """Plays its packets at 30 fps, as the encoder does while the screen moves."""
+
+    async def read_packet(self) -> H264Packet | None:
+        await asyncio.sleep(1 / 30)
+        return await super().read_packet()
+
+
+async def test_client_that_never_acks_is_closed_once_its_oldest_frame_is_too_old() -> None:
     ws = _PhoneWS()
     cached: list[bytes] = []
-    source = _ScriptedSource([KEY, JPEG] + [DELTA] * 20, then_wait=True)
-    code = await H264Client(ws, source, 8, cached.append).run()  # type: ignore[arg-type]  # duck-typed websocket fake
+    source = _PacedSource([KEY, JPEG] + [DELTA] * 20, then_wait=True)
+    code = await H264Client(ws, source, 0.05, 0.05, cached.append).run()  # type: ignore[arg-type]  # duck-typed websocket fake
     assert code == CLOSE_BEHIND
-    assert len(ws.sent) == 8
+    assert 1 <= len(ws.sent) < 5  # 0.05 s of grace at 30 fps, far fewer than the 21 frames
     assert ws.sent[0][0] == H264PacketKind.KEY
     assert cached == [JPEG.payload]  # the cache JPEG feeds the planner, never the phone
     assert source.stopped
@@ -108,9 +118,38 @@ async def test_client_that_never_acks_is_closed_after_the_limit() -> None:
 async def test_acking_client_gets_every_frame_until_the_stream_ends() -> None:
     ws = _AckingPhoneWS()
     source = _ScriptedSource([KEY] + [DELTA] * 20, then_wait=False)
-    code = await H264Client(ws, source, 8, lambda _jpeg: None).run()  # type: ignore[arg-type]  # duck-typed websocket fake
+    code = await H264Client(ws, source, 0.05, 0.05, lambda _jpeg: None).run()  # type: ignore[arg-type]  # duck-typed websocket fake
     assert code == CLOSE_STREAM_ENDED
     assert len(ws.sent) == 21
+
+
+class _LatePhoneWS(_PhoneWS):
+    """A phone that acks nothing for a while (a slow first keyframe), then catches up and acks each frame."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.acking = False
+
+    def catch_up(self) -> None:
+        self.acking = True
+        for _ in self.sent:
+            self.incoming.put_nowait("ack")
+
+    async def send_bytes(self, data: bytes) -> None:
+        await super().send_bytes(data)
+        if self.acking:
+            self.incoming.put_nowait("ack")
+
+
+async def test_a_slow_start_is_not_a_client_that_fell_behind() -> None:
+    """One second without acks at 30 fps used to close the stream at 24 frames (server.log, 2026-12-17)."""
+    ws = _LatePhoneWS()
+    source = _PacedSource([KEY] + [DELTA] * 45, then_wait=False)
+    run = asyncio.create_task(H264Client(ws, source, MAX_LAG_S, START_GRACE_S, lambda _jpeg: None).run())  # type: ignore[arg-type]  # duck-typed websocket fake
+    await asyncio.sleep(1.2)
+    ws.catch_up()
+    assert await run == CLOSE_STREAM_ENDED
+    assert len(ws.sent) == 46
 
 
 async def test_client_leaving_stops_the_encoder() -> None:
@@ -118,7 +157,7 @@ async def test_client_leaving_stops_the_encoder() -> None:
     ws.incoming.put_nowait("ping")
     ws.incoming.put_nowait(None)
     source = _ScriptedSource([KEY], then_wait=True)
-    code = await H264Client(ws, source, 8, lambda _jpeg: None).run()  # type: ignore[arg-type]  # duck-typed websocket fake
+    code = await H264Client(ws, source, 0.05, 0.05, lambda _jpeg: None).run()  # type: ignore[arg-type]  # duck-typed websocket fake
     assert code is None
     assert b"pong" in ws.sent
     assert source.stopped
