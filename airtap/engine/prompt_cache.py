@@ -129,6 +129,7 @@ Common macOS shortcuts (use hotkey/open_url instead of hunting menus or clicking
 - Copy/Paste/Cut/Undo/Redo/Select All: ['cmd','c'], ['cmd','v'], ['cmd','x'], ['cmd','z'], ['shift','cmd','z'], ['cmd','a']
 - Save: ['cmd','s'] | New window: ['cmd','n'] | Hide app: ['cmd','h'] | Minimize: ['cmd','m']
 - YouTube shortcuts (when focused on youtube.com): Space/k (play/pause), f (fullscreen), m (mute), j/l (seek -10s/+10s), / (focus search)
+- Jump the open video to a time: one open_url "{page_url}&t=<seconds>s" (minute 26 = &t=1560s). {page_url} is the browser tab's current address, filled in when the step runs; never type or guess a video id.
 - Direct search URLs (prefer 1-step open_url over 4-step clicking!):
   - YouTube search: https://www.youtube.com/results?search_query=<urlencoded>
   - Google search: https://www.google.com/search?q=<urlencoded>
