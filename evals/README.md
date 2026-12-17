@@ -38,7 +38,7 @@ vision tasks (canvas, no AX), and multi-turn recovery.
 
 ## Action eval (`action_tasks.json`)
 
-15 tasks run end to end on the real Mac through the whole runtime (reflex, planner, executor, daemon):
+20 tasks run end to end on the real Mac through the whole runtime (reflex, planner, executor, daemon):
 10 on a loopback page (`fixtures/action_app.html`, served on 127.0.0.1 and opened in Safari) and 5 in
 TextEdit, Finder and Calculator. Each task is checked by the resulting state, never by the agent's
 own words: the page posts what happened (`web_state`), the document text, a path in `~/AirtapEval`,
