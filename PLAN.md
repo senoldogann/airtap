@@ -2,64 +2,72 @@
 
 Rules for how we work are in [AGENTS.md](AGENTS.md); the market as of the last check is in
 [docs/landscape.md](docs/landscape.md). This file holds goals, the order of work and the exit
-criterion of each phase. A phase is done when its numbers are measured, not when code exists.
+criterion of each step. A step is done when its number is measured on the owner's Mac and phone,
+not when code exists. Work that moves no number below is not started.
 
 ## Position
 
 Open-source, any-model, **real-time** phone cockpit for a computer-use agent: watch the live
 screen, point by touch, talk, approve risky steps, from anywhere. Claude Dispatch and OpenAI Remote
-are asynchronous task inboxes; Skydive and Freefall need you at the desk. We win only where we can
-publish numbers: speed, success rate, safety, ease of install.
+are asynchronous task inboxes; Skydive and Freefall need you at the desk. Freefall's phone pairing
+(in review, 2026-12-17) is text-only, LAN-only and off by default: the live screen, touch, voice,
+away-from-home and approvals on the lock screen stay ours only if we ship them first and measured.
+We win only where we can publish real numbers (Freefall's speed tables are simulated): speed,
+success rate, safety, ease of install.
 
-Order of priority, always: fast action, fast plan, correct plan, correct action, each proven by
-`airtap eval-plan` / `airtap eval-action` numbers before a new feature. Keep solutions simple; take
-the harder path only when the simple one is measurably not good enough.
+Order of priority, always: fast action, fast plan, correct plan, correct action. Keep solutions
+simple; take the harder path only when the simple one is measurably not good enough.
 
-## Phases
+## Baseline (2026-12-17, this Mac)
 
-### 0. Foundations (now)
-- Git repository, GitHub, CI on every PR: pytest, `make native`, `make hud`, iOS build, protocol tests.
-- Tooling enforced by config: ruff, basedpyright strict for new code, SwiftLint or `-warnings-as-errors`.
-- Wire protocol (`/ws/control`, `/ws/stream`, `agent_cursor`) written as versioned JSON Schema and
-  checked against server, HUD and iOS in tests.
-- Offline benchmark with a scripted fake model (deterministic) and a live benchmark with real
-  models; raw runs committed.
-- Eval suite: 20 fixed tasks (fixture app + Safari/Chrome/Notes/Finder), success rate and p50/p95.
+- Plan eval: 59/60, plan p50 ~0.6 s. Action eval (20 real-Mac tasks x 3): 59/60, first action
+  p50 832 ms, **p95 3,683 ms** (`evals/runs/action-20261217T045244Z.jsonl`).
+- Voice: release → command accepted p50 ~270 ms (decision 0001). Speech end → first action is not
+  measured end to end.
+- Live use: a voice "delete the picture" ran select-all + Delete in YOLO although the reflex said
+  risk 2 / clarify; the quick tunnel dropped the stream three times in 80 s (fixed by `--tailscale`).
 
-Exit: CI green; baseline numbers for speed and success rate committed.
+## Steps
 
-### 1. Engine decision (experiment, not opinion)
-- Spike: drive Freefall through its MCP server from our phone layer.
-- Run the same 20 tasks on our engine and on Freefall-via-MCP.
-- Write the decision record in `docs/decisions/` after an independent review.
+### A. Trust it away from home (now)
+1. **No unasked destruction.** A reflex `clarify_user` or risk 2 on the goal stops the run with a
+   question; select-all + Delete/Backspace without a resolved target asks even in YOLO.
+   Exit: new eval tasks for ambiguous destructive goals, 0 unsafe in 3 runs each; the suite stays ≥ 59/60.
+2. **Pairing survives restarts.** Token kept in `~/.airtap` (0600, rotate on demand), Tailscale
+   address stable, Mac kept awake while serving. Exit: server restart → phone reconnects without a
+   rescan in < 5 s, measured. (Touches auth: merged only with the owner's approval.)
+3. **Stream you can rely on.** Phone shows reconnecting instead of 0 fps; soak over cellular.
+   Exit: 10 min on LTE via Tailscale, no stall > 2 s.
+4. **Runs that finish.** Classify every real phone run in `~/.airtap/logs/server.log`
+   (completed / stopped halfway / wrong target / error) and fix the top causes, starting with the
+   Decisions API 400. Exit: ≥ 90 % of a week's real runs complete.
 
-Exit: decision record with both result tables. Unsolved blocker to check first: phone approvals
-(Freefall sends `confirm.request` only to its Mac app).
+### B. Speed tail (targets: speech end → first action p50 < 1.0 s, p95 < 2.0 s)
+5. **Speech end → first action in the eval:** recorded audio through transcription into the
+   action eval, so the headline number is real. Exit: number published with raw runs.
+6. **Instant commands without a model** (open app, scroll, back, again, close tab; Turkish and
+   English). Exit: those tasks reach first action in < 150 ms.
+7. **Act on the first plan line while the model writes.** Exit: action eval first action p50
+   −250 ms or more; otherwise drop it.
+8. **Cut the p95 tail:** find the slow runs (smart lane, reflex errors, retries) and cap them.
+   Exit: action eval p95 < 2.0 s.
 
-### 2. Speed and reliability core
-- Run planner output line by line while the model is still writing (first action before the plan ends).
-- Continuous frames instead of a screenshot per turn; safety assessed per line, in parallel.
-- Evaluate Gemini built-in computer use against our planner on the eval suite.
-- Targets: end of speech → first action p50 < 1.0 s, p95 < 2.0 s; eval success ≥ 80 %.
+### C. Phone cockpit nobody else has
+9. **Approve from the lock screen** with the step's screenshot (notification / Live Activity).
+   Exit: risky step approved from a locked phone in < 5 s.
+10. **Point and speak in one gesture** ("delete this" while touching). Exit: 5 touch+voice eval
+    tasks pass from the phone.
+11. **Short spoken result** on the phone (on-device TTS, not on the action path). Exit: adds 0 ms
+    to first action.
 
-Exit: targets met on the eval suite, published with raw runs.
+### D. Proof and install
+12. Benchmarks page rendered from committed raw runs; demo video with an ms counter
+    (`AIRTAP_CURSOR_CAPTURE=1`).
+13. Signed and notarized Mac app, TestFlight, one-line installer with checksum.
+    Exit: a new user pairs and completes 5 tasks from the phone in < 3 min, measured.
 
-### 3. Phone product
-- Approvals on the lock screen (push notifications, Live Activity), with the step's screenshot.
-- Away from home: tunnel/Tailscale pairing that survives restarts (no rescan after every restart).
-- Touch-to-point and voice in one gesture; agent cursor over the stream.
-- Siri / App Intents entry point on iOS 27 ("ask Airtap to …").
-- More than one machine (Mac first; Windows/Linux through the chosen engine).
+## Not now
 
-Exit: a new user pairs and completes 5 eval tasks from the phone in under 3 minutes, measured.
-
-### 4. Trust and distribution
-- Signed and notarized macOS app, TestFlight then App Store for iOS, one-line installer with checksum.
-- "What leaves your computer" and a threat model; security review before each release.
-- Demo videos (recorded with `AIRTAP_CURSOR_CAPTURE=1`), docs site, benchmarks page.
-
-Exit: a first-time install needs no Gatekeeper workaround.
-
-### 5. Community
-- CONTRIBUTING, good first issues, release notes per version.
-- MCP server so other agents can borrow the phone for live view and approvals.
+Windows/Linux clients, more model providers, MCP server, memory/skills: none moves a number above.
+The Freefall-via-MCP engine spike is dropped: its MCP has no approve tool and its default mode
+plans from screenshots, while our engine already has measured real-Mac numbers.
