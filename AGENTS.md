@@ -78,3 +78,8 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   the HID tap.
 - Shell edits through heredoc/sed can be blocked by the local guard hook; write scripts to a file
   and run them instead.
+- The `main` ruleset is owner-only: the owner runs `scripts/protect-main.sh`; agents never write
+  rulesets. CI's required check is the job named `ci` (GitHub Actions app id 15368): renaming the
+  job breaks merging.
+- CI runs on the `xcode-27` runner to match the local Xcode 27. Never add a self-hosted runner: fork
+  PRs would run on the Mac that holds Screen Recording and Accessibility rights.
