@@ -199,6 +199,19 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [voiceState, setVoiceState] = useState<'idle' | 'connected' | 'reconnecting' | 'error'>('idle')
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  // The phone remounts the canvas when it rotates (portrait and landscape are different layouts). A
+  // still screen sends no new H.264 frame, so the new canvas would stay blank: copy the last picture over.
+  // Unmounting keeps the old element in the ref until its successor mounts.
+  const attachCanvas = useCallback((el: HTMLCanvasElement | null) => {
+    if (!el) return
+    const prev = canvasRef.current
+    if (prev && prev !== el && prev.width > 0 && prev.height > 0) {
+      el.width = prev.width
+      el.height = prev.height
+      el.getContext('2d', { alpha: false, desynchronized: true })?.drawImage(prev, 0, 0)
+    }
+    canvasRef.current = el
+  }, [])
   const shellRef = useRef<HTMLDivElement | null>(null)
   const voiceOrbRef = useRef<HTMLDivElement | null>(null)
   const ctrlWSRef = useRef<WebSocket | null>(null)
@@ -1137,6 +1150,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     interimVoice,
     keyboardOpen,
     canvasRef,
+    attachCanvas,
     shellRef,
     voiceOrbRef,
     sendCommand,

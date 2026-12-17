@@ -270,3 +270,99 @@ def test_demo_server_refuses_h264_and_the_phone_streams_jpeg(server_url: str) ->
         assert "codec=h264" in stream_urls[0]
         assert all("codec=" not in u for u in stream_urls[1:]) and len(stream_urls) >= 2
         browser.close()
+
+
+_EDGES_JS = """(edge) => {
+    const s = document.querySelector('.stage')
+    s.scrollLeft = edge
+    s.scrollTop = edge
+    const c = document.querySelector('canvas').getBoundingClientRect()
+    const v = s.getBoundingClientRect()
+    return { left: c.left - v.left, top: c.top - v.top, right: c.right - v.right, bottom: c.bottom - v.bottom }
+}"""
+
+
+def test_zoomed_view_reaches_every_edge_and_keeps_the_tapped_point_when_the_keyboard_opens(server_url: str) -> None:
+    """Zoomed in, scrolling reaches all four edges of the Mac's screen; tapping an input at its foot and
+    then opening the keyboard (the view loses 200 px) keeps that point inside the view."""
+    from playwright.sync_api import WebSocket, sync_playwright
+
+    frames: list[dict[str, dict[str, object]]] = []
+
+    def on_ws(ws: WebSocket) -> None:
+        if "/ws/control" in ws.url:
+            ws.on("framesent", lambda payload: frames.append(json.loads(payload)) if isinstance(payload, str) else None)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        device = p.devices["iPhone 15 Pro"]
+        page = browser.new_context(**device).new_page()
+        page.on("websocket", on_ws)
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        page.wait_for_timeout(500)
+        page.get_by_label("Yakınlaştır").click()
+        page.wait_for_timeout(300)
+
+        start = page.evaluate(_EDGES_JS, 0)
+        end = page.evaluate(_EDGES_JS, 1_000_000)
+        assert start["left"] >= -1 and start["top"] >= -1, start  # left and top edges reachable
+        assert end["right"] <= 1 and end["bottom"] <= 1, end  # right and bottom edges reachable
+
+        box = page.locator(".stage").bounding_box()
+        assert box is not None
+        # 24 px up: clear of the horizontal scrollbar headless WebKit draws (iOS overlays its own).
+        page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] - 24)
+        page.wait_for_timeout(200)
+        press = [m["payload"] for m in frames if m["type"] == "pointer_direct" and m["payload"]["phase"] == "press"][-1]
+
+        # iOS shrinks only the visual viewport for its keyboard; a shorter portrait viewport is the
+        # closest headless WebKit gets (taller than wide, so the page keeps its portrait layout).
+        viewport = device["viewport"]
+        page.set_viewport_size({"width": viewport["width"], "height": viewport["height"] - 200})
+        page.wait_for_timeout(500)
+        where = page.evaluate(
+            """([x, y]) => {
+                const c = document.querySelector('canvas').getBoundingClientRect()
+                const s = document.querySelector('.stage').getBoundingClientRect()
+                return { px: c.left + x * c.width, py: c.top + y * c.height,
+                         left: s.left, top: s.top, right: s.right, bottom: s.bottom }
+            }""",
+            [press["x_norm"], press["y_norm"]],
+        )
+        assert where["top"] <= where["py"] <= where["bottom"], where
+        assert where["left"] <= where["px"] <= where["right"], where
+        browser.close()
+
+
+def test_rotating_the_phone_keeps_the_last_h264_picture(server_url: str) -> None:
+    """Rotation remounts the canvas; a still screen sends no new frame, so the picture must carry over."""
+    from playwright.sync_api import WebSocketRoute, sync_playwright
+
+    messages = _fixture_messages()
+    acks: list[str] = []
+
+    def serve(ws: WebSocketRoute) -> None:
+        ws.on_message(lambda m: acks.append(m) if isinstance(m, str) and m == "ack" else None)
+        for msg in messages:
+            ws.send(msg)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.route_web_socket(re.compile(r".*/ws/stream\?.*codec=h264.*"), serve)
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        deadline = time.monotonic() + 10.0
+        while len(acks) < len(messages) and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        page.set_viewport_size({"width": 659, "height": 393})
+        page.wait_for_timeout(400)
+        state = page.evaluate(
+            "(() => { const c = document.querySelector('canvas');"
+            " return [c.width, c.height, ...Array.from(c.getContext('2d').getImageData(100, 100, 1, 1).data.slice(0, 3))] })()"
+        )
+        assert state[:2] == [400, 260]
+        assert sum(state[2:]) > 60
+        browser.close()
