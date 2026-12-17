@@ -51,7 +51,7 @@ def parse_vault_ref(ref: str) -> tuple[VaultCategory, str]:
     """Parse ``vault://<category>/<alias>`` into ``(category, alias)``."""
     if not ref.startswith(_VAULT_PREFIX):
         raise ValueError(f"Vault ref must start with {_VAULT_PREFIX!r}: {ref!r}")
-    remainder = ref[len(_VAULT_PREFIX):]
+    remainder = ref[len(_VAULT_PREFIX) :]
     parts = remainder.split("/")
     if len(parts) != 2:
         raise ValueError(f"Vault ref must have format 'vault://<category>/<alias>': {ref!r}")
