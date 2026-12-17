@@ -269,6 +269,8 @@ class ApprovalRequest(BaseModel):
     risk: RiskLevel = 2
     op: str
     timeout_s: int = 45
+    screenshot_b64: str | None = None
+    screenshot_mime: str = "image/jpeg"
 
 
 class SavedRoutine(BaseModel):
