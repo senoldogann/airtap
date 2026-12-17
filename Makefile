@@ -4,7 +4,7 @@ native:
 	mkdir -p airtap/bin
 	swiftc -O native/airtap-mac.swift -o airtap/bin/airtap-mac \
 		-framework ScreenCaptureKit -framework Vision -framework CoreImage \
-		-framework AppKit -framework ApplicationServices -framework CoreMedia -framework Carbon
+		-framework AppKit -framework ApplicationServices -framework CoreMedia -framework Carbon -framework VideoToolbox
 
 hud:
 	mkdir -p airtap/bin

@@ -104,6 +104,11 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   pointer. A cancelled touch must still send the release, or the Mac's button stays held.
   Trackpad mode sends `pointer_where` once (the server answers `pointer_at`), then moves its own
   cursor on the phone and sends absolute points; hover moves are `pointer_direct` phase `move`.
+- The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002): one `stream-h264`
+  daemon process per client, every access unit decoded in order (never drop one), a client that falls
+  behind is closed (4408) and reconnects on a keyframe. The process's kind-2 JPEGs keep the planner's
+  frame cache fresh. The demo refuses it (4415) and the page streams JPEG; the iOS app and desktop page
+  stay on JPEG.
 - The daemon walks only what is inside the focused window (off-window subtrees are skipped) and keeps
   up to 150 visible controls; every prompt shows a goal-ranked 40 of them (`airtap/engine/ui_select.py`).
 - `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so

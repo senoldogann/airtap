@@ -47,7 +47,13 @@ from airtap.engine.transcribe import (
 from airtap.models import AgentCursorEvent, ApprovalRequest, TouchPoint, WSEnvelope, now_ms
 from airtap.os.cdp import close_cdp_client
 from airtap.os.executor import SpeculativeExecutor
-from airtap.os.native_bridge import GlobalEscWatcher, NativeDaemonClient, NativeScreenStream, has_native_binary
+from airtap.os.native_bridge import (
+    GlobalEscWatcher,
+    NativeDaemonClient,
+    NativeH264Stream,
+    NativeScreenStream,
+    has_native_binary,
+)
 from airtap.os.perception import AXInspector, ScreenCapture
 from airtap.server.direct_input import (
     DirectEvent,
@@ -58,6 +64,7 @@ from airtap.server.direct_input import (
     DirectScroll,
     DirectText,
 )
+from airtap.server.h264_stream import CLOSE_REPLACED, CLOSE_UNSUPPORTED, H264Client, unacked_limit
 from airtap.server.tunnel import make_qr_svg
 
 logger = logging.getLogger("airtap.server")
@@ -139,6 +146,8 @@ class AirtapRuntime:
         self.stream_clients: set[WebSocket] = set()
         self._stream_inflight: dict[WebSocket, int] = {}
         self._stream_last_send_ts: dict[WebSocket, float] = {}
+        # The one client on the H.264 live view (decision 0002); a newer one replaces it.
+        self._h264_ws: WebSocket | None = None
         self._client_touches: dict[WebSocket, TouchPoint] = {}
         self._pending_approvals: dict[str, asyncio.Future[bool]] = {}
         self._pending_approval_reqs: dict[str, ApprovalRequest] = {}
@@ -533,7 +542,7 @@ class AirtapRuntime:
                 self._close_zombie_ws(ws, code=1013)
 
     async def _stream_loop(self) -> None:
-        eff_fps = min(self.config.stream_fps, 12) if self.config.use_tunnel else self.config.stream_fps
+        eff_fps = self.stream_fps()
         if not self.config.demo_mode and has_native_binary():
             native_failures = 0
             while self.stream_clients and native_failures < 3:
@@ -581,6 +590,32 @@ class AirtapRuntime:
             if frame_bytes is not None:
                 await self._broadcast_frame(frame_bytes, mime)
             await asyncio.sleep(interval)
+
+    def stream_fps(self) -> int:
+        return min(self.config.stream_fps, 12) if self.config.use_tunnel else self.config.stream_fps
+
+    def can_stream_h264(self) -> bool:
+        """The demo shows a rendered screen, so it never streams the real one as video."""
+        return not self.config.demo_mode and has_native_binary()
+
+    async def serve_h264(self, ws: WebSocket) -> int | None:
+        """Stream H.264 to `ws` until it leaves (None) or must be closed (the close code)."""
+        previous = self._h264_ws
+        self._h264_ws = ws
+        if previous is not None:
+            self._close_zombie_ws(previous, code=CLOSE_REPLACED)
+        fps = self.stream_fps()
+        client = H264Client(
+            ws,
+            NativeH264Stream(fps=fps, max_width=self.config.stream_max_width, bitrate=self.config.stream_h264_bitrate),
+            unacked_limit(fps),
+            lambda jpeg: self.screen.update_latest_frame(jpeg, "image/jpeg"),
+        )
+        try:
+            return await client.run()
+        finally:
+            if self._h264_ws is ws:
+                self._h264_ws = None
 
     def ensure_stream_running(self) -> None:
         if self._stream_task is None or self._stream_task.done():
@@ -682,7 +717,11 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         return JSONResponse({"ok": True})
 
     @app.websocket("/ws/stream")
-    async def ws_stream(ws: WebSocket, token: str | None = Query(default=None)) -> None:
+    async def ws_stream(
+        ws: WebSocket,
+        token: str | None = Query(default=None),
+        codec: str | None = Query(default=None),
+    ) -> None:
         if not runtime.verify_token(token):
             await ws.close(code=4401)
             return
@@ -690,6 +729,18 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
             await ws.close(code=4403)
             return
         await ws.accept()
+        if codec == "h264":
+            if not runtime.can_stream_h264():
+                await ws.close(code=CLOSE_UNSUPPORTED)
+                return
+            close_code = await runtime.serve_h264(ws)
+            if close_code is not None:
+                with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+                    await ws.close(code=close_code)
+            return
+        if codec not in (None, "jpeg"):
+            await ws.close(code=CLOSE_UNSUPPORTED)
+            return
         runtime.stream_clients.add(ws)
         runtime._stream_inflight[ws] = 0
 
