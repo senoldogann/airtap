@@ -1,6 +1,8 @@
-# Server-side gate. The same checks run locally first (scripts/ci-local.sh, pre-push hook);
-# this job is the required status check on main. Standard GitHub-hosted runners are free for
-# public repositories. Never add a self-hosted runner here: fork PRs would run on that machine.
+# Server-side gate, kept off macOS runners: the account's macOS concurrency is shared with other
+# projects, so the required `ci` job runs on Linux and the Swift/iOS builds run locally
+# (scripts/ci-local.sh via the pre-push hook). `swift` is manual only.
+# Standard GitHub-hosted runners are free for public repositories. Never add a self-hosted runner:
+# fork PRs would run on that machine.
 name: CI
 
 on:
@@ -19,12 +21,11 @@ concurrency:
 jobs:
   ci:
     name: ci
-    runs-on: xcode-27
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -47,27 +48,23 @@ jobs:
       - name: pytest
         run: .venv/bin/pytest -q
 
+  swift:
+    name: swift
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Swift daemon
         run: make native
 
       - name: Swift HUD
         run: make hud
 
-      - name: Did ios/ change?
-        id: ios
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"; else base="$BEFORE_SHA"; fi
-          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null || ! git diff --quiet "$base"...HEAD -- ios/; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: iOS simulator build (unsigned)
-        if: steps.ios.outputs.changed == 'true'
         run: |
           brew install xcodegen
           make ios
