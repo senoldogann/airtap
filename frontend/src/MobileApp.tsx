@@ -16,6 +16,7 @@ import {
   ZoomInAreaIcon,
   ZoomOutAreaIcon,
 } from '@hugeicons/core-free-icons'
+import { GlassButton, GlassLayer, GlassStyles, type GlassOptics, setGlassTempo } from '@/components/liquid-glass'
 import { useAirtap } from '@/hooks/useAirtap'
 import { type MouseButton, type PointerPhase, useDirectGestures } from '@/hooks/useDirectGestures'
 import { useTrackpadGestures } from '@/hooks/useTrackpadGestures'
@@ -50,7 +51,20 @@ function loadControl(): ControlMode {
     return 'ai'
   }
 }
-const CHROME_COLOR: Record<Theme, string> = { dark: '#0e0e10', light: '#e9ebef' }
+const CHROME_COLOR: Record<Theme, string> = { dark: '#0b0b0d', light: '#e9ebef' }
+
+/**
+ * The composer's and the key strip's glass: smoky on the dark page (a thin white line inside the rim, a
+ * darker outline on its edge), the kit's frosted white on the light one.
+ */
+const BAR_OPTICS: GlassOptics = {
+  saturation: 1.3,
+  dark: { tint: 0.32, tintColor: '#1c1c20', borderColor: '#ffffff', borderAlpha: 0.22, outlineColor: '#000000', outlineAlpha: 0.3 },
+}
+const BAR_TINT = 0.62
+/** Round glass buttons: how much tint covers what they bend, on each theme. */
+const BUTTON_TINT: Record<Theme, number> = { dark: 0.24, light: 0.55 }
+const BAR_BLUR = 10
 const ZOOM_IN_SCALE = 1.85
 
 const loadApprovalSheet = () => import('./ApprovalSheet')
@@ -106,9 +120,9 @@ function TypeTargetButton({ target, onToggle }: { target: TypeTarget; onToggle: 
       aria-label={toMac ? 'Yazı Mac’e gidiyor; ajana yazmak için dokun' : 'Yazı ajana gidiyor; Mac’e yazmak için dokun'}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onToggle}
-      className={`type-target -ml-2 flex size-9 shrink-0 items-center justify-center rounded-full ${toMac ? '' : 'is-agent'}`}
+      className={`type-target flex size-10 shrink-0 items-center justify-center rounded-full ${toMac ? '' : 'is-agent'}`}
     >
-      <HugeiconsIcon icon={toMac ? LaptopIcon : AiMagicIcon} className="size-[19px]" strokeWidth={1.9} />
+      <HugeiconsIcon icon={toMac ? LaptopIcon : AiMagicIcon} className="size-5" strokeWidth={1.8} />
     </button>
   )
 }
@@ -126,18 +140,25 @@ function IconButton({
   label,
   onClick,
   badge,
+  tint,
 }: {
   icon: IconSvgElement
   label: string
   onClick: () => void
   badge: boolean
+  tint: number
 }) {
   return (
-    <button type="button" aria-label={label} title={label} onClick={onClick} className="icon-button relative">
-      <HugeiconsIcon icon={icon} className="size-[19px]" strokeWidth={1.8} />
-      {badge && <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-[#ff453a]" />}
-    </button>
+    <GlassButton aria-label={label} title={label} onClick={onClick} tint={tint} className="size-11 px-0">
+      <HugeiconsIcon icon={icon} className="size-5" strokeWidth={1.8} />
+      {badge && <span className="absolute top-2 right-2 size-2 rounded-full bg-[#ff453a]" />}
+    </GlassButton>
   )
+}
+
+/** A bar of glass (the composer, the key strip): put it first in a host marked `data-glass-host`. */
+function BarGlass() {
+  return <GlassLayer material="clear" tint={BAR_TINT} blur={BAR_BLUR} swell={false} pull={false} optics={BAR_OPTICS} />
 }
 
 /** Hold to talk: pointer down opens the utterance, pointer up sends it. */
@@ -171,19 +192,20 @@ function MicButton({
   )
 }
 
-function StopButton({ onStop }: { onStop: () => void }) {
+/** A round glass button beside the composer: the run stops on the press itself, not on the release. */
+function StopButton({ onStop, sizeClass, tint }: { onStop: () => void; sizeClass: string; tint: number }) {
   return (
-    <button
-      type="button"
+    <GlassButton
       aria-label="Durdur"
-      className="stop-button size-10"
+      tint={tint}
+      className={`${sizeClass} px-0`}
       onPointerDown={(e) => {
         e.preventDefault()
         onStop()
       }}
     >
-      <HugeiconsIcon icon={StopIcon} className="size-[18px]" strokeWidth={2} />
-    </button>
+      <HugeiconsIcon icon={StopIcon} className="size-5 text-[#ff453a]" strokeWidth={2} />
+    </GlassButton>
   )
 }
 
@@ -223,6 +245,9 @@ function SheetSection({ title, children }: { title: string; children: ReactNode 
 
 export function MobileApp() {
   const air = useAirtap({ mode: 'mobile', enableStream: true })
+  useEffect(() => {
+    setGlassTempo('quick')
+  }, [])
   const [theme, setTheme] = useState<Theme>(loadTheme)
   const [zoomScale, setZoomScale] = useState(1)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -566,9 +591,9 @@ export function MobileApp() {
 
   const topControls = (
     <>
-      <IconButton icon={themeIcon} label={themeLabel} onClick={toggleTheme} badge={false} />
-      <IconButton icon={zoomIcon} label={zoomLabel} onClick={toggleZoom} badge={false} />
-      <IconButton icon={Settings01Icon} label="Ayarlar" onClick={() => setSettingsOpen(true)} badge={!air.connected} />
+      <IconButton icon={themeIcon} label={themeLabel} onClick={toggleTheme} badge={false} tint={BUTTON_TINT[theme]} />
+      <IconButton icon={zoomIcon} label={zoomLabel} onClick={toggleZoom} badge={false} tint={BUTTON_TINT[theme]} />
+      <IconButton icon={Settings01Icon} label="Ayarlar" onClick={() => setSettingsOpen(true)} badge={!air.connected} tint={BUTTON_TINT[theme]} />
     </>
   )
 
@@ -586,8 +611,11 @@ export function MobileApp() {
     />
   )
 
+  // One strip of glass holds the chips: a glass per chip would be 47 of them, all drawn on the phone.
   const directKeys = directMode && (
-    <div data-touch-controls="" className="key-bar flex w-full max-w-[540px] gap-1.5 overflow-x-auto pb-1.5">
+    <div data-glass-host="" className="key-strip mb-2 w-full max-w-[540px] rounded-full p-1">
+      <BarGlass />
+      <div data-touch-controls="" className="key-bar flex gap-1 overflow-x-auto rounded-full">
       {MODIFIERS.map(({ mod, label }) => (
         <button
           key={mod}
@@ -609,11 +637,12 @@ export function MobileApp() {
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => sendKeysMod(k.keys)}
-          className="key-chip h-8 shrink-0 px-2.5 text-[12px] font-semibold"
+          className="key-chip h-8 shrink-0 px-3 text-[12px] font-semibold"
         >
           {k.label}
         </button>
       ))}
+      </div>
     </div>
   )
 
@@ -739,14 +768,20 @@ export function MobileApp() {
 
   return (
     <div className="mobile-root" data-theme={theme}>
+      <GlassStyles />
       <div ref={air.shellRef} className="mobile-shell flex flex-col justify-between">
         {isLandscape ? (
           <div className="relative z-10 grid h-dvh w-full grid-cols-[minmax(0,1fr)_52px] gap-2 py-2 pr-[max(8px,env(safe-area-inset-right))] pl-[max(10px,env(safe-area-inset-left))]">
             <main className="relative flex min-h-0 min-w-0 items-center justify-center">
               {canvasViewport}
               {landInputOpen && (
-                <form onSubmit={handleSubmit} className="composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1.5 pr-1.5 pl-4">
-                  {directMode && <div className="absolute right-0 bottom-14 left-0">{directKeys}</div>}
+                <form
+                  data-glass-host=""
+                  onSubmit={handleSubmit}
+                  className={`composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1 rounded-full pr-1.5 ${directMode ? 'pl-1' : 'pl-5'}`}
+                >
+                  <BarGlass />
+                  {directMode && <div className="absolute right-0 bottom-13 left-0">{directKeys}</div>}
                   {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
                   {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(true)}
                   <button type="submit" aria-label="Gönder" className="send-button size-9">
@@ -758,8 +793,8 @@ export function MobileApp() {
             <aside className="flex flex-col items-center justify-between py-1">
               <div className="flex flex-col items-center gap-2">{topControls}</div>
               <div className="flex flex-col items-center gap-2">
-                <IconButton icon={KeyboardIcon} label="Klavye" onClick={() => setLandInputOpen((v) => !v)} badge={false} />
-                {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} />}
+                <IconButton icon={KeyboardIcon} label="Klavye" onClick={() => setLandInputOpen((v) => !v)} badge={false} tint={BUTTON_TINT[theme]} />
+                {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} sizeClass="size-11" tint={BUTTON_TINT[theme]} />}
                 <div ref={air.voiceOrbRef} className={`voice-anchor voice-anchor-round ${air.listening ? 'is-listening' : ''}`}>
                   <span className="wave" />
                   <span className="wave" />
@@ -783,23 +818,30 @@ export function MobileApp() {
 
             <footer className="relative z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
               {directKeys}
-              <div ref={air.voiceOrbRef} className={`voice-anchor w-full max-w-[540px] ${air.listening ? 'is-listening' : ''}`}>
-                <span className="wave" />
-                <span className="wave" />
-                <span className="wave" />
-                <form onSubmit={handleSubmit} className="composer relative flex h-[52px] w-full items-center gap-1.5 pr-1.5 pl-4">
-                  {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
-                  {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(false)}
-                  {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} />}
-                  {(typingToMac || !hasText) && (
-                    <MicButton listening={air.listening} onPress={air.pressVoice} onRelease={air.releaseVoice} large={false} />
-                  )}
-                  {(typingToMac || hasText) && (
-                    <button type="submit" aria-label={typingToMac ? 'Return' : 'Gönder'} className="send-button size-10">
-                      <HugeiconsIcon icon={ArrowUp02Icon} className="size-[19px]" strokeWidth={2.2} />
-                    </button>
-                  )}
-                </form>
+              <div className="flex w-full max-w-[540px] items-center gap-2">
+                <div ref={air.voiceOrbRef} className={`voice-anchor min-w-0 flex-1 ${air.listening ? 'is-listening' : ''}`}>
+                  <span className="wave" />
+                  <span className="wave" />
+                  <span className="wave" />
+                  <form
+                    data-glass-host=""
+                    onSubmit={handleSubmit}
+                    className={`composer flex h-14 w-full items-center gap-1 rounded-full pr-2 ${directMode ? 'pl-2' : 'pl-5'}`}
+                  >
+                    <BarGlass />
+                    {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
+                    {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(false)}
+                    {(typingToMac || !hasText) && (
+                      <MicButton listening={air.listening} onPress={air.pressVoice} onRelease={air.releaseVoice} large={false} />
+                    )}
+                    {(typingToMac || hasText) && (
+                      <button type="submit" aria-label={typingToMac ? 'Return' : 'Gönder'} className={`send-button size-10 ${typingToMac ? 'is-return' : ''}`}>
+                        <HugeiconsIcon icon={ArrowUp02Icon} className="size-5" strokeWidth={2.2} />
+                      </button>
+                    )}
+                  </form>
+                </div>
+                {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} sizeClass="size-14" tint={BUTTON_TINT[theme]} />}
               </div>
             </footer>
           </>
