@@ -820,6 +820,28 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     [sendCtrl],
   )
 
+  // Direct control: the finger is the Mac's mouse; no model in between.
+  const sendPointer = useCallback(
+    (phase: 'press' | 'drag' | 'release', xNorm: number, yNorm: number, button: 'left' | 'right', clickState: number) => {
+      sendCtrl('pointer_direct', { phase, x_norm: xNorm, y_norm: yNorm, button, click_state: clickState })
+    },
+    [sendCtrl],
+  )
+
+  const sendScroll = useCallback(
+    (xNorm: number, yNorm: number, dx: number, dy: number) => {
+      sendCtrl('scroll_direct', { x_norm: xNorm, y_norm: yNorm, dx, dy })
+    },
+    [sendCtrl],
+  )
+
+  const sendDirectHotkey = useCallback(
+    (keys: string[]) => {
+      sendCtrl('hotkey_direct', { keys })
+    },
+    [sendCtrl],
+  )
+
   const clearSteps = useCallback(() => setSteps([]), [])
 
   const stopLivePcmVoice = useCallback(() => {
@@ -1014,6 +1036,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     sendCommand,
     sendDirectText,
     sendDirectKey,
+    sendDirectHotkey,
+    sendPointer,
+    sendScroll,
     previewTouch,
     clearTouch,
     triggerStop,

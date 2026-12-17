@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
 from airtap import __version__
 from airtap.config import AirtapConfig, get_lan_ip
@@ -48,6 +49,7 @@ from airtap.os.cdp import close_cdp_client
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.native_bridge import GlobalEscWatcher, NativeDaemonClient, NativeScreenStream, has_native_binary
 from airtap.os.perception import AXInspector, ScreenCapture
+from airtap.server.direct_input import DirectEvent, DirectInput, DirectInputError, DirectPointer, DirectScroll
 from airtap.server.tunnel import make_qr_svg
 
 logger = logging.getLogger("airtap.server")
@@ -122,6 +124,9 @@ class AirtapRuntime:
             daemon=self.daemon,
         )
 
+        self.direct_input: DirectInput | None = (
+            DirectInput(self.daemon, lambda: self.screen.screen_size, self._report_direct_error) if self.daemon else None
+        )
         self.control_clients: set[WebSocket] = set()
         self.stream_clients: set[WebSocket] = set()
         self._stream_inflight: dict[WebSocket, int] = {}
@@ -230,11 +235,25 @@ class AirtapRuntime:
             self._native_stream = None
         if self.transcriber:
             await self.transcriber.close()
+        if self.direct_input:
+            await self.direct_input.close()
         if self.daemon:
             await self.daemon.close()
         await self.decider.close()
         await self.planner.close()
         await close_cdp_client()
+
+    async def _report_direct_error(self, exc: DirectInputError) -> None:
+        await self.broadcast("assistant_say", {"text": f"Doğrudan kontrol: {exc}", "audio_b64": None})
+
+    async def submit_direct(self, event: DirectEvent) -> str | None:
+        """Queue one direct input event; returns why it was refused, or None."""
+        if self.direct_input is None:
+            return "Doğrudan kontrol için Mac yardımcı programı (airtap-mac) gerekiyor."
+        if self.executor.dry_run or self.inspector.demo_mode:
+            return "Prova modunda doğrudan kontrol kapalı."
+        self.direct_input.submit(event)
+        return None
 
     def _close_zombie_ws(self, ws: WebSocket, code: int = 1013) -> None:
         async def _closer() -> None:
@@ -827,6 +846,31 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                             await runtime.executor._run_single_step(s, None, asyncio.Event(), run_dry=dry)
 
                         runtime._spawn_bg(_do_type())
+
+                elif etype in ("pointer_direct", "scroll_direct"):
+                    try:
+                        direct: DirectEvent = (
+                            DirectPointer.model_validate(payload) if etype == "pointer_direct" else DirectScroll.model_validate(payload)
+                        )
+                    except ValidationError as exc:
+                        logger.warning("direct input rejected", extra={"type": etype, "errors": exc.errors()})
+                        continue
+                    refused = await runtime.submit_direct(direct)
+                    if refused is not None:
+                        await ws.send_text(WSEnvelope(type="assistant_say", payload={"text": refused, "audio_b64": None}).model_dump_json())
+
+                elif etype == "hotkey_direct":
+                    raw_keys = payload.get("keys")
+                    if isinstance(raw_keys, list) and 0 < len(raw_keys) <= 4:
+                        from airtap.models import MacroStep
+
+                        step = MacroStep(op="hotkey", keys=[str(k)[:12] for k in raw_keys], risk=0)
+                        run_dry = runtime.executor.dry_run or runtime.inspector.demo_mode
+
+                        async def _do_hotkey(s: MacroStep = step, dry: bool = run_dry) -> None:
+                            await runtime.executor._run_single_step(s, None, asyncio.Event(), run_dry=dry)
+
+                        runtime._spawn_bg(_do_hotkey())
 
                 elif etype == "key_direct":
                     key_name = str(payload.get("key", "")).strip()
