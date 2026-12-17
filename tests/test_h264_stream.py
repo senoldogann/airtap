@@ -19,7 +19,9 @@ from airtap.server.h264_stream import (
     CLOSE_BEHIND,
     CLOSE_STREAM_ENDED,
     CLOSE_UNSUPPORTED,
+    MIN_BITRATE,
     H264Client,
+    bitrate_after_run,
     ws_message,
 )
 
@@ -120,6 +122,21 @@ async def test_client_leaving_stops_the_encoder() -> None:
     assert code is None
     assert b"pong" in ws.sent
     assert source.stopped
+
+
+def test_bitrate_halves_each_time_a_client_falls_behind_and_stops_at_the_floor() -> None:
+    """A phone on a slow link fell behind again on every reconnect at the same 5 Mbit/s (2026-12-17)."""
+    rates = [5_000_000]
+    for _ in range(4):
+        rates.append(bitrate_after_run(rates[-1], 5_000_000, CLOSE_BEHIND, 3.0))
+    assert rates == [5_000_000, 2_500_000, 1_250_000, MIN_BITRATE, MIN_BITRATE]
+
+
+def test_bitrate_comes_back_after_a_clean_minute_up_to_the_configured_cap() -> None:
+    assert bitrate_after_run(1_250_000, 5_000_000, None, 61.0) == 2_500_000
+    assert bitrate_after_run(2_500_000, 5_000_000, CLOSE_STREAM_ENDED, 120.0) == 5_000_000
+    assert bitrate_after_run(5_000_000, 5_000_000, None, 600.0) == 5_000_000
+    assert bitrate_after_run(1_250_000, 5_000_000, None, 20.0) == 1_250_000
 
 
 def test_demo_server_refuses_h264_and_keeps_jpeg(tmp_path: Path) -> None:

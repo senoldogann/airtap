@@ -119,9 +119,13 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   while the phone is in use.
 - The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002): one `stream-h264`
   daemon process per client, every access unit decoded in order (never drop one), a client that falls
-  behind is closed (4408) and reconnects on a keyframe. The process's kind-2 JPEGs keep the planner's
+  behind is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s; a clean minute
+  doubles it back). The process's kind-2 JPEGs keep the planner's
   frame cache fresh. The demo refuses it (4415) and the page streams JPEG; the iOS app and desktop page
   stay on JPEG.
+- Refused websockets are accepted, then closed (4401/4403): a close before the handshake reaches the
+  browser as 1006 and the page retries forever. A Home Screen web app on iOS has storage of its own, so
+  the manifest's `start_url` carries the valid token and a page with no token asks for the pasted link.
 - The daemon walks only what is inside the focused window (off-window subtrees are skipped) and keeps
   up to 150 visible controls; every prompt shows a goal-ranked 40 of them (`airtap/engine/ui_select.py`).
 - `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so

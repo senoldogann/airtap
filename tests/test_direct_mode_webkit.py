@@ -381,6 +381,26 @@ def test_demo_server_refuses_h264_and_the_phone_streams_jpeg(server_url: str) ->
         browser.close()
 
 
+def test_home_screen_app_without_a_token_pairs_from_a_pasted_link(server_url: str) -> None:
+    """A Home Screen app has storage of its own: with no token it asks for the link, then streams."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.goto(server_url.split("?", 1)[0])
+        page.wait_for_selector(".pair-form", timeout=20000)
+        page.fill(".pair-input", "not a link")
+        page.click(".pair-submit")
+        page.wait_for_selector(".pair-form >> text=Bu link bir bağlantı linki değil.")
+        page.fill(".pair-input", server_url)
+        page.click(".pair-submit")
+        page.wait_for_selector(STREAM_READY, timeout=20000)
+        assert page.locator(".pair-form").count() == 0
+        assert "token=" not in page.url
+        browser.close()
+
+
 _EDGES_JS = """(edge) => {
     const s = document.querySelector('.stage')
     s.scrollLeft = edge
