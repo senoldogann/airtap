@@ -81,11 +81,7 @@ def _has_secure_text_field(snap: DesktopSnapshot) -> bool:
     return any(el.role == "AXSecureTextField" for el in snap.elements)
 
 
-def approval_screenshot_for_snapshot(snap: DesktopSnapshot) -> tuple[str | None, str]:
-    """Return the step screenshot for lock-screen approval unless a secure text field is visible."""
-    if _has_secure_text_field(snap) or not snap.frame_webp_b64:
-        return None, "image/jpeg"
-    return snap.frame_webp_b64, snap.frame_mime
+_JPEG = "image/jpeg"
 
 
 @dataclass
@@ -1132,6 +1128,36 @@ class SpeculativeExecutor:
 
         return False, "Aborted during expect wait", latest
 
+    async def _approval_screenshot(self, snap: DesktopSnapshot) -> tuple[str | None, str]:
+        """The screen as it is at the approval, for the phone; none while a secure text field is on screen.
+
+        The step's ``snap`` can be several steps old (it is refreshed only before ``click_ax``) and its
+        planner frame shows the screen before the plan ran, so neither decides: fresh AX snapshots taken
+        just before and just after the capture do, and a secure field in either drops the picture. The
+        approval itself never waits on the picture: a failed capture is logged and the request goes out
+        without one.
+        """
+        if self.daemon is None:
+            return None, _JPEG
+        size = (snap.screen_w, snap.screen_h)
+        before = await self.inspector.snapshot_async(size, daemon=self.daemon, allow_ocr=False)
+        if _has_secure_text_field(before):
+            return None, _JPEG
+        try:
+            shot = await self.daemon.screenshot(max_width=640, quality=55)
+        except (TimeoutError, RuntimeError, EOFError, OSError) as exc:
+            logger.warning("Approval screenshot capture failed", extra={"error": repr(exc)})
+            return None, _JPEG
+        raw_b64 = shot.get("b64") or shot.get("jpeg_b64")
+        if not shot.get("ok") or not isinstance(raw_b64, str) or not raw_b64:
+            logger.warning("Approval screenshot capture failed", extra={"error": str(shot.get("error"))})
+            return None, _JPEG
+        after = await self.inspector.snapshot_async(size, daemon=self.daemon, allow_ocr=False)
+        if _has_secure_text_field(after):
+            return None, _JPEG
+        raw_mime = shot.get("mime")
+        return raw_b64, raw_mime if isinstance(raw_mime, str) and raw_mime else _JPEG
+
     async def execute_plan(
         self,
         plan: MacroPlan,
@@ -1207,17 +1233,7 @@ class SpeculativeExecutor:
                 snippet = step.command or safe_text or real_title
                 if on_step:
                     await on_step(step, "paused", f"Approval required: {risk_reason}", 0)
-                shot_b64, shot_mime = approval_screenshot_for_snapshot(snap)
-                if shot_b64 is None and not _has_secure_text_field(snap) and not run_dry and self.daemon is not None:
-                    try:
-                        shot = await self.daemon.screenshot(max_width=640, quality=55)
-                        raw_b64 = shot.get("b64") or shot.get("jpeg_b64")
-                        if isinstance(raw_b64, str) and raw_b64:
-                            shot_b64 = raw_b64
-                            raw_mime = shot.get("mime")
-                            shot_mime = raw_mime if isinstance(raw_mime, str) and raw_mime else "image/jpeg"
-                    except Exception as exc:
-                        logger.warning("Approval screenshot capture failed: %s", exc)
+                shot_b64, shot_mime = (None, _JPEG) if run_dry else await self._approval_screenshot(snap)
                 req = ApprovalRequest(
                     plan_id=plan.plan_id,
                     step_id=step.id,

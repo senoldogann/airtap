@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from airtap.config import AirtapConfig
 from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep
-from airtap.os.executor import SpeculativeExecutor, approval_screenshot_for_snapshot
+from airtap.os.executor import SpeculativeExecutor
 from airtap.os.native_bridge import NativeDaemonClient
 from airtap.os.perception import AXInspector
 from airtap.server.app import AirtapRuntime, create_app
@@ -26,42 +26,6 @@ def _make_snapshot(frame_b64: str | None, frame_mime: str, elements: list[AXNode
         frame_webp_b64=frame_b64,
         frame_mime=frame_mime,
     )
-
-
-def test_approval_screenshot_for_snapshot_attaches_frame_normally() -> None:
-    snap = _make_snapshot(
-        "ZmFrZS1qcGVnLWJ5dGVz",
-        "image/jpeg",
-        [AXNode(id="e1", role="AXButton", title="Delete", x=10, y=10, w=80, h=30)],
-    )
-    b64, mime = approval_screenshot_for_snapshot(snap)
-    assert b64 == "ZmFrZS1qcGVnLWJ5dGVz"
-    assert mime == "image/jpeg"
-
-
-def test_approval_screenshot_for_snapshot_omits_when_secure_field_present() -> None:
-    snap = _make_snapshot(
-        "c2VjcmV0LWZyYW1l",
-        "image/webp",
-        [
-            AXNode(id="e1", role="AXButton", title="Sign In", x=10, y=10, w=80, h=30),
-            AXNode(id="e2", role="AXSecureTextField", title="Password", x=10, y=50, w=180, h=28),
-        ],
-    )
-    b64, mime = approval_screenshot_for_snapshot(snap)
-    assert b64 is None
-    assert mime == "image/jpeg"
-
-
-def test_approval_screenshot_for_snapshot_omits_when_frame_absent() -> None:
-    snap = _make_snapshot(
-        None,
-        "image/webp",
-        [AXNode(id="e1", role="AXButton", title="OK", x=10, y=10, w=80, h=30)],
-    )
-    b64, mime = approval_screenshot_for_snapshot(snap)
-    assert b64 is None
-    assert mime == "image/jpeg"
 
 
 def test_approval_request_serialization_with_and_without_screenshot() -> None:
@@ -112,16 +76,32 @@ class _StubDaemon:
         return self._response or {}
 
 
-@pytest.mark.asyncio
-async def test_executor_captures_daemon_screenshot_when_snapshot_has_no_frame() -> None:
-    daemon = _StubDaemon({"ok": True, "b64": "ZGFlbW9uLXNob3Q=", "mime": "image/jpeg"}, None)
-    executor = SpeculativeExecutor(
-        AXInspector(demo_mode=False),
-        dry_run=False,
-        yolo_mode=False,
-        daemon=cast(NativeDaemonClient, daemon),
-    )
-    snap = _make_snapshot(None, "image/webp", [AXNode(id="e1", role="AXButton", title="Run", x=0, y=0, w=50, h=20)])
+class _StubInspector(AXInspector):
+    """Answers each fresh snapshot with the next one queued: what the screen shows at the approval."""
+
+    def __init__(self, fresh: list[DesktopSnapshot]) -> None:
+        super().__init__(demo_mode=False)
+        self.fresh = list(fresh)
+        self.calls = 0
+
+    async def snapshot_async(
+        self,
+        screen_size: tuple[int, int] | None = None,
+        *,
+        daemon: NativeDaemonClient | None = None,
+        allow_ocr: bool = False,
+    ) -> DesktopSnapshot:
+        self.calls += 1
+        return self.fresh.pop(0)
+
+
+_BUTTON = AXNode(id="e1", role="AXButton", title="Run", x=0, y=0, w=50, h=20)
+_PASSWORD = AXNode(id="e2", role="AXSecureTextField", title="Password", x=0, y=40, w=120, h=24)
+
+
+async def _approval_for(inspector: _StubInspector, daemon: _StubDaemon, planned: DesktopSnapshot) -> ApprovalRequest:
+    """Runs a one-step risky plan from the planner's snapshot `planned`, denies it, returns the request sent."""
+    executor = SpeculativeExecutor(inspector, dry_run=False, yolo_mode=False, daemon=cast(NativeDaemonClient, daemon))
     plan = MacroPlan(goal="run rm", steps=[MacroStep(op="shell", command="rm -rf /tmp/airtap_test_c9", risk=2)])
     captured: list[ApprovalRequest] = []
 
@@ -129,64 +109,49 @@ async def test_executor_captures_daemon_screenshot_when_snapshot_has_no_frame() 
         captured.append(req)
         return False
 
-    res = await executor.execute_plan(plan, snap, abort_event=asyncio.Event(), on_approval=deny_and_capture)
+    res = await executor.execute_plan(plan, planned, abort_event=asyncio.Event(), on_approval=deny_and_capture)
     assert res.denied_by_user is True
-    assert daemon.screenshot_calls == [(640, 55)]
     assert len(captured) == 1
-    assert captured[0].screenshot_b64 == "ZGFlbW9uLXNob3Q="
-    assert captured[0].screenshot_mime == "image/jpeg"
+    return captured[0]
 
 
 @pytest.mark.asyncio
-async def test_executor_never_captures_screenshot_when_secure_field_present() -> None:
+async def test_approval_shows_the_screen_now_not_the_planners_old_frame() -> None:
+    daemon = _StubDaemon({"ok": True, "b64": "ZnJlc2gtc2hvdA==", "mime": "image/jpeg"}, None)
+    inspector = _StubInspector([_make_snapshot(None, "image/webp", [_BUTTON]), _make_snapshot(None, "image/webp", [_BUTTON])])
+    planned = _make_snapshot("b2xkLXBsYW5uZXItZnJhbWU=", "image/webp", [_BUTTON])
+    req = await _approval_for(inspector, daemon, planned)
+    assert daemon.screenshot_calls == [(640, 55)]
+    assert req.screenshot_b64 == "ZnJlc2gtc2hvdA=="
+    assert req.screenshot_mime == "image/jpeg"
+
+
+@pytest.mark.asyncio
+async def test_no_screenshot_when_a_secure_field_appeared_after_the_plan() -> None:
+    """The planner saw no password field; one is on screen at the approval: nothing is captured."""
     daemon = _StubDaemon({"ok": True, "b64": "c2hvdWxkLW5vdC1sZWFr", "mime": "image/jpeg"}, None)
-    executor = SpeculativeExecutor(
-        AXInspector(demo_mode=False),
-        dry_run=False,
-        yolo_mode=False,
-        daemon=cast(NativeDaemonClient, daemon),
-    )
-    snap = _make_snapshot(
-        None,
-        "image/webp",
-        [AXNode(id="e1", role="AXSecureTextField", title="Password", x=0, y=0, w=120, h=24)],
-    )
-    plan = MacroPlan(goal="run rm", steps=[MacroStep(op="shell", command="rm -rf /tmp/airtap_test_c9", risk=2)])
-    captured: list[ApprovalRequest] = []
-
-    async def deny_and_capture(req: ApprovalRequest) -> bool:
-        captured.append(req)
-        return False
-
-    res = await executor.execute_plan(plan, snap, abort_event=asyncio.Event(), on_approval=deny_and_capture)
-    assert res.denied_by_user is True
+    inspector = _StubInspector([_make_snapshot(None, "image/webp", [_BUTTON, _PASSWORD])])
+    req = await _approval_for(inspector, daemon, _make_snapshot(None, "image/webp", [_BUTTON]))
     assert daemon.screenshot_calls == []
-    assert len(captured) == 1
-    assert captured[0].screenshot_b64 is None
+    assert req.screenshot_b64 is None
 
 
 @pytest.mark.asyncio
-async def test_executor_handles_daemon_screenshot_error_without_crashing() -> None:
-    daemon = _StubDaemon(None, RuntimeError("daemon screenshot timeout"))
-    executor = SpeculativeExecutor(
-        AXInspector(demo_mode=False),
-        dry_run=False,
-        yolo_mode=False,
-        daemon=cast(NativeDaemonClient, daemon),
-    )
-    snap = _make_snapshot(None, "image/webp", [])
-    plan = MacroPlan(goal="run rm", steps=[MacroStep(op="shell", command="rm -rf /tmp/airtap_test_c9", risk=2)])
-    captured: list[ApprovalRequest] = []
-
-    async def deny_and_capture(req: ApprovalRequest) -> bool:
-        captured.append(req)
-        return False
-
-    res = await executor.execute_plan(plan, snap, abort_event=asyncio.Event(), on_approval=deny_and_capture)
-    assert res.denied_by_user is True
+async def test_screenshot_dropped_when_a_secure_field_appears_during_the_capture() -> None:
+    daemon = _StubDaemon({"ok": True, "b64": "c2hvdWxkLW5vdC1sZWFr", "mime": "image/jpeg"}, None)
+    inspector = _StubInspector([_make_snapshot(None, "image/webp", [_BUTTON]), _make_snapshot(None, "image/webp", [_BUTTON, _PASSWORD])])
+    req = await _approval_for(inspector, daemon, _make_snapshot(None, "image/webp", [_BUTTON]))
     assert daemon.screenshot_calls == [(640, 55)]
-    assert len(captured) == 1
-    assert captured[0].screenshot_b64 is None
+    assert req.screenshot_b64 is None
+
+
+@pytest.mark.asyncio
+async def test_approval_goes_out_without_a_picture_when_the_capture_fails() -> None:
+    daemon = _StubDaemon(None, TimeoutError("daemon screenshot timeout"))
+    inspector = _StubInspector([_make_snapshot(None, "image/webp", [_BUTTON])])
+    req = await _approval_for(inspector, daemon, _make_snapshot(None, "image/webp", [_BUTTON]))
+    assert daemon.screenshot_calls == [(640, 55)]
+    assert req.screenshot_b64 is None
 
 
 def test_post_api_approvals_auth_approve_deny_and_404(tmp_path: Path) -> None:
