@@ -81,5 +81,8 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - The `main` ruleset is owner-only: the owner runs `scripts/protect-main.sh`; agents never write
   rulesets. CI's required check is the job named `ci` (GitHub Actions app id 15368): renaming the
   job breaks merging.
-- CI runs on the `xcode-27` runner to match the local Xcode 27. Never add a self-hosted runner: fork
-  PRs would run on the Mac that holds Screen Recording and Accessibility rights.
+- GitHub CI stays off macOS runners: the account's macOS slots are shared with other projects
+  (Dot, Max). The required `ci` job runs on Linux; Swift and iOS builds run in local CI and in the
+  manual `swift` job. Keep the Python suite Linux-safe: gate only OS calls on `platform.system()`,
+  never an injected daemon. Never add a self-hosted runner: fork PRs would run on the Mac that holds
+  Screen Recording and Accessibility rights.
