@@ -1,8 +1,9 @@
 """Hardened Local Speculative Executor with daemon RPC, strict fingerprints, TOCTOU guard, and process-group STOP."""
 
-# pyright: reportAttributeAccessIssue=false
+# pyright: reportAttributeAccessIssue=false, reportMissingImports=false
 # Reason: pyobjc (Quartz, ApplicationServices, AppKit) ships no type stubs, so every
-# attribute of those modules is unknown to the checker. Only this file's fallback path uses them.
+# attribute of those modules is unknown to the checker, and it is macOS-only, so the Linux CI
+# gate checks this file without it installed. Only this file's lazy imports use them.
 
 from __future__ import annotations
 
