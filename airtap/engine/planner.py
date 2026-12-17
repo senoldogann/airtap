@@ -71,7 +71,7 @@ def _normalize_goal_key(goal: str, app: str) -> str:
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
-    """Decode the first valid JSON object from arbitrary LLM text using raw_decode."""
+    """Decode the outermost valid JSON object containing 'steps' from arbitrary LLM text."""
     text = raw.strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
@@ -82,13 +82,13 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
     while idx != -1:
         try:
             obj, _end = decoder.raw_decode(text, idx)
-            if isinstance(obj, dict):
+            if isinstance(obj, dict) and "steps" in obj:
                 return obj
         except json.JSONDecodeError:
             pass
         idx = text.find("{", idx + 1)
 
-    raise _SchemaParseError("Model response did not contain a valid JSON object")
+    raise _SchemaParseError("Model response did not contain a valid JSON object with 'steps'")
 
 
 def _model_supports_vision(spec: str) -> bool:
@@ -344,6 +344,8 @@ class MacroPlanner:
         choices = data.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             raise PlannerError("Provider returned empty choices")
+        if choices[0].get("finish_reason") == "length":
+            raise _SchemaParseError("Provider response truncated (finish_reason=length)")
         content = choices[0].get("message", {}).get("content")
         if not isinstance(content, str) or not content.strip():
             raise PlannerError("Provider returned empty/non-text content")
@@ -390,11 +392,14 @@ class MacroPlanner:
         if not candidates or not isinstance(candidates[0], dict):
             raise PlannerError("Gemini returned no candidates")
         cand = candidates[0]
+        finish_reason = cand.get("finishReason")
+        if finish_reason == "MAX_TOKENS":
+            raise _SchemaParseError("Gemini response truncated (finishReason=MAX_TOKENS)")
         content_parts = cand.get("content", {}).get("parts") or []
         text_chunks = [p["text"] for p in content_parts if isinstance(p, dict) and isinstance(p.get("text"), str) and not p.get("thought")]
         raw_text = "".join(text_chunks).strip()
         if not raw_text:
-            raise PlannerError(f"Gemini returned empty text (finishReason={cand.get('finishReason')})")
+            raise PlannerError(f"Gemini returned empty text (finishReason={finish_reason})")
 
         usage = data.get("usageMetadata", {})
         prompt_tokens = int(usage.get("promptTokenCount", 0))
@@ -440,7 +445,9 @@ class MacroPlanner:
 
     @staticmethod
     def _validate_steps(parsed: dict[str, Any]) -> list[MacroStep]:
-        raw_steps = parsed.get("steps", [])
+        if "steps" not in parsed:
+            raise _SchemaParseError("Planner JSON missing 'steps' field")
+        raw_steps = parsed["steps"]
         if not isinstance(raw_steps, list):
             raise _SchemaParseError("Planner JSON 'steps' field is not a list")
         try:
