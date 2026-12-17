@@ -77,6 +77,17 @@ ApprovalCallback = Callable[[ApprovalRequest], Awaitable[bool]]
 CursorSink = Callable[[AgentCursorEvent], None]
 
 
+def _has_secure_text_field(snap: DesktopSnapshot) -> bool:
+    return any(el.role == "AXSecureTextField" for el in snap.elements)
+
+
+def approval_screenshot_for_snapshot(snap: DesktopSnapshot) -> tuple[str | None, str]:
+    """Return the step screenshot for lock-screen approval unless a secure text field is visible."""
+    if _has_secure_text_field(snap) or not snap.frame_webp_b64:
+        return None, "image/jpeg"
+    return snap.frame_webp_b64, snap.frame_mime
+
+
 @dataclass
 class ExecutionResult:
     completed_steps: int
@@ -1196,6 +1207,17 @@ class SpeculativeExecutor:
                 snippet = step.command or safe_text or real_title
                 if on_step:
                     await on_step(step, "paused", f"Approval required: {risk_reason}", 0)
+                shot_b64, shot_mime = approval_screenshot_for_snapshot(snap)
+                if shot_b64 is None and not _has_secure_text_field(snap) and not run_dry and self.daemon is not None:
+                    try:
+                        shot = await self.daemon.screenshot(max_width=640, quality=55)
+                        raw_b64 = shot.get("b64") or shot.get("jpeg_b64")
+                        if isinstance(raw_b64, str) and raw_b64:
+                            shot_b64 = raw_b64
+                            raw_mime = shot.get("mime")
+                            shot_mime = raw_mime if isinstance(raw_mime, str) and raw_mime else "image/jpeg"
+                    except Exception as exc:
+                        logger.warning("Approval screenshot capture failed: %s", exc)
                 req = ApprovalRequest(
                     plan_id=plan.plan_id,
                     step_id=step.id,
@@ -1203,6 +1225,8 @@ class SpeculativeExecutor:
                     detail=f"{risk_reason} ({str(snippet)[:80]})",
                     risk=2,
                     op=step.op,
+                    screenshot_b64=shot_b64,
+                    screenshot_mime=shot_mime,
                 )
                 approved = False
                 if on_approval is not None:

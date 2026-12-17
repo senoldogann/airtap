@@ -21,7 +21,7 @@ from urllib.parse import quote, urlparse
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from airtap import __version__
 from airtap.config import AirtapConfig, get_lan_ip
@@ -666,6 +666,19 @@ class AirtapRuntime:
         }
 
 
+class ApprovalDecisionBody(BaseModel):
+    approved: bool
+
+
+def _extract_request_token(request: Request, query_token: str | None) -> str | None:
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        bearer = auth_header[7:].strip()
+        if bearer:
+            return bearer
+    return query_token
+
+
 def create_app(runtime: AirtapRuntime) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -749,6 +762,19 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         runtime.trigger_stop()
         runtime._spawn_bg(runtime.broadcast("assistant_say", {"text": "Durduruldu.", "audio_b64": None}))
         return JSONResponse({"ok": True})
+
+    @app.post("/api/approvals/{approval_id}")
+    async def api_resolve_approval(
+        approval_id: str,
+        body: ApprovalDecisionBody,
+        request: Request,
+        token: str | None = Query(default=None),
+    ) -> JSONResponse:
+        if not runtime.verify_token(_extract_request_token(request, token)):
+            raise HTTPException(status_code=401, detail="Invalid token")
+        if not runtime.resolve_approval(approval_id, body.approved):
+            raise HTTPException(status_code=404, detail="Approval not found or already resolved")
+        return JSONResponse({"ok": True, "approval_id": approval_id, "approved": body.approved})
 
     @app.websocket("/ws/stream")
     async def ws_stream(

@@ -42,6 +42,8 @@ struct ApprovalItem: Identifiable, Equatable {
     let title: String
     let detail: String
     let timeoutS: Int
+    let screenshotB64: String?
+    let screenshotMime: String
 }
 
 // MARK: - Airtap Native WebSocket Client
@@ -122,6 +124,14 @@ final class AirtapClient: ObservableObject {
         if let saved = UserDefaults.standard.string(forKey: Self.savedURLKey), !saved.isEmpty {
             _ = pair(with: saved, autoConnect: false)
         }
+        ApprovalNotifier.shared.register()
+        ApprovalNotifier.shared.onDecisionSent = { [weak self] approvalId, _ in
+            Task { @MainActor [weak self] in
+                if self?.approval?.approvalId == approvalId {
+                    self?.clearApproval()
+                }
+            }
+        }
         startNetworkMonitor()
     }
 
@@ -170,6 +180,7 @@ final class AirtapClient: ObservableObject {
         self.isPaired = true
         self.authError = false
         UserDefaults.standard.set(trimmed, forKey: Self.savedURLKey)
+        ApprovalNotifier.shared.configure(baseURL: cleanBase, token: tokenVal)
 
         if autoConnect {
             reconnectAll(force: true)
@@ -180,6 +191,7 @@ final class AirtapClient: ObservableObject {
     func unpair() {
         disconnectAll()
         UserDefaults.standard.removeObject(forKey: Self.savedURLKey)
+        ApprovalNotifier.shared.clearConfiguration()
         baseURL = nil
         token = ""
         pairingURLString = ""
@@ -411,6 +423,9 @@ final class AirtapClient: ObservableObject {
             flashRibbon(detail, persist: runActive || st == "paused")
         case "approval_required":
             setApprovalFromDict(p)
+            if let item = approval {
+                ApprovalNotifier.shared.scheduleApprovalNotification(for: item)
+            }
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         case "assistant_interrupted":
             onAssistantInterrupted?()
@@ -684,7 +699,9 @@ final class AirtapClient: ObservableObject {
             approvalId: (p["approval_id"] as? String) ?? "",
             title: (p["title"] as? String) ?? "Kritik Aksiyon",
             detail: (p["detail"] as? String) ?? "",
-            timeoutS: (p["timeout_s"] as? Int) ?? 45
+            timeoutS: (p["timeout_s"] as? Int) ?? 45,
+            screenshotB64: p["screenshot_b64"] as? String,
+            screenshotMime: (p["screenshot_mime"] as? String) ?? "image/jpeg"
         )
         approval = item
         approvalRemain = max(1, item.timeoutS)
@@ -698,6 +715,9 @@ final class AirtapClient: ObservableObject {
     }
 
     private func clearApproval() {
+        if let approvalId = approval?.approvalId, !approvalId.isEmpty {
+            ApprovalNotifier.shared.cancelApprovalNotification(approvalId: approvalId)
+        }
         approval = nil
         approvalTimer?.invalidate()
         approvalTimer = nil
