@@ -603,7 +603,11 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             dry_run_done: 'Dry-Run Tamamlandı',
             completed: 'Tamamlandı',
           }
-          showRibbon(`${labels[status] || status} · ${ms}ms${suffix}`, status === 'failed')
+          const resultLabel = labels[status] || status
+          showRibbon(`${resultLabel} · ${ms}ms${suffix}`, status === 'failed')
+          if (options.mode === 'mobile' && (status !== 'completed' || !window.speechSynthesis?.speaking)) {
+            speakOnDevice(resultLabel, ttsEnabledRef.current)
+          }
           setPinnedTouch(null)
         }
       }
