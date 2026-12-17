@@ -89,6 +89,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   up to 150 visible controls; every prompt shows a goal-ranked 40 of them (`airtap/engine/ui_select.py`).
 - `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so
   `ax_changed` sees page-text changes; focus clicks and caret keys never expect a change.
+- Voice is push-to-talk (`airtap/engine/transcribe.py`, decision 0001): the Live transcription model
+  ends a turn with `generationComplete`, never `turnComplete`; it needs `languageCodes` (without
+  them Turkish is misheard) and closes idle sessions after ~60 s, which the transcriber survives by
+  replaying the utterance on a fresh session. Nothing is spoken back and no frame goes to Gemini.
 - Browsers ignore input posted to a background process (`postToPid`); injected events must go to
   the HID tap.
 - Shell edits through heredoc/sed can be blocked by the local guard hook; write scripts to a file

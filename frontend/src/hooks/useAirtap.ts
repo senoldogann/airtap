@@ -907,6 +907,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           })
           micStreamRef.current = stream
+          // Opens the utterance on the Mac; the next tap (audio_end) sends it.
+          sendCtrl('voice_start')
           micCtxRef.current = preCtx
           if (preCtx.state === 'suspended') await preCtx.resume()
           const blobUrl = URL.createObjectURL(new Blob([PCM_WORKLET_CODE], { type: 'application/javascript' }))
@@ -931,7 +933,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             const nowMs = performance.now()
             if (first) {
               first = false
-              showRibbon('Dinliyorum — konuşabilirsin', false)
+              showRibbon('Dinliyorum — bitirince mikrofona tekrar dokun', true)
             }
 
             // Always stream continuous PCM so Gemini's server-side VAD never gets chopped mid-sentence

@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
-import io
 import logging
 import secrets
 import socket
 import time
 from collections import deque
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -19,15 +19,22 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
 
 from airtap import __version__
 from airtap.config import AirtapConfig, get_lan_ip
 from airtap.engine.decision import DecisionGate
 from airtap.engine.imagegen import GEMINI_IMAGE_MODEL, GeminiImageClient
-from airtap.engine.live import GeminiLiveBridge
 from airtap.engine.orchestrator import AgentOrchestrator
 from airtap.engine.planner import MacroPlanner
+from airtap.engine.transcribe import (
+    MIN_UTTERANCE_MS,
+    SAMPLE_RATE,
+    TRANSCRIBE_LANGUAGES,
+    LiveTranscriber,
+    TranscribeError,
+    pcm_b64_ms,
+    websocket_connector,
+)
 from airtap.models import AgentCursorEvent, ApprovalRequest, TouchPoint, WSEnvelope, now_ms
 from airtap.os.cdp import close_cdp_client
 from airtap.os.executor import SpeculativeExecutor
@@ -40,6 +47,19 @@ logger = logging.getLogger("airtap.server")
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 UI_DIST_DIR = UI_DIR / "dist"
 _TOUCH_TTL_MS = 10_000
+_BUSY_TEXT = "Önceki görev hâlâ çalışıyor. İptal etmek için STOP'a bas."
+# A held button longer than this is a stuck client, not speech.
+_MAX_UTTERANCE_MS = 60_000
+
+
+@dataclass
+class VoiceUtterance:
+    """One press-and-hold: its phone, and its audio in arrival order (None = released)."""
+
+    owner: WebSocket
+    chunks: asyncio.Queue[str | None]
+    audio_ms: float
+    abandoned: bool
 
 
 class AirtapRuntime:
@@ -95,14 +115,19 @@ class AirtapRuntime:
         self._stream_task: asyncio.Task[None] | None = None
         self._native_stream: NativeScreenStream | None = None
         self._esc_watcher: GlobalEscWatcher | None = None
-        self._live_bridge: GeminiLiveBridge | None = None
-        self._live_lock = asyncio.Lock()
-        self._live_cooldown_until: float = 0.0
-        self._last_live_frame_ts: float = 0.0
-        self._last_mic_ts: float = 0.0
-        self._mic_owner_ws: WebSocket | None = None
-        self._audio_queues: dict[WebSocket, asyncio.Queue[tuple[str, dict[str, Any], float]]] = {}
-        self._audio_workers: dict[WebSocket, asyncio.Task[None]] = {}
+        self.transcriber: LiveTranscriber | None = (
+            LiveTranscriber(
+                config.transcribe_model,
+                TRANSCRIBE_LANGUAGES,
+                websocket_connector(config.gemini_api_key),
+                MIN_UTTERANCE_MS,
+            )
+            if (config.gemini_api_key and config.live_voice_available)
+            else None
+        )
+        # The utterance being recorded (button held). Cleared on release, so the next press can
+        # start while the previous transcript is still being finalized.
+        self._utterance: VoiceUtterance | None = None
         self._overlay_note: str = ""
         # Bounded: a slow phone link drops the oldest cursor moves instead of lagging behind.
         self._cursor_queue: deque[AgentCursorEvent] = deque(maxlen=16)
@@ -170,12 +195,11 @@ class AirtapRuntime:
         if self._stream_task and not self._stream_task.done():
             self._stream_task.cancel()
             all_tasks.append(self._stream_task)
-        for t in list(self._active_tasks) + list(self._bg_tasks) + list(self._audio_workers.values()):
+        for t in list(self._active_tasks) + list(self._bg_tasks):
             if not t.done():
                 t.cancel()
                 all_tasks.append(t)
-        self._audio_workers.clear()
-        self._audio_queues.clear()
+        self._utterance = None
         if all_tasks:
             await asyncio.gather(*all_tasks, return_exceptions=True)
 
@@ -185,9 +209,8 @@ class AirtapRuntime:
         if self._native_stream:
             await self._native_stream.stop()
             self._native_stream = None
-        if self._live_bridge:
-            await self._live_bridge.close()
-            self._live_bridge = None
+        if self.transcriber:
+            await self.transcriber.close()
         if self.daemon:
             await self.daemon.close()
         await self.decider.close()
@@ -201,64 +224,30 @@ class AirtapRuntime:
 
         self._spawn_bg(_closer())
 
-    async def broadcast(
-        self,
-        event_type: str,
-        payload: dict[str, Any],
-        *,
-        audio_only_ws: WebSocket | None = None,
-    ) -> None:
+    async def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
         # Keep global order: cursor moves queued before this event go out first, so e.g.
         # run_finished never overtakes the last click ripple.
         if event_type != "agent_cursor" and self._cursor_queue:
             await self._drain_cursor_queue()
-        # Notify Gemini Live when a run completes or needs approval so voice speaks naturally
-        if self._live_bridge and self._live_bridge.connected:
-            if event_type == "approval_required":
-                self._spawn_bg(
-                    self._live_bridge.send_run_status(f"Approval needed on phone for: {payload.get('title', 'sensitive action')}")
-                )
-            elif event_type == "run_finished":
-                st = payload.get("status", "completed")
-                err = payload.get("error")
-                msg = f"Action failed: {err}" if err else f"Action finished ({st} in {payload.get('total_ms', 0)}ms)."
-                self._spawn_bg(self._live_bridge.send_run_status(msg))
+        await self._send_to(list(self.control_clients), WSEnvelope(type=event_type, payload=payload).model_dump_json())
 
-        clients = list(self.control_clients)
-        if not clients:
+    async def tell(self, ws: WebSocket, event_type: str, payload: dict[str, Any]) -> None:
+        """Send one event to one control client (e.g. the phone that is talking)."""
+        await self._send_to([ws], WSEnvelope(type=event_type, payload=payload).model_dump_json())
+
+    async def _send_to(self, targets: list[WebSocket], message: str) -> None:
+        if not targets:
             return
-
-        has_audio = event_type == "assistant_say" and bool(payload.get("audio_b64"))
-        full_env = WSEnvelope(type=event_type, payload=payload).model_dump_json()
-        text_only_env: str | None = None
-        if has_audio and audio_only_ws is not None:
-            stripped = dict(payload)
-            stripped["audio_b64"] = None
-            text_only_env = WSEnvelope(type=event_type, payload=stripped).model_dump_json()
-
-        send_targets: list[tuple[WebSocket, str]] = []
-        for ws in clients:
-            if has_audio and audio_only_ws is not None and ws is not audio_only_ws:
-                # Desktop/HUD receives text captions without replaying phone voice audio on Mac speakers
-                if payload.get("text"):
-                    assert text_only_env is not None
-                    send_targets.append((ws, text_only_env))
-            else:
-                send_targets.append((ws, full_env))
-
-        if not send_targets:
-            return
-
         results = await asyncio.gather(
-            *(asyncio.wait_for(ws.send_text(msg), timeout=2.0) for ws, msg in send_targets),
+            *(asyncio.wait_for(ws.send_text(message), timeout=2.0) for ws in targets),
             return_exceptions=True,
         )
-        for (ws, _msg), res in zip(send_targets, results, strict=True):
+        for ws, res in zip(targets, results, strict=True):
             if isinstance(res, Exception):
+                # A stalled or closed socket: drop it so it never blocks the next event.
+                logger.info("dropping unresponsive control client", extra={"error": repr(res)})
                 self.control_clients.discard(ws)
                 self._client_touches.pop(ws, None)
-                if self._mic_owner_ws is ws:
-                    self._mic_owner_ws = None
                 self._close_zombie_ws(ws, code=1013)
 
     async def request_approval(self, req: ApprovalRequest) -> bool:
@@ -357,106 +346,91 @@ class AirtapRuntime:
         task.add_done_callback(_on_done)
         return True
 
-    async def ensure_live_bridge(self) -> GeminiLiveBridge | None:
-        if not self.config.live_voice_available or not self.config.gemini_api_key:
-            return None
-        if self._live_bridge and self._live_bridge.connected:
-            return self._live_bridge
-        now = time.monotonic()
-        if now < self._live_cooldown_until:
-            return None
+    # Push-to-talk. Ordering comes from the phone's single websocket (TCP), and one phone owns
+    # the recording at a time, so no utterance id is needed on the wire.
 
-        async with self._live_lock:
-            if self._live_bridge and self._live_bridge.connected:
-                return self._live_bridge
-            if time.monotonic() < self._live_cooldown_until:
-                return None
-
-            if self._live_bridge is None:
-
-                async def _on_goal(goal: str) -> dict[str, Any]:
-                    touch = self._get_fresh_touch(self._mic_owner_ws)
-                    accepted = self.launch_command(goal, touch)
-                    return {"status": "accepted" if accepted else "busy"}
-
-                async def _on_out(text: str, audio_b64: str | None) -> None:
-                    await self.broadcast(
-                        "assistant_say",
-                        {"text": text, "audio_b64": audio_b64},
-                        audio_only_ws=self._mic_owner_ws,
-                    )
-
-                async def _on_interrupted() -> None:
-                    await self.broadcast("assistant_interrupted", {})
-
-                async def _on_user_heard(text: str) -> None:
-                    await self.broadcast("user_heard", {"text": text})
-
-                async def _on_state(state: str, detail: str) -> None:
-                    await self.broadcast("voice_state", {"state": state, "detail": detail})
-
-                self._live_bridge = GeminiLiveBridge(
-                    self.config.gemini_api_key,
-                    model=self.config.live_model,
-                    on_dispatch_goal=_on_goal,
-                    on_assistant_output=_on_out,
-                    on_interrupted=_on_interrupted,
-                    on_user_heard=_on_user_heard,
-                    on_state_change=_on_state,
-                )
-
-            try:
-                if self._live_bridge.resume_handle:
-                    await self._live_bridge.reconnect()
-                else:
-                    await self._live_bridge.connect()
-                return self._live_bridge
-            except Exception as exc:
-                self._live_cooldown_until = time.monotonic() + 5.0
-                logger.warning("Gemini Live connect failed (%s); 5s cooldown", exc)
-                await self.broadcast(
-                    "voice_state",
-                    {"state": "error", "detail": f"Gemini Live bağlanamadı ({exc.__class__.__name__}), tekrar deneniyor."},
-                )
-                return None
-
-    @staticmethod
-    def _downscale_for_live_b64(frame_bytes: bytes, max_width: int = 768) -> tuple[str, str]:
-        try:
-            with Image.open(io.BytesIO(frame_bytes)) as img:
-                if img.width > max_width:
-                    new_h = max(1, int(img.height * (max_width / img.width)))
-                    img = img.resize((max_width, new_h), Image.Resampling.BILINEAR)
-                buf = io.BytesIO()
-                img.convert("RGB").save(buf, format="JPEG", quality=52, optimize=False)
-                return base64.b64encode(buf.getvalue()).decode("ascii"), "image/jpeg"
-        except Exception:
-            return base64.b64encode(frame_bytes).decode("ascii"), "image/jpeg"
-
-    async def _send_live_video_frame(self, frame_bytes: bytes) -> None:
-        bridge = self._live_bridge
-        if not bridge or not bridge.connected:
+    async def voice_start(self, ws: WebSocket) -> None:
+        current = self._utterance
+        if current is not None and current.owner is ws:
             return
-        b64, mime = await asyncio.to_thread(self._downscale_for_live_b64, frame_bytes, 768)
-        await bridge.send_screen_frame(b64, mime)
+        if current is not None:
+            await self.tell(ws, "voice_state", {"state": "error", "detail": "Başka bir cihaz şu an konuşuyor."})
+            return
+        if self.transcriber is None:
+            await self.tell(
+                ws,
+                "voice_state",
+                {"state": "error", "detail": "Sesli komut için GEMINI_API_KEY gerekli (demo modunda kapalı)."},
+            )
+            return
+        utterance = VoiceUtterance(owner=ws, chunks=asyncio.Queue(), audio_ms=0.0, abandoned=False)
+        self._utterance = utterance
+        # Starts the (lazy) session connect now, while the user is still holding the button.
+        self._spawn_bg(self._run_utterance(self.transcriber, utterance))
+
+    async def voice_chunk(self, ws: WebSocket, pcm_b64: str) -> None:
+        utterance = self._utterance
+        # Audio outside an utterance (after release, past the cap, or another phone's) is dropped.
+        if utterance is None or utterance.owner is not ws or not pcm_b64:
+            return
+        utterance.chunks.put_nowait(pcm_b64)
+        utterance.audio_ms += pcm_b64_ms(pcm_b64, SAMPLE_RATE)
+        if utterance.audio_ms > _MAX_UTTERANCE_MS:
+            self.voice_end(ws)
+            await self.tell(ws, "voice_state", {"state": "error", "detail": "Konuşma 60 sn sınırına ulaştı."})
+
+    def voice_end(self, ws: WebSocket) -> None:
+        utterance = self._utterance
+        if utterance is None or utterance.owner is not ws:
+            return
+        utterance.chunks.put_nowait(None)
+        self._utterance = None
+
+    def voice_drop(self, ws: WebSocket) -> None:
+        """The phone went away mid-hold: launch nothing from half a sentence."""
+        utterance = self._utterance
+        if utterance is None or utterance.owner is not ws:
+            return
+        self._utterance = None
+        utterance.abandoned = True
+        utterance.chunks.put_nowait(None)
+
+    async def _run_utterance(self, transcriber: LiveTranscriber, utterance: VoiceUtterance) -> None:
+        async def audio() -> AsyncIterator[str]:
+            while (chunk := await utterance.chunks.get()) is not None:
+                yield chunk
+
+        async def partial(text: str) -> None:
+            if text:
+                await self.broadcast("user_heard", {"text": text, "final": False})
+
+        try:
+            text = await transcriber.transcribe(audio(), partial)
+        except TranscribeError as exc:
+            logger.warning("voice transcription failed", extra={"error": str(exc)})
+            await self.tell(utterance.owner, "voice_state", {"state": "error", "detail": f"Ses yazıya dökülemedi: {exc}"})
+            return
+        if utterance.abandoned:
+            return
+        if not text:
+            await self.tell(
+                utterance.owner,
+                "voice_state",
+                {"state": "error", "detail": "Ses algılanmadı — mikrofonu basılı tutup konuş."},
+            )
+            return
+        await self.broadcast("user_heard", {"text": text, "final": True})
+        self._overlay_note = f"Running: {text[:72]}"
+        if not self.launch_command(text, self._get_fresh_touch(utterance.owner)):
+            await self.tell(utterance.owner, "assistant_say", {"text": _BUSY_TEXT, "audio_b64": None})
 
     async def _broadcast_frame(self, frame_bytes: bytes, mime: str = "image/jpeg") -> None:
         self.screen.update_latest_frame(frame_bytes, mime)
 
-        # Send 1 FPS downscaled video to Gemini Live ONLY while mic is actively streaming (last 8s)
-        now = time.monotonic()
-        if (
-            self._live_bridge
-            and self._live_bridge.connected
-            and (now - self._last_mic_ts) <= 8.0
-            and (now - self._last_live_frame_ts) >= 1.0
-        ):
-            self._last_live_frame_ts = now
-            self._spawn_bg(self._send_live_video_frame(frame_bytes))
-
         clients = list(self.stream_clients)
         if not clients:
             return
+        now = time.monotonic()
 
         ready_clients: list[WebSocket] = []
         for ws in clients:
@@ -684,57 +658,6 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         runtime._overlay_note = f"Touch-to-Point: {tp.resolved_ax_id or 'xy'} {tp.resolved_label or ''} @({tp.screen_x},{tp.screen_y})"
         await runtime.broadcast("touch_resolved", tp.model_dump())
 
-    def _enqueue_client_audio(ws: WebSocket, kind: str, payload: dict[str, Any]) -> None:
-        q = runtime._audio_queues.get(ws)
-        if q is None:
-            q = asyncio.Queue(maxsize=64)
-            runtime._audio_queues[ws] = q
-
-            async def _worker(owner_ws: WebSocket = ws, queue: asyncio.Queue[tuple[str, dict[str, Any], float]] = q) -> None:
-                try:
-                    while True:
-                        ev_kind, ev_payload, ts = await queue.get()
-                        if ev_kind == "voice_start":
-                            runtime._mic_owner_ws = owner_ws
-                            runtime._last_mic_ts = time.monotonic()
-                            bridge = await runtime.ensure_live_bridge()
-                            if bridge and bridge.connected:
-                                with contextlib.suppress(Exception):
-                                    await owner_ws.send_text(
-                                        WSEnvelope(
-                                            type="voice_state",
-                                            payload={"state": "connected", "detail": "Ses hazır"},
-                                        ).model_dump_json()
-                                    )
-                        elif ev_kind == "audio_chunk":
-                            # Only drop truly stale bursts (>4.0s old) so opening sentence never drops during initial connect
-                            if (time.monotonic() - ts) > 4.0:
-                                continue
-                            pcm_b64 = str(ev_payload.get("pcm_b64", ""))
-                            if not pcm_b64:
-                                continue
-                            try:
-                                sr = int(ev_payload.get("sample_rate", 16000))
-                            except (TypeError, ValueError):
-                                sr = 16000
-                            runtime._mic_owner_ws = owner_ws
-                            runtime._last_mic_ts = time.monotonic()
-                            bridge = await runtime.ensure_live_bridge()
-                            if bridge:
-                                await bridge.send_audio_pcm(pcm_b64, sample_rate=sr)
-                        elif ev_kind == "audio_end" and runtime._live_bridge and runtime._live_bridge.connected:
-                            await runtime._live_bridge.send_audio_end()
-                except asyncio.CancelledError:
-                    raise
-
-            runtime._audio_workers[ws] = asyncio.create_task(_worker())
-
-        if q.full():
-            with contextlib.suppress(asyncio.QueueEmpty):
-                q.get_nowait()
-        with contextlib.suppress(asyncio.QueueFull):
-            q.put_nowait((kind, payload, time.monotonic()))
-
     @app.websocket("/ws/control")
     async def ws_control(ws: WebSocket, token: str | None = Query(default=None)) -> None:
         if not runtime.verify_token(token):
@@ -829,24 +752,16 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                         runtime._overlay_note = f"Running: {goal[:72]}"
                         accepted = runtime.launch_command(goal, touch)
                         if not accepted:
-                            await ws.send_text(
-                                WSEnvelope(
-                                    type="assistant_say",
-                                    payload={
-                                        "text": "Önceki görev hâlâ çalışıyor. İptal etmek için STOP'a bas.",
-                                        "audio_b64": None,
-                                    },
-                                ).model_dump_json()
-                            )
+                            await runtime.tell(ws, "assistant_say", {"text": _BUSY_TEXT, "audio_b64": None})
 
                 elif etype == "voice_start":
-                    _enqueue_client_audio(ws, "voice_start", payload)
+                    await runtime.voice_start(ws)
 
                 elif etype == "audio_chunk":
-                    _enqueue_client_audio(ws, "audio_chunk", payload)
+                    await runtime.voice_chunk(ws, str(payload.get("pcm_b64", "")))
 
                 elif etype == "audio_end":
-                    _enqueue_client_audio(ws, "audio_end", payload)
+                    runtime.voice_end(ws)
 
                 elif etype == "type_direct":
                     txt = str(payload.get("text", ""))
@@ -880,12 +795,7 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
         finally:
             runtime.control_clients.discard(ws)
             runtime._client_touches.pop(ws, None)
-            if runtime._mic_owner_ws is ws:
-                runtime._mic_owner_ws = None
-            worker = runtime._audio_workers.pop(ws, None)
-            runtime._audio_queues.pop(ws, None)
-            if worker and not worker.done():
-                worker.cancel()
+            runtime.voice_drop(ws)
             runtime._spawn_bg(runtime.broadcast("clients_changed", {"connected_clients": len(runtime.control_clients)}))
 
     return app

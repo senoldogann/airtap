@@ -6,7 +6,7 @@ Sub-second hybrid desktop agent powered by:
 - **Gemini Decision 2** (`~150ms`, `$0` output tokens) — single-prefill Reflex Gate, Safety Gate, and Checkpoint Verifier
 - **Gemini 3.5 Flash-Lite** (~0.6 s) for simple goals, routed to **Gemini 3.8 Flash** for complex goals and recovery — Byte-Identical Prompt-Cached Macro Planner (1 call → 4–8 steps), running in parallel with the reflex
 - **Own agent cursor** — the agent's pointer flies, clicks and draws on a click-through overlay (and over the phone stream) while your real pointer stays where you left it
-- **Gemini Live** (`gemini-4-live`, free tier in Google AI Studio) — realtime streaming voice with `dispatch_goal` tool calling
+- **Push-to-talk voice** — hold the mic, release to run: the Live transcription model (`gemini-3.5-transcribe-live`, Turkish + English) turns speech into the goal ~270 ms after release
 - **Zero App Store** — scan a QR code from your iPhone or Android browser to watch your Mac live, tap/point on screen, talk, and approve critical actions
 
 ## Quick Start
