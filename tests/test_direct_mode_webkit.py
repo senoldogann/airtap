@@ -365,6 +365,114 @@ def test_stream_status_jpeg_disconnect_and_recovery(server_url: str) -> None:
         browser.close()
 
 
+def test_stream_status_jpeg_disconnect_and_recovery_4408_backoff(server_url: str) -> None:
+    """After CLOSE_BEHIND (4408), only the first reconnect is immediate; subsequent failures back off from 600 ms."""
+    from playwright.sync_api import sync_playwright
+
+    init_script = """
+        const events = [];
+        window.__streamReconnectEvents = events;
+        let attempt = 0;
+        const NativeWebSocket = window.WebSocket;
+
+        function FakeStreamSocket(url) {
+          attempt += 1;
+          const idx = attempt;
+          const rec = { attempt: idx, url, createdAt: performance.now(), closedAt: null, opened: false };
+          events.push(rec);
+
+          this.url = url;
+          this.binaryType = 'blob';
+          this.readyState = NativeWebSocket.CONNECTING;
+          this.onopen = null;
+          this.onmessage = null;
+          this.onclose = null;
+          this.onerror = null;
+          this.send = () => {};
+          this.close = () => {
+            this.readyState = NativeWebSocket.CLOSED;
+          };
+
+          if (idx === 1) {
+            setTimeout(() => {
+              if (this.readyState === NativeWebSocket.CLOSED) return;
+              this.readyState = NativeWebSocket.OPEN;
+              rec.opened = true;
+              if (this.onopen) this.onopen(new Event('open'));
+              setTimeout(() => {
+                if (this.readyState === NativeWebSocket.CLOSED) return;
+                this.readyState = NativeWebSocket.CLOSED;
+                rec.closedAt = performance.now();
+                if (this.onclose) this.onclose(new CloseEvent('close', { code: 4408 }));
+              }, 20);
+            }, 20);
+          } else if (idx === 2 || idx === 3) {
+            setTimeout(() => {
+              if (this.readyState === NativeWebSocket.CLOSED) return;
+              this.readyState = NativeWebSocket.CLOSED;
+              rec.closedAt = performance.now();
+              if (this.onclose) this.onclose(new CloseEvent('close', { code: 1006 }));
+            }, 10);
+          } else {
+            setTimeout(() => {
+              if (this.readyState === NativeWebSocket.CLOSED) return;
+              this.readyState = NativeWebSocket.OPEN;
+              rec.opened = true;
+              if (this.onopen) this.onopen(new Event('open'));
+            }, 10);
+          }
+        }
+
+        function WrappedWebSocket(url, protocols) {
+          const urlStr = String(url);
+          if (!urlStr.includes('/ws/stream')) {
+            return protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
+          }
+          return new FakeStreamSocket(urlStr);
+        }
+        WrappedWebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+        WrappedWebSocket.OPEN = NativeWebSocket.OPEN;
+        WrappedWebSocket.CLOSING = NativeWebSocket.CLOSING;
+        WrappedWebSocket.CLOSED = NativeWebSocket.CLOSED;
+        WrappedWebSocket.prototype = NativeWebSocket.prototype;
+        window.WebSocket = WrappedWebSocket;
+    """
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.add_init_script(init_script)
+        page.goto(server_url)
+        page.wait_for_function("Array.isArray(window.__streamReconnectEvents) && window.__streamReconnectEvents.length >= 4", timeout=10000)
+        events: list[dict[str, float | int | bool | str | None]] = page.evaluate("window.__streamReconnectEvents")
+        assert len(events) >= 4
+        assert events[0]["opened"] is True
+        assert events[1]["opened"] is False
+        assert events[2]["opened"] is False
+
+        first_close = events[0]["closedAt"]
+        second_open = events[1]["createdAt"]
+        second_close = events[1]["closedAt"]
+        third_open = events[2]["createdAt"]
+        third_close = events[2]["closedAt"]
+        fourth_open = events[3]["createdAt"]
+        assert isinstance(first_close, int | float)
+        assert isinstance(second_open, int | float)
+        assert isinstance(second_close, int | float)
+        assert isinstance(third_open, int | float)
+        assert isinstance(third_close, int | float)
+        assert isinstance(fourth_open, int | float)
+
+        first_delay_ms = second_open - first_close
+        second_delay_ms = third_open - second_close
+        third_delay_ms = fourth_open - third_close
+
+        assert first_delay_ms < 300, f"expected immediate reconnect after 4408, got {first_delay_ms:.1f} ms"
+        assert second_delay_ms >= 500, f"expected >= 500 ms backoff floor after 4408->1006, got {second_delay_ms:.1f} ms"
+        assert third_delay_ms >= 750, f"expected exponential backoff (~900 ms) after second 1006, got {third_delay_ms:.1f} ms"
+        browser.close()
+
+
 def test_demo_server_refuses_h264_and_the_phone_streams_jpeg(server_url: str) -> None:
     """The demo shows a rendered screen and refuses video (4415): the page reconnects without a codec."""
     from playwright.sync_api import WebSocket, sync_playwright
