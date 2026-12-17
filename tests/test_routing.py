@@ -3,7 +3,7 @@
 from airtap.engine.routing import RouteInput, choose_planner_route
 
 FAST = "gemini:gemini-3.5-flash-lite"
-SMART = "gemini:gemini-3.8-flash"
+SMART = "gemini:gemini-4-hydrogen"
 
 
 def _route(goal: str, prior_turns: int, drift: bool, repair: bool) -> tuple[str, str, str]:
@@ -40,7 +40,8 @@ def test_field_lists_quoted_text_and_file_names_are_not_reasoning() -> None:
 
 
 def test_pinned_model_that_rejects_minimal_thinking_gets_low() -> None:
-    # Pinning gemini-3.8-flash sent MINIMAL on simple goals: HTTP 400 on 54 of 60 eval calls (2026-12-17).
+    # Pinning gemini-3.8-flash sent MINIMAL on simple goals: HTTP 400 on 54 of 60 eval calls (2026-12-17);
+    # gemini-4-hydrogen, the smart lane now, answers MINIMAL with HTTP 400 too.
     r = choose_planner_route(
         RouteInput(goal="Notları aç", fast_spec=SMART, smart_spec=SMART, has_drift_context=False, prior_turns=0, is_schema_repair=False)
     )

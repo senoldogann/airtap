@@ -76,9 +76,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 ## Gotchas
 
 - Planner routing lives in `airtap/engine/routing.py`: `gemini-3.5-flash-lite` @minimal for
-  simple goals, `gemini-3.8-flash` @low for goals that need reasoning or an earlier step's result,
+  simple goals, `gemini-4-hydrogen` @low for goals that need reasoning or an earlier step's result,
   drift/loop recovery, turn ≥3 and schema repair. Quoted text, file names and field lists do not make
-  a goal complex. 3.8-flash rejects `minimal` thinking (HTTP 400); its default thinking takes 7-10 s.
+  a goal complex. hydrogen and 3.8-flash reject `minimal` thinking (HTTP 400); their default thinking
+  takes 7-10 s. `AIRTAP_SMART_MODEL=<gemini model>` swaps the smart lane for an eval.
 - Reflex and planner run in parallel (`orchestrator.handle_goal`); the planner call is cancelled
   on fast-path / clarify. Never make the planner wait for the reflex.
 - `canvas_bounds` is set for almost every window (largest scroll/web area); do not use it as a

@@ -4,7 +4,7 @@ Latency measured against the real Gemini API with the production system prompt
 (~4.3k tokens, Dec 2026):
 
 * fast lane  ``gemini-3.5-flash-lite`` @minimal: 0.7-0.9 s per plan
-* smart lane ``gemini-3.8-flash`` @low:          2.0-2.5 s per plan
+* smart lane ``gemini-4-hydrogen`` @low:         2.1 s p50, 3.2 s p95 per plan
 
 Most goals ("open Spotify", "type hello", "click Send", "fill in name, e-mail and
 send") are single-shot and go to the fast lane. The smart lane is reserved for calls
@@ -112,8 +112,9 @@ def is_complex_goal(goal: str) -> bool:
     return len(text) >= _LONG_GOAL_CHARS or _COMPLEX_PATTERN.search(text) is not None
 
 
-# Models that answer HTTP 400 to thinkingLevel=MINIMAL (measured: gemini-3.8-flash, 2026-12-16).
-_NO_MINIMAL_THINKING: frozenset[str] = frozenset({"gemini-3.8-flash"})
+# Models that answer HTTP 400 to thinkingLevel=MINIMAL (measured: gemini-3.8-flash 2026-12-16,
+# gemini-4-hydrogen 2026-12-17).
+_NO_MINIMAL_THINKING: frozenset[str] = frozenset({"gemini-3.8-flash", "gemini-4-hydrogen"})
 
 
 def supported_thinking(spec: str, wanted: ThinkingLevel) -> ThinkingLevel:
@@ -126,7 +127,7 @@ def supported_thinking(spec: str, wanted: ThinkingLevel) -> ThinkingLevel:
 
 
 def _smart(inp: RouteInput, reason: RouteReason) -> PlannerRoute:
-    # 3.8-flash rejects MINIMAL thinking and its default thinking costs 7-10 s; LOW is the
+    # The smart models reject MINIMAL thinking and their default thinking costs 7-10 s; LOW is the
     # measured sweet spot. When no separate smart model is configured, the same spec
     # simply thinks a little harder.
     return PlannerRoute(spec=inp.smart_spec, thinking_level="low", reason=reason)
