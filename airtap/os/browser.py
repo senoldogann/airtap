@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 
 SAFARI_BUNDLE_ID = "com.apple.Safari"
 CHROME_BUNDLE_ID = "com.google.Chrome"
@@ -94,13 +94,34 @@ def normalize_host(url_or_host: str) -> str:
     return host
 
 
-def host_matches(tab_url: str, target_host: str) -> bool:
-    """True when tab_url's host equals target_host or is a subdomain of it (never suffix lookalikes)."""
+def _split_url(raw_url: str) -> SplitResult:
+    stripped = raw_url.strip()
+    return urlsplit(stripped if "://" in stripped else f"https://{stripped}")
+
+
+def host_matches(tab_url: str, target_host_or_url: str) -> bool:
+    """True when tab_url's normalized host exactly equals target_host_or_url's host (no subdomain match)."""
     tab_host = normalize_host(tab_url)
-    wanted = normalize_host(target_host)
+    wanted = normalize_host(target_host_or_url)
     if not tab_host or not wanted:
         return False
-    return tab_host == wanted or tab_host.endswith(f".{wanted}")
+    return tab_host == wanted
+
+
+def tab_matches_for_reuse(tab_url: str, target_url: str) -> bool:
+    """True when an open tab may be focused instead of opening target_url in a new tab.
+
+    Requires exact normalized host equality. Reuse is allowed when target_url is a homepage
+    (empty or "/" path with no query or fragment) or when both URLs have the same normalized
+    path (trailing slash stripped) and query string.
+    """
+    if not host_matches(tab_url, target_url):
+        return False
+    target_parts = _split_url(target_url)
+    if target_parts.path in ("", "/") and not target_parts.query and not target_parts.fragment:
+        return True
+    tab_parts = _split_url(tab_url)
+    return tab_parts.path.rstrip("/") == target_parts.path.rstrip("/") and tab_parts.query == target_parts.query
 
 
 # Tab listing & host-matched focus/close (idea from github.com/kenveroworks/benson, MIT).
@@ -207,6 +228,14 @@ def find_tab_by_host(tabs: list[tuple[int, int, str]], host: str) -> tuple[int, 
     return None
 
 
+def find_reusable_tab(tabs: list[tuple[int, int, str]], target_url: str) -> tuple[int, int, str] | None:
+    """Return the first ``(window_idx, tab_idx, url)`` eligible for reuse by ``target_url``."""
+    for entry in tabs:
+        if tab_matches_for_reuse(entry[2], target_url):
+            return entry
+    return None
+
+
 async def focus_tab_by_host(bundle_id: str, host: str, timeout_s: float) -> bool:
     """Activate an existing tab in Safari or Chrome whose host strictly matches ``host``."""
     list_script = _LIST_TABS_SCRIPT.get(bundle_id)
@@ -215,6 +244,20 @@ async def focus_tab_by_host(bundle_id: str, host: str, timeout_s: float) -> bool
         return False
     raw = await _osascript(list_script, [], timeout_s)
     match = find_tab_by_host(parse_tab_listing(raw), host)
+    if match is None:
+        return False
+    await _osascript(act_script, [str(match[0]), str(match[1])], timeout_s)
+    return True
+
+
+async def focus_reusable_tab(bundle_id: str, target_url: str, timeout_s: float) -> bool:
+    """Activate an existing tab in Safari or Chrome eligible for reuse by ``target_url``."""
+    list_script = _LIST_TABS_SCRIPT.get(bundle_id)
+    act_script = _ACTIVATE_TAB_SCRIPT.get(bundle_id)
+    if list_script is None or act_script is None or not normalize_host(target_url):
+        return False
+    raw = await _osascript(list_script, [], timeout_s)
+    match = find_reusable_tab(parse_tab_listing(raw), target_url)
     if match is None:
         return False
     await _osascript(act_script, [str(match[0]), str(match[1])], timeout_s)
