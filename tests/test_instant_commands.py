@@ -199,15 +199,19 @@ def test_site_close_by_name_emits_host_scoped_close(phrase: str, expected_url: s
 def test_host_matches_and_tab_listing_reject_lookalikes() -> None:
     assert normalize_host("https://www.youtube.com/watch?v=123") == "youtube.com"
     assert host_matches("https://www.youtube.com/watch?v=123", "youtube.com") is True
-    assert host_matches("https://m.youtube.com/feed", "youtube.com") is True
+    assert host_matches("https://m.youtube.com/feed", "youtube.com") is False
     assert host_matches("https://youtube.com.evil.com/watch", "youtube.com") is False
     assert host_matches("https://evil-youtube.com/", "youtube.com") is False
     assert host_matches("https://evil.com/?next=https://youtube.com", "youtube.com") is False
 
-    raw = "1\t1\thttps://evil.com/?u=https://youtube.com\n1\t2\thttps://m.youtube.com/watch?v=abc\n"
+    raw = (
+        "1\t1\thttps://evil.com/?u=https://youtube.com\n"
+        "1\t2\thttps://m.youtube.com/watch?v=abc\n"
+        "1\t3\thttps://www.youtube.com/watch?v=abc\n"
+    )
     tabs = parse_tab_listing(raw)
     match = find_tab_by_host(tabs, "https://www.youtube.com")
-    assert match == (1, 2, "https://m.youtube.com/watch?v=abc")
+    assert match == (1, 3, "https://www.youtube.com/watch?v=abc")
 
 
 @pytest.mark.parametrize("repeat_phrase", ["tekrar", "tekrar!", "tekrarla lütfen", "bir daha", "again", "Again, please.", "repeat"])

@@ -56,7 +56,7 @@ from airtap.os.browser import (
     BrowserUrlError,
     close_tab_by_host,
     fill_page_url,
-    focus_tab_by_host,
+    focus_reusable_tab,
     front_url,
     is_scriptable_browser,
     normalize_host,
@@ -1041,10 +1041,10 @@ class SpeculativeExecutor:
     async def _focus_open_tab_by_host(self, url: str, front_bundle_id: str) -> bool:
         for bundle_id in self._browser_search_order(front_bundle_id):
             try:
-                if await focus_tab_by_host(bundle_id, url, 1.5):
+                if await focus_reusable_tab(bundle_id, url, 1.5):
                     return True
             except BrowserUrlError as exc:
-                logger.debug("focus_tab_by_host skipped for %s: %s", bundle_id, exc)
+                logger.debug("focus_reusable_tab skipped for %s: %s", bundle_id, exc)
         return False
 
     async def _close_open_tab_by_host(self, target_host: str, front_bundle_id: str) -> bool:
