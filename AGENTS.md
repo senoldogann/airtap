@@ -78,3 +78,11 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   the HID tap.
 - Shell edits through heredoc/sed can be blocked by the local guard hook; write scripts to a file
   and run them instead.
+- The `main` ruleset is owner-only: the owner runs `scripts/protect-main.sh`; agents never write
+  rulesets. CI's required check is the job named `ci` (GitHub Actions app id 15368): renaming the
+  job breaks merging.
+- GitHub CI stays off macOS runners: the account's macOS slots are shared with other projects
+  (Dot, Max). The required `ci` job runs on Linux; Swift and iOS builds run in local CI and in the
+  manual `swift` job. Keep the Python suite Linux-safe: gate only OS calls on `platform.system()`,
+  never an injected daemon. Never add a self-hosted runner: fork PRs would run on the Mac that holds
+  Screen Recording and Accessibility rights.
