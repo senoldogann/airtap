@@ -303,22 +303,40 @@ def test_stream_status_jpeg_disconnect_and_recovery(server_url: str) -> None:
     Image.new("RGB", (32, 24), "blue").save(image, format="JPEG")
     jpeg = image.getvalue()
     sockets: list[WebSocketRoute] = []
+    acks: list[list[str]] = []
 
     def serve(ws: WebSocketRoute) -> None:
         if "codec=h264" in ws.url:
             ws.close(code=4415)
             return
         sockets.append(ws)
+        received: list[str] = []
+        acks.append(received)
+        ws.on_message(lambda msg: received.append(msg) if msg == "ack" else None)
         if len(sockets) == 1:
             ws.send(jpeg)
 
     with sync_playwright() as p:
         browser = p.webkit.launch()
         page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
-        page.route_web_socket(re.compile(r".*/ws/stream\\?.*"), serve)
+        page.add_init_script("""
+            const decode = window.createImageBitmap.bind(window);
+            window.createImageBitmap = (...args) => {
+              if (!window.__holdAirtapDecode) return decode(...args);
+              window.__holdAirtapDecode = false;
+              return new Promise(resolve => {
+                window.__releaseAirtapDecode = () => resolve(decode(...args));
+              });
+            };
+        """)
+        page.route_web_socket(re.compile(r".*/ws/stream\?.*"), serve)
         page.goto(server_url)
         page.wait_for_selector('[data-stream-status="live"]', timeout=20000)
         page.wait_for_selector(STREAM_READY)
+        # Suspend decoding a second frame from the old connection across its disconnect.
+        page.evaluate("window.__holdAirtapDecode = true")
+        sockets[0].send(jpeg)
+        page.wait_for_function("typeof window.__releaseAirtapDecode === 'function'")
         sockets[0].close(code=1011)
         warning = page.locator('.stage [role="status"]')
         warning.wait_for()
@@ -331,8 +349,14 @@ def test_stream_status_jpeg_disconnect_and_recovery(server_url: str) -> None:
         assert len(sockets) == 2
         assert page.locator(".stage").get_attribute("data-stream-status") == "connecting"
         sockets[1].send(jpeg)
+        page.evaluate("window.__releaseAirtapDecode()")
         page.wait_for_selector('[data-stream-status="live"]')
         assert not warning.is_visible()
+        deadline = time.monotonic() + 5.0
+        while not acks[1] and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        # Only the new connection's own frame is acknowledged.
+        assert acks[1] == ["ack"]
         browser.close()
 
 
