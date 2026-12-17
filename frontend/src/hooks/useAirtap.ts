@@ -845,11 +845,12 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           codecRef.current = 'jpeg'
           setStreamCodec('jpeg')
         }
-        if (ev.code === CLOSE_UNSUPPORTED || ev.code === CLOSE_BEHIND) retryMs = 0
+        const immediate = ev.code === CLOSE_UNSUPPORTED || ev.code === CLOSE_BEHIND
         if (!closed) {
           if (retryTimer) window.clearTimeout(retryTimer)
-          retryTimer = window.setTimeout(() => connectStream(false), retryMs)
-          retryMs = Math.min(6000, Math.round(retryMs * 1.5))
+          const delay = immediate ? 0 : retryMs
+          retryTimer = window.setTimeout(() => connectStream(false), delay)
+          retryMs = immediate ? 600 : Math.min(6000, Math.max(600, Math.round(retryMs * 1.5)))
         }
       }
     }
