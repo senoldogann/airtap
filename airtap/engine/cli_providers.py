@@ -19,8 +19,11 @@ Images are not sent on these routes yet: the planner treats them as text-only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
+import signal
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -198,6 +201,16 @@ def parse_cli_output(spec: str, stdout: str) -> CliReply:
     return parse_opencode_output(stdout)
 
 
+def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+    """Force-kill the entire process group created with ``start_new_session=True``."""
+    if hasattr(os, "killpg"):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        proc.kill()
+
+
 async def _run_once(call: CliCall, workdir: Path, timeout_s: float) -> str:
     proc = await asyncio.create_subprocess_exec(
         *call.argv,
@@ -205,13 +218,18 @@ async def _run_once(call: CliCall, workdir: Path, timeout_s: float) -> str:
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(call.stdin_text.encode("utf-8")), timeout=timeout_s)
     except TimeoutError as exc:
-        proc.kill()
+        _kill_process_group(proc)
         await proc.wait()
         raise CliProviderError(f"{call.argv[0]} timed out after {timeout_s:.0f}s") from exc
+    except BaseException:
+        _kill_process_group(proc)
+        await proc.wait()
+        raise
     stdout = out.decode("utf-8", errors="replace")
     if proc.returncode != 0:
         stderr = err.decode("utf-8", errors="replace")

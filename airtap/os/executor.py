@@ -413,12 +413,9 @@ class SpeculativeExecutor:
 
     def terminate_active_process(self) -> None:
         proc = self._active_proc
-        if proc is not None and proc.returncode is None:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except Exception:
-                with contextlib.suppress(Exception):
-                    proc.terminate()
+        if proc is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
 
     def _inject_click(self, x: int, y: int) -> None:
         if platform.system() != "Darwin":
@@ -535,25 +532,17 @@ class SpeculativeExecutor:
         return None
 
     async def _kill_process_group(self, proc: asyncio.subprocess.Process) -> None:
-        if proc.returncode is not None:
-            return
-        try:
-            pgid = os.getpgid(proc.pid)
-            os.killpg(pgid, signal.SIGTERM)
-        except Exception:
-            with contextlib.suppress(Exception):
-                proc.terminate()
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=1.0)
-        except TimeoutError:
-            try:
-                pgid = os.getpgid(proc.pid)
-                os.killpg(pgid, signal.SIGKILL)
-            except Exception:
-                with contextlib.suppress(Exception):
-                    proc.kill()
-            with contextlib.suppress(Exception):
-                await proc.wait()
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), timeout=1.0)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                proc.kill()
+        await proc.wait()
 
     def _show_cursor(
         self,
@@ -880,18 +869,26 @@ class SpeculativeExecutor:
                 )
                 abort_task.cancel()
                 if abort_event.is_set() or comm_task not in done:
-                    await self._kill_process_group(proc)
                     comm_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await self._kill_process_group(proc)
+                    with contextlib.suppress(asyncio.CancelledError):
                         await comm_task
                     return False, "Shell command stopped or timed out"
                 out, err = comm_task.result()
                 combined = ((out or b"").decode("utf-8", errors="ignore") + "\n" + (err or b"").decode("utf-8", errors="ignore")).strip()
                 snippet = combined[:1200]
                 return True, f"Shell exit={proc.returncode}: {snippet or 'ok'}"
+            except asyncio.CancelledError:
+                comm_task.cancel()
+                await self._kill_process_group(proc)
+                with contextlib.suppress(asyncio.CancelledError):
+                    await comm_task
+                raise
             finally:
                 if not abort_task.done():
                     abort_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await abort_task
                 self._active_proc = None
 
         if op == "say":
