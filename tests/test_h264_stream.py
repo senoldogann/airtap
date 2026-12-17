@@ -173,6 +173,35 @@ async def test_real_encoder_starts_on_a_keyframe_and_feeds_the_cache() -> None:
 
 
 @pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS daemon")
+async def test_h264_interrupted_before_its_first_frame_never_hangs() -> None:
+    """Another capture exiting while this one starts stops it before its first frame; on a still screen the
+    restarted capture can stay silent. The daemon must then end (the phone reconnects), never hang."""
+    binary = str(Path(__file__).resolve().parents[1] / "airtap" / "bin" / "airtap-mac")
+    other = await asyncio.create_subprocess_exec(
+        binary, "stream", "24", "1280", "72", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+    )
+    await asyncio.sleep(1.0)
+    stream = NativeH264Stream(fps=24, max_width=1280, bitrate=4_000_000)
+    await stream.start()
+    # The other capture may already have ended: starting this one can stop it too.
+    with contextlib.suppress(ProcessLookupError):
+        other.terminate()
+    await other.wait()
+    first: list[H264Packet] = []
+
+    async def read_first() -> None:
+        packet = await stream.read_packet()
+        if packet is not None:
+            first.append(packet)
+
+    try:
+        # Either the screen arrives or the process ends: 3 s deadline plus margin, never silence.
+        await asyncio.wait_for(read_first(), timeout=6.0)
+    finally:
+        await stream.stop()
+
+
+@pytest.mark.skipif(platform.system() != "Darwin" or not has_native_binary(), reason="needs the macOS daemon")
 async def test_h264_survives_another_capture_process_exiting() -> None:
     """Another airtap-mac capture exiting stops this one's ScreenCaptureKit stream ("application
     connection interrupted"); the daemon restarts its capture and the same encoder carries on."""
