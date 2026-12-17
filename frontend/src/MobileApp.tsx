@@ -5,7 +5,9 @@ import type { IconSvgElement } from '@hugeicons/react'
 import {
   ArrowUp02Icon,
   Cancel01Icon,
+  AiMagicIcon,
   KeyboardIcon,
+  LaptopIcon,
   Mic01Icon,
   Moon02Icon,
   Settings01Icon,
@@ -83,6 +85,33 @@ const DIRECT_KEYS: ReadonlyArray<{ label: string; keys: string[] }> = [
 ]
 /** A second tap on a modifier within this locks it. */
 const MOD_LOCK_MS = 350
+
+type TypeTarget = 'mac' | 'agent'
+const TYPE_TARGET_KEY = 'airtap_type_target_v1'
+
+function loadTypeTarget(): TypeTarget {
+  try {
+    return localStorage.getItem(TYPE_TARGET_KEY) === 'agent' ? 'agent' : 'mac'
+  } catch {
+    return 'mac'
+  }
+}
+
+/** In Mac-control modes: whether the composer types on the Mac or writes to the assistant. */
+function TypeTargetButton({ target, onToggle }: { target: TypeTarget; onToggle: () => void }) {
+  const toMac = target === 'mac'
+  return (
+    <button
+      type="button"
+      aria-label={toMac ? 'Yazı Mac’e gidiyor; ajana yazmak için dokun' : 'Yazı ajana gidiyor; Mac’e yazmak için dokun'}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onToggle}
+      className={`type-target -ml-2 flex size-9 shrink-0 items-center justify-center rounded-full ${toMac ? '' : 'is-agent'}`}
+    >
+      <HugeiconsIcon icon={toMac ? LaptopIcon : AiMagicIcon} className="size-[19px]" strokeWidth={1.9} />
+    </button>
+  )
+}
 
 function loadTheme(): Theme {
   try {
@@ -201,6 +230,19 @@ export function MobileApp() {
   const [control, setControl] = useState<ControlMode>(loadControl)
   // Both direct and trackpad drive the Mac's own input: live keyboard and key bar in both.
   const directMode = control !== 'ai'
+  // Direct and trackpad modes type on the Mac by default; the composer's toggle writes to the assistant.
+  const [typeTarget, setTypeTarget] = useState<TypeTarget>(loadTypeTarget)
+  const typingToMac = directMode && typeTarget === 'mac'
+  const toggleTypeTarget = () => {
+    const next: TypeTarget = typeTarget === 'mac' ? 'agent' : 'mac'
+    setTypeTarget(next)
+    try {
+      localStorage.setItem(TYPE_TARGET_KEY, next)
+    } catch {
+      // Private mode: the choice lasts for this page only.
+    }
+    if (next === 'agent') window.setTimeout(() => inputRef.current?.focus(), 0)
+  }
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [inputText, setInputText] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -498,7 +540,7 @@ export function MobileApp() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const raw = inputText || air.interimVoice
-    if (directMode) {
+    if (typingToMac) {
       air.sendKeys(['return'])
       return
     }
@@ -514,7 +556,7 @@ export function MobileApp() {
   const placeholder = air.listening
     ? 'Dinliyorum… bırakınca gönderilir'
     : directMode
-      ? "Mac'e doğrudan yaz"
+      ? 'Ajana yaz veya basılı tutup konuş'
       : 'Komut yaz veya basılı tutup konuş'
 
   const themeIcon = light ? Moon02Icon : Sun03Icon
@@ -705,7 +747,8 @@ export function MobileApp() {
               {landInputOpen && (
                 <form onSubmit={handleSubmit} className="composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1.5 pr-1.5 pl-4">
                   {directMode && <div className="absolute right-0 bottom-14 left-0">{directKeys}</div>}
-                  {directMode ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(true)}
+                  {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
+                  {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(true)}
                   <button type="submit" aria-label="Gönder" className="send-button size-9">
                     <HugeiconsIcon icon={ArrowUp02Icon} className="size-[18px]" strokeWidth={2.2} />
                   </button>
@@ -745,14 +788,16 @@ export function MobileApp() {
                 <span className="wave" />
                 <span className="wave" />
                 <form onSubmit={handleSubmit} className="composer relative flex h-[52px] w-full items-center gap-1.5 pr-1.5 pl-4">
-                  {directMode ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(false)}
+                  {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
+                  {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(false)}
                   {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} />}
-                  {hasText || directMode ? (
-                    <button type="submit" aria-label="Gönder" className="send-button size-10">
+                  {(typingToMac || !hasText) && (
+                    <MicButton listening={air.listening} onPress={air.pressVoice} onRelease={air.releaseVoice} large={false} />
+                  )}
+                  {(typingToMac || hasText) && (
+                    <button type="submit" aria-label={typingToMac ? 'Return' : 'Gönder'} className="send-button size-10">
                       <HugeiconsIcon icon={ArrowUp02Icon} className="size-[19px]" strokeWidth={2.2} />
                     </button>
-                  ) : (
-                    <MicButton listening={air.listening} onPress={air.pressVoice} onRelease={air.releaseVoice} large={false} />
                   )}
                 </form>
               </div>

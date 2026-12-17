@@ -527,3 +527,42 @@ def test_sticky_modifiers_three_finger_swipes_and_flung_scrolls(server_url: str)
         assert fast >= 5
         assert scrolls_after_release(-60, 60) == 0
         browser.close()
+
+
+def test_mac_control_keeps_the_mic_and_can_write_to_the_assistant(server_url: str) -> None:
+    """In direct mode the composer types on the Mac; its toggle sends the text to the assistant instead,
+    and hold-to-talk is there in both."""
+    from playwright.sync_api import WebSocket, sync_playwright
+
+    frames: list[dict[str, dict[str, object]]] = []
+
+    def on_ws(ws: WebSocket) -> None:
+        if "/ws/control" in ws.url:
+            ws.on("framesent", lambda payload: frames.append(json.loads(payload)) if isinstance(payload, str) else None)
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_context(**p.devices["iPhone 15 Pro"]).new_page()
+        page.on("websocket", on_ws)
+        page.add_init_script("localStorage.setItem('airtap_control_v1', 'direct')")
+        page.goto(server_url)
+        page.wait_for_selector("canvas:not(.hidden)", timeout=20000)
+        assert page.get_by_label("Basılı tut ve konuş").is_visible()
+
+        page.get_by_label(re.compile("ajana yazmak için dokun")).tap()
+        assert page.get_by_label("Basılı tut ve konuş").is_visible()
+        i = len(frames)
+        page.keyboard.type("Safari'yi aç")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(200)
+        commands = [m["payload"] for m in frames[i:] if m["type"] == "command"]
+        assert [c["goal"] for c in commands] == ["Safari'yi aç"]
+        assert not [m for m in frames[i:] if m["type"] in ("text_direct", "keys_direct")]
+
+        page.get_by_label(re.compile("Mac’e yazmak için dokun")).tap()
+        i = len(frames)
+        page.get_by_label("Mac klavyesi").tap()
+        page.keyboard.type("x")
+        page.wait_for_timeout(200)
+        assert _summary(frames, i) == ["text:x"]
+        browser.close()

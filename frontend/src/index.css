@@ -251,6 +251,18 @@ body,
   scrollbar-width: none;
 }
 
+/* The composer's typing target in Mac-control modes: the Mac (plain) or the assistant (filled). */
+.type-target {
+  color: var(--fg);
+  opacity: 0.7;
+}
+
+.type-target.is-agent {
+  background: var(--fg);
+  color: var(--bg);
+  opacity: 1;
+}
+
 /* Sticky modifiers: armed for the next key, or locked (underlined) until tapped again. */
 .key-mod.is-armed,
 .key-mod.is-locked {
