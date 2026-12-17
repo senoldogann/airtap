@@ -409,6 +409,7 @@ interface AgentCursorGlassProps {
 
 export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef, stageRef, pointer }: AgentCursorGlassProps) {
   const [live, setLive] = useState(false)
+  const [failed, setFailed] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const motionRef = useRef<CursorMotion | null>(null)
   const shownAtRef = useRef(0)
@@ -447,8 +448,16 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!live || !canvas) return
-    const renderer = createRenderer(canvas)
+    if (!live || failed || !canvas) return
+    let renderer: Renderer
+    try {
+      renderer = createRenderer(canvas)
+    } catch (error) {
+      // A decorative cursor must not take the page down with it: the agent keeps working without it.
+      console.error('The agent cursor cannot draw, so it is hidden', error)
+      setFailed(true)
+      return
+    }
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     let sparks: Spark[] = []
     let previousTip: Point | null = null
@@ -532,9 +541,9 @@ export function AgentCursorGlass({ event, runActive, screenW, screenH, streamRef
       cancelAnimationFrame(raf)
       renderer.dispose()
     }
-  }, [live, streamRef, stageRef])
+  }, [live, failed, streamRef, stageRef])
 
-  if (!live) return null
+  if (!live || failed) return null
   return (
     <canvas
       ref={canvasRef}

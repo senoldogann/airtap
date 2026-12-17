@@ -553,6 +553,7 @@ export function MobileApp() {
     if ((e.target as HTMLElement).closest('[data-touch-controls]')) return
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (pointersRef.current.size === 2) {
+      if (!zoomed) air.clearTouch()
       const pts = Array.from(pointersRef.current.values())
       const canvas = air.canvasRef.current
       const at = canvas ? pointOnCanvas(canvas, (pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2) : null
@@ -603,6 +604,11 @@ export function MobileApp() {
       tapMetaRef.current.lastTap = now
       if (zoomed) placeTouchAt(e.clientX, e.clientY)
     }
+  }
+
+  const handlePointerCancel = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId)
+    if (pointersRef.current.size < 2) pinchStartRef.current = null
   }
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -695,7 +701,7 @@ export function MobileApp() {
       ? trackpad
       : control === 'direct'
         ? direct
-        : { onPointerDown: handlePointerDown, onPointerMove: handlePointerMove, onPointerUp: handlePointerUp, onPointerCancel: handlePointerUp }
+        : { onPointerDown: handlePointerDown, onPointerMove: handlePointerMove, onPointerUp: handlePointerUp, onPointerCancel: handlePointerCancel }
 
   const needsPairing = air.authError || air.streamStatus === 'unauthorized'
   // A frozen picture is useful for context, but never present it as a live screen after a disconnect.
@@ -841,9 +847,10 @@ export function MobileApp() {
       <GlassStyles />
       <div ref={air.shellRef} className="mobile-shell flex flex-col justify-between">
         {isLandscape ? (
-          <div className="relative z-10 grid h-dvh w-full grid-cols-[minmax(0,1fr)_52px] gap-2 py-2 pr-[max(8px,env(safe-area-inset-right))] pl-[max(10px,env(safe-area-inset-left))]">
+          <div className="relative z-10 grid h-full w-full grid-cols-[minmax(0,1fr)_52px] gap-2 py-2 pr-[max(8px,env(safe-area-inset-right))] pl-[max(10px,env(safe-area-inset-left))]">
             <main className="relative flex min-h-0 min-w-0 items-center justify-center">
               {canvasViewport}
+              {landInputOpen && directMode && <div className="absolute right-3 bottom-16 left-3 z-30">{directKeys}</div>}
               {landInputOpen && (
                 <form
                   data-glass-host=""
@@ -851,7 +858,6 @@ export function MobileApp() {
                   className={`composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1 rounded-full pr-1.5 ${directMode ? 'pl-1' : 'pl-5'}`}
                 >
                   <BarGlass />
-                  {directMode && <div className="absolute right-0 bottom-13 left-0">{directKeys}</div>}
                   {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
                   {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(true)}
                   <button type="submit" aria-label="Gönder" className="send-button size-9">
