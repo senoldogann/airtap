@@ -353,16 +353,10 @@ class LocalCommandRouter:
         app_op: Literal["focus_app", "launch_app"] | None = None
         raw_app = ""
 
-        if m := _EN_LAUNCH_APP_RE.match(trimmed):
+        if m := _EN_LAUNCH_APP_RE.match(trimmed) or _TR_LAUNCH_APP_RE.match(trimmed):
             app_op = "launch_app"
             raw_app = m.group("app")
-        elif m := _TR_LAUNCH_APP_RE.match(trimmed):
-            app_op = "launch_app"
-            raw_app = m.group("app")
-        elif m := _EN_FOCUS_APP_RE.match(trimmed):
-            app_op = "focus_app"
-            raw_app = m.group("app")
-        elif m := _TR_FOCUS_APP_RE.match(trimmed):
+        elif m := _EN_FOCUS_APP_RE.match(trimmed) or _TR_FOCUS_APP_RE.match(trimmed):
             app_op = "focus_app"
             raw_app = m.group("app")
 
