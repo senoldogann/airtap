@@ -6,10 +6,16 @@ Latency measured against the real Gemini API with the production system prompt
 * fast lane  ``gemini-3.5-flash-lite`` @minimal: 0.7-0.9 s per plan
 * smart lane ``gemini-3.8-flash`` @low:          2.0-2.5 s per plan
 
-Most goals ("open Spotify", "type hello", "click Send") are single-shot and go to
-the fast lane. The smart lane is reserved for calls where a wrong plan costs more
-than 1.5 s: long multi-step goals, recovery after drift or a detected loop, the
-third and later turn of one goal, and schema repair.
+Most goals ("open Spotify", "type hello", "click Send", "fill in name, e-mail and
+send") are single-shot and go to the fast lane. The smart lane is reserved for calls
+where a wrong plan costs more than 1.5 s: goals that need reasoning or depend on an
+earlier step's result, recovery after drift or a detected loop, the third and later
+turn of one goal, and schema repair.
+
+A list of fields or steps is not reasoning: the planning eval (2026-12-17) routed
+"create a note and type 'milk, bread, eggs'" and "move rapor_eski.pdf to the trash"
+to the smart lane (commas in the quoted text, "rapor" in the file name) for +1.5 s,
+while the fast lane passed both 3 of 3.
 """
 
 from __future__ import annotations
@@ -66,9 +72,11 @@ _COMPLEX_PATTERN = re.compile(
     r"(?<!\w)(?:" + "|".join(re.escape(m) for m in _STEM_MARKERS) + r"|(?:" + "|".join(re.escape(m) for m in _WORD_MARKERS) + r")(?!\w))",
     re.IGNORECASE,
 )
-_CLAUSE_SPLIT = re.compile(r"[,;.]|\bve\b|\band\b", re.IGNORECASE)
+# Text the user dictates or names ('...', "...", file names) is data, not instructions to reason about.
+# A quote opens and closes at a word edge, so Turkish suffix apostrophes ("Spotify'ı", "Safari'yi") are kept.
+_QUOTED = re.compile(r"(?<!\w)'[^']+'(?!\w)|\"[^\"]*\"|‘[^’]*’|“[^”]*”")
+_FILE_NAME = re.compile(r"\S+\.[A-Za-z0-9]{1,5}\b|\S*_\S*")
 _LONG_GOAL_CHARS = 160
-_MANY_CLAUSES = 4
 _DEEP_TURN_COUNT = 2
 
 
@@ -93,15 +101,28 @@ class RouteInput:
     is_schema_repair: bool
 
 
+def instruction_text(goal: str) -> str:
+    """The goal without the quoted text and file names it carries as data."""
+    return _FILE_NAME.sub(" ", _QUOTED.sub(" ", goal)).strip()
+
+
 def is_complex_goal(goal: str) -> bool:
-    """True when the goal reads like several dependent steps or needs reasoning."""
-    text = goal.strip()
-    if len(text) >= _LONG_GOAL_CHARS:
-        return True
-    if _COMPLEX_PATTERN.search(text):
-        return True
-    clauses = [c for c in _CLAUSE_SPLIT.split(text) if c.strip()]
-    return len(clauses) >= _MANY_CLAUSES
+    """True when the goal needs reasoning or depends on an earlier step's result."""
+    text = instruction_text(goal)
+    return len(text) >= _LONG_GOAL_CHARS or _COMPLEX_PATTERN.search(text) is not None
+
+
+# Models that answer HTTP 400 to thinkingLevel=MINIMAL (measured: gemini-3.8-flash, 2026-12-16).
+_NO_MINIMAL_THINKING: frozenset[str] = frozenset({"gemini-3.8-flash"})
+
+
+def supported_thinking(spec: str, wanted: ThinkingLevel) -> ThinkingLevel:
+    """``wanted``, raised to LOW for a model that rejects MINIMAL. The lane decides how hard to think;
+    the model decides the floor, so a pinned planner never gets a level it refuses."""
+    model = spec.partition(":")[2]
+    if wanted == "minimal" and model in _NO_MINIMAL_THINKING:
+        return "low"
+    return wanted
 
 
 def _smart(inp: RouteInput, reason: RouteReason) -> PlannerRoute:
@@ -123,4 +144,4 @@ def choose_planner_route(inp: RouteInput) -> PlannerRoute:
         return _smart(inp, "complex_goal")
     if inp.prior_turns == 1:
         return PlannerRoute(spec=inp.fast_spec, thinking_level="low", reason="follow_up")
-    return PlannerRoute(spec=inp.fast_spec, thinking_level="minimal", reason="simple")
+    return PlannerRoute(spec=inp.fast_spec, thinking_level=supported_thinking(inp.fast_spec, "minimal"), reason="simple")

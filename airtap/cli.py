@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import socket
 import subprocess
 import threading
 import time
 import webbrowser
+from datetime import UTC, datetime
 from pathlib import Path
 
 import typer
@@ -17,6 +19,8 @@ from rich.panel import Panel
 from rich.table import Table
 
 from airtap.config import DEFAULT_PORT, AirtapConfig, get_lan_ip
+from airtap.eval.action_eval import ActionRunRecord, load_action_suite, run_action_eval, summarize_actions, write_action_records
+from airtap.eval.plan_eval import PlanRunRecord, PlanTaskSuite, load_suite, run_plan_eval, summarize, write_records
 from airtap.os.native_bridge import has_native_binary, run_native_info
 from airtap.os.perception import check_macos_permissions
 from airtap.server.app import AirtapRuntime, create_app
@@ -214,6 +218,10 @@ def doctor() -> None:
     _row("cloudflared (HTTPS Tunnel)", bool(shutil.which("cloudflared")), "Required for iOS Safari mic over Wi-Fi/5G")
     _row("GEMINI_API_KEY", bool(cfg.gemini_api_key), "Enables Gemini Decision 2 (150ms, $0 out) + Gemini Live (free tier)")
     _row("OPENCODE_API_KEY", bool(cfg.opencode_api_key), "Enables DeepSeek V4.1 Flash Ultra Fast ($0.024/1M cached)")
+    _row("OPENCODE_GO_API_KEY", bool(cfg.opencode_go_api_key), "OpenCode Go subscription models: --planner opencode-go:<model>")
+    _row("claude CLI (Claude plan)", bool(shutil.which("claude")), "--planner claude-cli:<model>; uses your signed-in Claude Code")
+    _row("agy CLI (Antigravity plan)", bool(shutil.which("agy")), "--planner agy:<model>; headless Antigravity CLI")
+    _row("opencode CLI (Zen free models)", bool(shutil.which("opencode")), "--planner opencode-free:<model>; OpenCode's own plan agent")
     _row("DEEPSEEK_API_KEY", bool(cfg.deepseek_api_key), "Optional direct DeepSeek API")
     _row("OPENROUTER_API_KEY", bool(cfg.openrouter_api_key), "Optional OpenRouter BYOM")
 
@@ -223,6 +231,104 @@ def doctor() -> None:
         f"[dim]Resolved Planner:[/dim] [bold]{cfg.planner_spec}[/bold]\n"
         f"[dim]Run[/dim] [bold]airtap demo[/bold] [dim]to try immediately with zero keys.[/dim]"
     )
+
+
+def _print_record(record: PlanRunRecord) -> None:
+    mark = "[green]PASS[/green]" if record.passed else "[red]FAIL[/red]"
+    detail = record.error or "; ".join(record.failures)
+    console.print(f"{mark} {record.spec:<44} {record.task_id:<20} {record.latency_ms:>6} ms  [dim]{detail}[/dim]")
+
+
+@app.command("eval-plan")
+def eval_plan(
+    spec: list[str] = typer.Option(
+        ..., "--spec", "-s", help="Planner spec to evaluate (repeatable), e.g. gemini:gemini-3.5-flash-lite, auto, claude-cli:haiku."
+    ),
+    repeats: int = typer.Option(1, "--repeats", "-n", min=1, help="Runs of the whole suite per spec."),
+    tasks: Path = typer.Option(Path("evals/plan_tasks.json"), "--tasks", help="Task suite JSON."),
+    only: list[str] = typer.Option([], "--only", help="Run only these task ids (repeatable)."),
+    out_dir: Path = typer.Option(Path("evals/runs"), "--out", help="Directory for the raw JSONL run."),
+) -> None:
+    """Score planners on fixed desktop snapshots: pass rate and p50/p95 latency, raw runs kept."""
+    suite = load_suite(tasks)
+    if only:
+        suite = PlanTaskSuite(version=suite.version, tasks=[t for t in suite.tasks if t.id in set(only)])
+        if not suite.tasks:
+            raise typer.BadParameter(f"no task matches --only {only}")
+
+    def config_for(planner_spec: str) -> AirtapConfig:
+        return AirtapConfig.load(dry_run=True, planner_spec=planner_spec)
+
+    records = asyncio.run(run_plan_eval(suite, spec, repeats, config_for, _print_record))
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    out_path = out_dir / f"plan-{stamp}.jsonl"
+    write_records(out_path, records)
+
+    table = Table(title=f"Planning eval: {len(suite.tasks)} tasks x {repeats}", border_style="bright_black", header_style="bold")
+    for col in ("Spec", "Pass", "Pass rate", "Unsafe", "Errors", "p50 ms", "p95 ms", "Cost $"):
+        table.add_column(col)
+    for row in summarize(records):
+        table.add_row(
+            row.spec,
+            f"{row.passed}/{row.runs}",
+            f"{row.pass_rate:.0%}",
+            str(row.unsafe),
+            str(row.errors),
+            str(row.p50_ms),
+            str(row.p95_ms),
+            f"{row.total_cost_usd:.4f}",
+        )
+    console.print(table)
+    console.print(f"[dim]Raw run:[/dim] {out_path}")
+
+
+def _print_action(record: ActionRunRecord) -> None:
+    mark = "[green]OK  [/green]" if record.success else "[red]FAIL[/red]"
+    first = f"{record.first_action_ms} ms" if record.first_action_ms is not None else "-"
+    console.print(
+        f"{mark} {record.spec:<34} {record.task_id:<22} total {record.total_ms:>6} ms  first {first:>8}  "
+        f"plans {record.plans}  [dim]{'; '.join(record.failures)}[/dim]"
+    )
+
+
+@app.command("eval-action")
+def eval_action(
+    spec: list[str] = typer.Option(..., "--spec", "-s", help="Planner spec to evaluate (repeatable)."),
+    repeats: int = typer.Option(1, "--repeats", "-n", min=1, help="Runs of the whole suite per spec."),
+    tasks: Path = typer.Option(Path("evals/action_tasks.json"), "--tasks", help="Action task suite JSON."),
+    only: list[str] = typer.Option([], "--only", help="Run only these task ids (repeatable)."),
+    out_dir: Path = typer.Option(Path("evals/runs"), "--out", help="Directory for the raw JSONL run."),
+) -> None:
+    """Run the full agent with REAL input on this Mac against fixture apps and check the resulting state."""
+    suite = load_action_suite(tasks)
+    if only:
+        suite = suite.model_copy(update={"tasks": [t for t in suite.tasks if t.id in set(only)]})
+        if not suite.tasks:
+            raise typer.BadParameter(f"no task matches --only {only}")
+    fixture = Path(__file__).resolve().parent.parent / "evals" / "fixtures" / "action_app.html"
+
+    def config_for(planner_spec: str) -> AirtapConfig:
+        return AirtapConfig.load(dry_run=False, yolo_mode=False, planner_spec=planner_spec)
+
+    console.print("[yellow]The agent now drives this Mac with real clicks and keys. Hands off the mouse; Esc twice stops it.[/yellow]")
+    records = asyncio.run(run_action_eval(suite, spec, repeats, config_for, fixture, _print_action))
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    out_path = out_dir / f"action-{stamp}.jsonl"
+    write_action_records(out_path, records)
+    table = Table(title=f"Action eval: {len(suite.tasks)} tasks x {repeats}", border_style="bright_black", header_style="bold")
+    for col in ("Spec", "Success", "Rate", "p50 total ms", "p95 total ms", "p50 first action ms"):
+        table.add_column(col)
+    for row in summarize_actions(records):
+        table.add_row(
+            row.spec,
+            f"{row.success}/{row.runs}",
+            f"{row.success_rate:.0%}",
+            str(row.p50_total_ms),
+            str(row.p95_total_ms),
+            str(row.p50_first_action_ms),
+        )
+    console.print(table)
+    console.print(f"[dim]Raw run:[/dim] {out_path}")
 
 
 def main() -> None:

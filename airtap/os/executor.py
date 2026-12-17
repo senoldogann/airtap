@@ -42,12 +42,13 @@ from airtap.models import (
     ApprovalRequest,
     AXNode,
     DesktopSnapshot,
+    ExpectAssertion,
     MacroPlan,
     MacroStep,
     RiskLevel,
 )
 from airtap.os.perception import AXInspector, _redact_value
-from airtap.os.safety import evaluate_step_risk, is_safe_url
+from airtap.os.safety import EDITABLE_ROLES, evaluate_step_risk, is_safe_url
 
 if TYPE_CHECKING:
     from airtap.os.native_bridge import NativeDaemonClient
@@ -106,6 +107,79 @@ def cursor_path(points: list[list[float]], max_points: int) -> list[list[float]]
         stride = (len(points) - 1) / (max_points - 1)
         picked = [points[round(i * stride)] for i in range(max_points)]
     return [[round(p[0], 1), round(p[1], 1)] for p in picked]
+
+
+# Ops that post events through the HID tap: the target app handles them from its event queue, later.
+_HID_OPS: frozenset[str] = frozenset({"click_xy", "double_click", "right_click", "drag", "draw_path", "type", "hotkey", "key", "scroll"})
+# How long an app needs to drain posted HID events before a direct AXPress may act (an AXPress runs at
+# once and overtook a checkbox click in the action eval: the form was sent unchecked, 2026-12-17).
+HID_SETTLE_S = 0.12
+
+
+# Keys that only move the caret or the selection. Modifiers are ignored: cmd+down, shift+end, opt+left.
+_CARET_KEYS: frozenset[str] = frozenset({"up", "down", "left", "right", "home", "end", "pageup", "pagedown", "page_up", "page_down", "tab"})
+_MODIFIER_KEYS: frozenset[str] = frozenset({"cmd", "command", "ctrl", "control", "opt", "option", "alt", "shift", "fn"})
+# Roles whose AXPress opens a menu the app shows a moment later.
+_MENU_ROLES: frozenset[str] = frozenset({"AXPopUpButton", "AXMenuButton"})
+# How long a menu needs to open after an AXPress before keys reach it (the action eval sent Down + Return
+# 17 ms after pressing a <select>; Safari dropped them and the country stayed unchanged, 2026-12-17).
+MENU_SETTLE_S = 0.35
+# A menu closes and its pop-up shows the new value later than 250 ms: the eval reported false drift on
+# the Return that picked a country, then spent ~3 s on a checkpoint and a replan (2026-12-17).
+MENU_VERIFY_WINDOW_S = 3.0
+MENU_VERIFY_MS = 900
+
+
+# Shortcuts that select or copy: the AX tree stays as it was (cmd+a reported false drift, and the empty
+# replan after it ended the run before cmd+c, action eval 2026-12-17).
+_SELECT_COPY_HOTKEYS: frozenset[frozenset[str]] = frozenset({frozenset({"cmd", "a"}), frozenset({"cmd", "c"})})
+
+
+def moves_caret_only(step: MacroStep) -> bool:
+    """Whether a key or hotkey step only moves the caret, selects or copies."""
+    if step.op == "key":
+        keys = [step.name or ""]
+    elif step.op == "hotkey":
+        keys = list(step.keys or [])
+    else:
+        return False
+    named = [k.strip().lower() for k in keys if k.strip()]
+    if frozenset("cmd" if k == "command" else k for k in named) in _SELECT_COPY_HOTKEYS:
+        return True
+    plain = [k for k in named if k not in _MODIFIER_KEYS]
+    return bool(plain) and all(k in _CARET_KEYS for k in plain)
+
+
+def expectation_to_verify(step: MacroStep, node: AXNode | None) -> ExpectAssertion | None:
+    """The step's expectation minus ``ax_changed`` when the step cannot change the AX tree.
+
+    Focusing a text field or moving the caret leaves the AX tree and its hash unchanged, so that expectation
+    reported false UI drift: a checkpoint plus a replan (~2.7 s), and once an empty replan that ended the
+    run before the text was typed (action eval, 2026-12-17)."""
+    exp = step.expect
+    if exp is None or not exp.ax_changed:
+        return exp
+    focus_click = step.op == "click_ax" and node is not None and node.role in EDITABLE_ROLES
+    if not focus_click and not moves_caret_only(step):
+        return exp
+    return exp.model_copy(update={"ax_changed": None})
+
+
+def scroll_point(step_point: tuple[float, float] | None, canvas: dict[str, int] | None) -> tuple[int, int] | None:
+    """Where a scroll lands: the planner's point, else the middle of the window's main scroll area.
+
+    A scroll wheel event goes to the window under its location; without one it used the user's pointer, which
+    sat over another app, and the page never moved (action eval, 2026-12-17)."""
+    if step_point is not None:
+        return int(round(step_point[0])), int(round(step_point[1]))
+    if canvas is not None:
+        return canvas["x"] + canvas["w"] // 2, canvas["y"] + canvas["h"] // 2
+    return None
+
+
+def posted_hid_input(op: str, detail: str) -> bool:
+    """Whether a finished step went through the HID tap (as opposed to a direct AXPress)."""
+    return op in _HID_OPS or (op == "click_ax" and not detail.startswith("AXPress"))
 
 
 def should_restore_pointer(now: tuple[float, float], left_at: tuple[float, float], tolerance: float) -> bool:
@@ -238,6 +312,8 @@ class SpeculativeExecutor:
         self.yolo_mode = yolo_mode and (not self.dry_run) and (not inspector.demo_mode)
         self.step_pacing_ms = step_pacing_ms
         self.daemon = daemon
+        self._last_hid_input_t = 0.0
+        self._menu_opened_t = 0.0
         self._active_proc: asyncio.subprocess.Process | None = None
 
     def terminate_active_process(self) -> None:
@@ -311,15 +387,17 @@ class SpeculativeExecutor:
             self._inject_key("return")
         return not abort_event.is_set()
 
-    def _inject_scroll(self, dx: int, dy: int, x: int | None = None, y: int | None = None) -> None:
+    def _inject_scroll(self, dx: int, dy: int, at: tuple[int, int] | None) -> None:
         if platform.system() != "Darwin":
             return
         import Quartz
 
-        if x is not None and y is not None:
-            move = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (float(x), float(y)), Quartz.kCGMouseButtonLeft)
-            Quartz.CGEventPost(Quartz.kCGHIDEventTap, move)
         ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, int(dy), int(dx))
+        if at is not None:
+            point = (float(at[0]), float(at[1]))
+            move = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, move)
+            Quartz.CGEventSetLocation(ev, point)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
     def _map_xy(self, x: float, y: float, space: str, snap: DesktopSnapshot) -> tuple[float, float]:
@@ -446,6 +524,8 @@ class SpeculativeExecutor:
         prefix = "[DRY-RUN] " if run_dry else ""
         use_daemon = (not run_dry) and (self.daemon is not None) and (not self.inspector.demo_mode)
         cur_snap = snap or DesktopSnapshot()
+        if not run_dry and op in ("key", "hotkey", "type"):
+            await self._settle_after_menu()
 
         if op in ("focus_app", "launch_app"):
             app = step.app or "Finder"
@@ -496,6 +576,7 @@ class SpeculativeExecutor:
                 if not run_dry:
                     pressed_bg = False
                     if use_daemon and self.daemon is not None and resolved_node.role != "OCRText":
+                        await self._settle_after_hid()
                         res = await self.daemon.press_at(
                             resolved_node.cx,
                             resolved_node.cy,
@@ -503,6 +584,8 @@ class SpeculativeExecutor:
                             expected_role=resolved_node.role,
                         )
                         pressed_bg = bool(res.get("ok"))
+                        if pressed_bg and resolved_node.role in _MENU_ROLES:
+                            self._menu_opened_t = time.perf_counter()
                     if not pressed_bg:
                         saved = await self._pointer_position() if use_daemon else None
                         await asyncio.to_thread(self._inject_click, resolved_node.cx, resolved_node.cy)
@@ -640,15 +723,16 @@ class SpeculativeExecutor:
             return True, f"{prefix}Key {k}"
 
         if op == "scroll":
-            sx_opt: int | None = None
-            sy_opt: int | None = None
-            if step.x is not None and step.y is not None:
-                fx, fy = self._map_xy(step.x, step.y, resolve_space(step), cur_snap)
-                sx_opt, sy_opt = int(round(fx)), int(round(fy))
-            scroll_pt = (float(sx_opt), float(sy_opt)) if sx_opt is not None and sy_opt is not None else None
+            step_pt = self._map_xy(step.x, step.y, resolve_space(step), cur_snap) if step.x is not None and step.y is not None else None
+            target = scroll_point(step_pt, cur_snap.canvas_bounds)
+            scroll_pt = (float(target[0]), float(target[1])) if target is not None else None
             self._show_cursor("scroll", scroll_pt, [], 0, step.label or "", cur_snap)
             if not run_dry:
-                await asyncio.to_thread(self._inject_scroll, step.dx, step.dy, sx_opt, sy_opt)
+                saved = await self._pointer_position() if use_daemon and scroll_pt is not None else None
+                await asyncio.to_thread(self._inject_scroll, step.dx, step.dy, target)
+                if scroll_pt is not None:
+                    await asyncio.sleep(HID_SETTLE_S)
+                    await self._restore_pointer(saved, scroll_pt)
             return True, f"{prefix}Scrolled ({step.dx},{step.dy})"
 
         if op == "wait_ui":
@@ -806,6 +890,18 @@ class SpeculativeExecutor:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(abort_event.wait(), timeout=seconds)
 
+    async def _settle_after_menu(self) -> None:
+        """Let a menu opened by an AXPress appear before keys are posted to it."""
+        wait = MENU_SETTLE_S - (time.perf_counter() - self._menu_opened_t)
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+    async def _settle_after_hid(self) -> None:
+        """Let the front app drain HID events posted just before, so a direct AXPress can't overtake them."""
+        wait = HID_SETTLE_S - (time.perf_counter() - self._last_hid_input_t)
+        if wait > 0:
+            await asyncio.sleep(wait)
+
     async def _verify_expect(
         self,
         step: MacroStep,
@@ -824,7 +920,10 @@ class SpeculativeExecutor:
             latest = await self.inspector.snapshot_async((before.screen_w, before.screen_h), daemon=self.daemon, allow_ocr=False)
             return True, "", latest
 
-        deadline = time.perf_counter() + (max(exp.wait_ms or 250, 120) / 1000.0)
+        wait_ms = max(exp.wait_ms or 250, 120)
+        if time.perf_counter() - self._menu_opened_t < MENU_VERIFY_WINDOW_S:
+            wait_ms = max(wait_ms, MENU_VERIFY_MS)
+        deadline = time.perf_counter() + (wait_ms / 1000.0)
         latest = before
         last_cdp_check = 0.0
         cached_cdp_url: str | None = None
@@ -988,6 +1087,8 @@ class SpeculativeExecutor:
                 await on_step(step, "running", (resolved_node.title if resolved_node else step.label) or step.op, 0)
 
             step_ok, detail = await self._run_single_step(step, resolved_node, abort_event, run_dry=run_dry, snap=snap)
+            if step_ok and not run_dry and posted_hid_input(step.op, detail):
+                self._last_hid_input_t = time.perf_counter()
             step_logs.append(f"{step.op}: {'OK' if step_ok else 'FAIL'} -> {detail}")
             if abort_event.is_set():
                 if on_step:
@@ -1029,7 +1130,8 @@ class SpeculativeExecutor:
                     step_logs=step_logs,
                 )
 
-            ok, drift_reason, snap = await self._verify_expect(step, snap, abort_event, run_dry=run_dry)
+            verify_step = step.model_copy(update={"expect": expectation_to_verify(step, resolved_node)})
+            ok, drift_reason, snap = await self._verify_expect(verify_step, snap, abort_event, run_dry=run_dry)
             dur = int((time.perf_counter() - step_t0) * 1000)
 
             if not ok:

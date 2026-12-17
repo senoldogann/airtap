@@ -10,20 +10,25 @@ import os
 import re
 import tempfile
 import time
-from dataclasses import replace
+import uuid
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import httpx
 from pydantic import ValidationError
 
+from airtap import __version__
 from airtap.config import (
     DEEPSEEK_BASE_URL,
     OPENCODE_BASE_URL,
+    OPENCODE_GO_BASE_URL,
     OPENROUTER_BASE_URL,
     AirtapConfig,
     estimate_cost_usd,
 )
+from airtap.engine.cli_providers import CliProviderError, call_cli_provider, is_cli_spec
+from airtap.engine.dictation import restore_dictation
 from airtap.engine.prompt_cache import PromptCacheBuilder
 from airtap.engine.routing import RouteInput, choose_planner_route
 from airtap.models import DesktopSnapshot, ExpectAssertion, MacroPlan, MacroStep, SavedRoutine, TouchPoint, now_ms
@@ -35,6 +40,21 @@ _VALID_OPS_SUMMARY = (
     "right_click, drag, draw_path, sketch_image, generate_image, type, hotkey, key, scroll, "
     "wait_ui, observe, shell, say, done"
 )
+
+
+# Subscription CLIs start a process per call; give them room, and one retry.
+_CLI_TIMEOUT_S = 60.0
+_CLI_ATTEMPTS = 2
+
+
+@dataclass(frozen=True)
+class CompatEndpoint:
+    """An OpenAI-compatible chat endpoint and the headers its provider needs."""
+
+    base_url: str
+    model: str
+    api_key: str
+    extra_headers: tuple[tuple[str, str], ...]
 
 
 class PlannerError(RuntimeError):
@@ -72,6 +92,8 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
 
 
 def _model_supports_vision(spec: str) -> bool:
+    if is_cli_spec(spec):
+        return False
     low = spec.lower()
     return any(k in low for k in ("gemini", "deepseek-v4.1-flash", "vl", "claude", "gpt-"))
 
@@ -155,6 +177,8 @@ class MacroPlanner:
         self.config = config
         self.cache_builder = cache_builder or PromptCacheBuilder()
         self._client: httpx.AsyncClient | None = None
+        # OpenCode Go routes and caches per conversation: one stable id per planner.
+        self._go_session = uuid.uuid4().hex
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -236,16 +260,25 @@ class MacroPlanner:
             cost_usd=0.0,
         )
 
-    def _resolve_openai_compat(self, spec: str) -> tuple[str, str, str]:
+    def _resolve_openai_compat(self, spec: str) -> CompatEndpoint:
         provider, _, model_id = spec.partition(":")
         if provider == "opencode":
-            return OPENCODE_BASE_URL, model_id or "deepseek-v4.1-flash-ultra-fast", self.config.opencode_api_key or ""
+            return CompatEndpoint(OPENCODE_BASE_URL, model_id or "deepseek-v4.1-flash-ultra-fast", self.config.opencode_api_key or "", ())
+        if provider == "opencode-go":
+            if not model_id:
+                raise PlannerError("opencode-go needs a model, e.g. opencode-go:deepseek-v4.1-flash")
+            if not self.config.opencode_go_api_key:
+                raise PlannerError("opencode-go needs OPENCODE_GO_API_KEY (an OpenCode Console key with a Go subscription)")
+            headers = (("x-opencode-session", self._go_session), ("User-Agent", f"airtap/{__version__}"))
+            return CompatEndpoint(OPENCODE_GO_BASE_URL, model_id, self.config.opencode_go_api_key, headers)
         if provider == "deepseek":
-            return DEEPSEEK_BASE_URL, model_id or "deepseek-chat", self.config.deepseek_api_key or ""
+            return CompatEndpoint(DEEPSEEK_BASE_URL, model_id or "deepseek-chat", self.config.deepseek_api_key or "", ())
         if provider == "openrouter":
-            return OPENROUTER_BASE_URL, model_id or "deepseek/deepseek-v4.1-flash:nitro", self.config.openrouter_api_key or ""
+            return CompatEndpoint(
+                OPENROUTER_BASE_URL, model_id or "deepseek/deepseek-v4.1-flash:nitro", self.config.openrouter_api_key or "", ()
+            )
         if provider == "ollama":
-            return "http://127.0.0.1:11434/v1", model_id or "qwen2.5-vl", "ollama"
+            return CompatEndpoint("http://127.0.0.1:11434/v1", model_id or "qwen2.5-vl", "ollama", ())
         raise PlannerError(f"Unsupported OpenAI-compatible provider: {provider}")
 
     async def _post_with_retry(self, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
@@ -285,7 +318,7 @@ class MacroPlanner:
         webp_b64: str | None,
         image_mime: str = "image/webp",
     ) -> tuple[dict[str, Any], int, int, int]:
-        base_url, model_id, api_key = self._resolve_openai_compat(spec)
+        endpoint = self._resolve_openai_compat(spec)
         if webp_b64 and _model_supports_vision(spec):
             user_content: Any = [
                 {"type": "text", "text": user_text},
@@ -295,7 +328,7 @@ class MacroPlanner:
             user_content = user_text
 
         body = {
-            "model": model_id,
+            "model": endpoint.model,
             "temperature": 0.1,
             "max_tokens": 2200,
             "messages": [
@@ -303,11 +336,11 @@ class MacroPlanner:
                 {"role": "user", "content": user_content},
             ],
         }
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+        headers = {"Content-Type": "application/json", **dict(endpoint.extra_headers)}
+        if endpoint.api_key:
+            headers["Authorization"] = f"Bearer {endpoint.api_key}"
 
-        data = await self._post_with_retry(f"{base_url.rstrip('/')}/chat/completions", headers, body)
+        data = await self._post_with_retry(f"{endpoint.base_url.rstrip('/')}/chat/completions", headers, body)
         choices = data.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             raise PlannerError("Provider returned empty choices")
@@ -379,6 +412,14 @@ class MacroPlanner:
         image_mime: str,
         thinking_level: str = "minimal",
     ) -> tuple[dict[str, Any], int, int, int]:
+        if is_cli_spec(spec):
+            try:
+                reply = await call_cli_provider(
+                    spec, system_prompt, user_text, self.config.data_dir / "cli-workdir", _CLI_TIMEOUT_S, _CLI_ATTEMPTS
+                )
+            except CliProviderError as exc:
+                raise PlannerError(f"{spec}: {exc}") from exc
+            return _extract_json_object(reply.text), reply.input_tokens, reply.cached_tokens, reply.output_tokens
         if spec.startswith("gemini:"):
             model_id = spec.split(":", 1)[1]
             return await self._call_gemini(
@@ -487,9 +528,10 @@ class MacroPlanner:
         except Exception as exc:
             raise PlannerError(f"Unexpected planner failure ({route.spec}): {exc}") from exc
 
-        steps = self._attach_fingerprints(steps, snapshot)
+        steps = self._attach_fingerprints(restore_dictation(steps, goal), snapshot)
         latency_ms = int((time.perf_counter() - t0) * 1000)
-        cost = estimate_cost_usd(route.spec, total_p_tok, total_c_tok, total_o_tok)
+        # Subscription CLIs draw on the user's plan quota, not per-token billing.
+        cost = 0.0 if is_cli_spec(route.spec) else estimate_cost_usd(route.spec, total_p_tok, total_c_tok, total_o_tok)
         done_flag = bool(parsed.get("done", False)) or any(s.op == "done" for s in steps)
 
         return MacroPlan(

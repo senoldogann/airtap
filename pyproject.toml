@@ -57,6 +57,10 @@ select = ["E", "F", "W", "B", "I", "UP", "SIM"]
 # SIM108: ternaries over long numpy expressions read worse than if/else.
 ignore = ["E501", "SIM108"]
 
+[tool.ruff.lint.flake8-bugbear]
+# Typer declares CLI options as parameter defaults by design.
+extend-immutable-calls = ["typer.Option", "typer.Argument"]
+
 [tool.basedpyright]
 include = ["airtap", "tests"]
 pythonVersion = "3.11"

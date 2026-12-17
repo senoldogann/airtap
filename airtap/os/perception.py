@@ -49,6 +49,21 @@ INTERACTIVE_ROLES = {
 }
 
 _CONTAINER_ROLES = {"AXRow", "AXCell", "AXScrollArea", "AXGroup"}
+# Text-only roles: not listed as elements, but their text feeds the content hash so a step that only
+# changes page text (search results, a reply, a counter) still counts as a UI change.
+_CONTENT_ROLES = {"AXStaticText", "AXHeading"}
+
+
+def content_hash(texts: list[str]) -> str:
+    """Digest of the visible text, the same as the daemon's ``content_hash``."""
+    return hashlib.sha256("\x1f".join(texts).encode("utf-8")).hexdigest()[:12]
+
+
+def build_ax_hash(front_app: str, window_title: str, elements: list[AXNode], content_digest: str) -> str:
+    """Hash of the UI state: front app, window, listed elements and the visible text."""
+    hash_src = f"{front_app}|{window_title}|{content_digest}|" + "|".join(f"{e.fingerprint}:{e.value}" for e in elements)
+    return hashlib.sha1(hash_src.encode("utf-8")).hexdigest()[:12]
+
 
 _SECRET_VALUE_RE = re.compile(r"(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9\-_]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9\-_.]{16,})")
 
@@ -321,8 +336,9 @@ class AXInspector:
 
     def _collect_macos_ax(
         self, app_el: Any, app_name: str, bundle_id: str, pid: int, screen_size: tuple[int, int]
-    ) -> tuple[str, list[AXNode]]:
+    ) -> tuple[str, list[AXNode], list[str]]:
         nodes: list[AXNode] = []
+        texts: list[str] = []
         window_title = ""
         sw, sh = screen_size
         try:
@@ -337,7 +353,7 @@ class AXInspector:
 
             err, focused_win = AS.AXUIElementCopyAttributeValue(app_el, "AXFocusedWindow", None)
             if err != 0 or focused_win is None:
-                return "", []
+                return "", [], []
             AS.AXUIElementSetMessagingTimeout(focused_win, 0.15)
 
             err_t, title_val = AS.AXUIElementCopyAttributeValue(focused_win, "AXTitle", None)
@@ -355,6 +371,13 @@ class AXInspector:
 
                 err_r, role = AS.AXUIElementCopyAttributeValue(el, "AXRole", None)
                 role_s = str(role) if err_r == 0 and role else ""
+
+                if role_s in _CONTENT_ROLES:
+                    _, text_val = AS.AXUIElementCopyAttributeValue(el, "AXValue", None)
+                    if not text_val:
+                        _, text_val = AS.AXUIElementCopyAttributeValue(el, "AXTitle", None)
+                    if isinstance(text_val, str) and text_val:
+                        texts.append(text_val[:200])
 
                 if role_s in INTERACTIVE_ROLES:
                     _, title = AS.AXUIElementCopyAttributeValue(el, "AXTitle", None)
@@ -409,7 +432,7 @@ class AXInspector:
                         queue.append((ch, depth + 1))
         except Exception as exc:
             logger.warning("macOS AX collection failed for '%s': %s", app_name, exc)
-        return window_title, nodes
+        return window_title, nodes, texts
 
     def _demo_elements(self) -> list[AXNode]:
         raw = [
@@ -434,10 +457,6 @@ class AXInspector:
             for nid, role, title, x, y, w, h in raw
         ]
 
-    def _build_hash(self, front_app: str, window_title: str, elements: list[AXNode]) -> str:
-        hash_src = f"{front_app}|{window_title}|" + "|".join(f"{e.fingerprint}:{e.value}" for e in elements)
-        return hashlib.sha1(hash_src.encode("utf-8")).hexdigest()[:12]
-
     def snapshot(
         self,
         screen_size: tuple[int, int] | None = None,
@@ -448,6 +467,7 @@ class AXInspector:
         t0 = time.perf_counter()
         sz = screen_size or ((1440, 900) if self.demo_mode else get_logical_screen_size())
         bundle_id = ""
+        texts: list[str] = []
         if self.demo_mode or platform.system() != "Darwin":
             elements = self._demo_elements()
             front_app = "Google Chrome"
@@ -458,7 +478,7 @@ class AXInspector:
             window_title = ""
             elements = []
             if app_el is not None:
-                window_title, elements = self._collect_macos_ax(app_el, front_app, bundle_id, pid, sz)
+                window_title, elements, texts = self._collect_macos_ax(app_el, front_app, bundle_id, pid, sz)
             if allow_ocr and len(elements) < 5:
                 cache_key = f"{front_app}|{window_title}"
                 now = time.monotonic()
@@ -474,7 +494,7 @@ class AXInspector:
                 if ocr_nodes:
                     elements = elements + ocr_nodes[: max(0, self.max_nodes - len(elements))]
 
-        ax_hash = self._build_hash(front_app, window_title, elements)
+        ax_hash = build_ax_hash(front_app, window_title, elements, content_hash(texts))
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
         return DesktopSnapshot(
@@ -556,7 +576,7 @@ class AXInspector:
                     window_title=window_title,
                     screen_w=sw,
                     screen_h=sh,
-                    ax_hash=self._build_hash(front_app, window_title, elements),
+                    ax_hash=build_ax_hash(front_app, window_title, elements, str(res.get("content_hash") or "")),
                     elements=elements,
                     canvas_bounds=canvas_bounds,
                     captured_ms=int((time.perf_counter() - t0) * 1000),

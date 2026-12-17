@@ -147,6 +147,33 @@ def test_shell_terminal_hotkeys_and_reflex_inheritance_rules() -> None:
     assert evaluate_step_risk(MacroStep(op="say", text="Working on it", risk=0), reflex_risk=2)[0] == 0
 
 
+def test_keywords_in_spoken_or_unsubmitted_text_do_not_pause() -> None:
+    assert evaluate_step_risk(MacroStep(op="say", text="'Faturayı öde' eklendi", risk=0))[0] == 0
+    assert evaluate_step_risk(MacroStep(op="type", text="Faturayı öde", risk=0))[0] == 0
+    assert evaluate_step_risk(MacroStep(op="type", text="hesabımı sil", enter=True, risk=0))[0] == 2
+    pay = AXNode(id="ax_9", role="AXButton", title="Öde", x=0, y=0, w=10, h=10)
+    assert evaluate_step_risk(MacroStep(op="click_ax", ax_id="ax_9", risk=0), resolved_node=pay)[0] == 2
+
+
+def test_high_risk_goal_pauses_only_at_the_committing_step() -> None:
+    field = AXNode(id="ax_1", role="AXTextField", title="Name", x=0, y=0, w=10, h=10)
+    box = AXNode(id="ax_2", role="AXCheckBox", title="Newsletter", x=0, y=0, w=10, h=10)
+    button = AXNode(id="ax_3", role="AXButton", title="Continue", x=0, y=0, w=10, h=10)
+    password = AXNode(id="ax_4", role="AXSecureTextField", title="Password", x=0, y=0, w=10, h=10)
+
+    def risk(step: MacroStep, node: AXNode | None) -> int:
+        return evaluate_step_risk(step, reflex_risk=2, resolved_node=node)[0]
+
+    assert risk(MacroStep(op="click_ax", ax_id="ax_1", risk=0), field) == 0
+    assert risk(MacroStep(op="type", text="Ada Lovelace", risk=0), None) == 0
+    assert risk(MacroStep(op="click_ax", ax_id="ax_2", risk=0), box) == 0
+    assert risk(MacroStep(op="click_ax", ax_id="ax_3", risk=0), button) == 2
+    assert risk(MacroStep(op="click_ax", ax_id="ax_4", risk=0), password) == 2
+    assert risk(MacroStep(op="click_xy", x=5, y=5, risk=0), None) == 2
+    assert risk(MacroStep(op="type", text="hello", enter=True, risk=0), None) == 2
+    assert risk(MacroStep(op="key", name="return", risk=0), None) == 2
+
+
 def test_open_url_blocks_non_http_schemes() -> None:
     assert is_safe_url("https://github.com/trending") is True
     assert is_safe_url("http://127.0.0.1:8765") is True
