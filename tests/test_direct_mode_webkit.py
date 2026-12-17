@@ -312,7 +312,7 @@ def test_stream_status_jpeg_disconnect_and_recovery(server_url: str) -> None:
         sockets.append(ws)
         received: list[str] = []
         acks.append(received)
-        ws.on_message(lambda msg: received.append(msg) if msg == "ack" else None)
+        ws.on_message(lambda msg: received.append(msg) if isinstance(msg, str) and msg == "ack" else None)
         if len(sockets) == 1:
             ws.send(jpeg)
 
