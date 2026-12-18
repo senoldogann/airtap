@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Literal
@@ -205,11 +206,15 @@ class DirectInput:
                 return
             res = await self._daemon.scroll_px(x, y, dx, dy)
         elif ev.phase == "press":
+            t0 = time.perf_counter()
             res = await self._daemon.mouse_press(x, y, ev.button, ev.click_state)
+            log_button_edge(ev, x, y, bool(res.get("ok")), t0)
             if res.get("ok"):
                 self._held = ev
         elif ev.phase == "release":
+            t0 = time.perf_counter()
             res = await self._daemon.mouse_release(x, y, ev.button, ev.click_state)
+            log_button_edge(ev, x, y, bool(res.get("ok")), t0)
             if res.get("ok"):
                 self._held = None
         elif ev.phase == "move":
@@ -219,3 +224,21 @@ class DirectInput:
         if not res.get("ok"):
             kind = "scroll" if isinstance(ev, DirectScroll) else ev.phase
             raise DirectInputError(f"{kind} at ({int(x)},{int(y)}): {res.get('reason') or res.get('error') or res}")
+
+
+def log_button_edge(ev: DirectPointer, x: float, y: float, ok: bool, started: float) -> None:
+    """One press or release in the server log, in screen points: what a click that "did nothing" really sent.
+
+    Moves and drag steps are not logged (dozens a second)."""
+    logger.info(
+        "direct button",
+        extra={
+            "phase": ev.phase,
+            "button": ev.button,
+            "click_state": ev.click_state,
+            "x": round(x),
+            "y": round(y),
+            "ok": ok,
+            "daemon_ms": round((time.perf_counter() - started) * 1000, 1),
+        },
+    )
