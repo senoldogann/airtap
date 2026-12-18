@@ -21,6 +21,7 @@ class PlannerChoice:
     """One selectable planner: a fast-lane spec, a smart-lane spec and the text the phone shows."""
 
     id: str
+    provider: str
     label: str
     detail: str
     fast_spec: str
@@ -28,9 +29,18 @@ class PlannerChoice:
     needs: str  # "gemini-key", or the CLI binary name that must be on PATH
 
 
+@dataclass(frozen=True)
+class UnavailableChoice:
+    """A choice this Mac cannot run, with the reason the phone shows next to it."""
+
+    choice: PlannerChoice
+    reason: str
+
+
 _ALL_CHOICES: tuple[PlannerChoice, ...] = (
     PlannerChoice(
         id="gemini",
+        provider="Gemini",
         label="Gemini (hızlı)",
         detail="Önerilen · plan ~0,6 sn · 59/60 doğru",
         fast_spec=f"gemini:{GEMINI_PLANNER_MODEL}",
@@ -39,6 +49,7 @@ _ALL_CHOICES: tuple[PlannerChoice, ...] = (
     ),
     PlannerChoice(
         id="claude-sonnet",
+        provider="Claude",
         label="Claude Sonnet",
         detail="Plan ~2,9 sn · 20/20 doğru · Claude aboneliği",
         fast_spec="claude-cli:sonnet",
@@ -47,6 +58,7 @@ _ALL_CHOICES: tuple[PlannerChoice, ...] = (
     ),
     PlannerChoice(
         id="codex-terra",
+        provider="ChatGPT",
         label="ChatGPT Terra (Fast)",
         detail="Plan ~2 sn · 37/39 doğru · Fast · ChatGPT aboneliği",
         fast_spec="codex-cli:gpt-6.1-terra",
@@ -55,6 +67,7 @@ _ALL_CHOICES: tuple[PlannerChoice, ...] = (
     ),
     PlannerChoice(
         id="antigravity",
+        provider="Antigravity",
         label="Antigravity (Gemini 4)",
         detail="Plan ~4,4 sn · 20/20 doğru · Antigravity aboneliği",
         fast_spec="agy:gemini-4-hydrogen-low",
@@ -64,9 +77,27 @@ _ALL_CHOICES: tuple[PlannerChoice, ...] = (
 )
 
 
+def missing_reason(choice: PlannerChoice, has_gemini_key: bool, installed_clis: frozenset[str]) -> str | None:
+    """Why this Mac cannot run the choice, or None when it can: Gemini needs a key, CLI choices need their binary."""
+    if choice.needs == "gemini-key":
+        return None if has_gemini_key else "Gemini API anahtarı yok"
+    return None if choice.needs in installed_clis else f"{choice.needs} CLI bu Mac'te kurulu değil"
+
+
 def available_choices(has_gemini_key: bool, installed_clis: frozenset[str]) -> tuple[PlannerChoice, ...]:
-    """The choices this Mac can run: Gemini needs a key, CLI choices need their binary."""
-    return tuple(c for c in _ALL_CHOICES if (c.needs == "gemini-key" and has_gemini_key) or c.needs in installed_clis)
+    """The choices this Mac can run."""
+    return tuple(c for c in _ALL_CHOICES if missing_reason(c, has_gemini_key, installed_clis) is None)
+
+
+def unavailable_choices(has_gemini_key: bool, installed_clis: frozenset[str]) -> tuple[UnavailableChoice, ...]:
+    """The choices this Mac cannot run, each with its reason, so the phone lists every planner."""
+    found = ((c, missing_reason(c, has_gemini_key, installed_clis)) for c in _ALL_CHOICES)
+    return tuple(UnavailableChoice(choice=c, reason=reason) for c, reason in found if reason is not None)
+
+
+def spec_model(spec: str) -> str:
+    """The model part of a planner spec ("codex-cli:gpt-6.1-terra" -> "gpt-6.1-terra")."""
+    return spec.split(":", 1)[1] if ":" in spec else spec
 
 
 def find_choice(choices: tuple[PlannerChoice, ...], choice_id: str) -> PlannerChoice | None:

@@ -8,6 +8,7 @@ import {
   type StreamCodec,
   canDecodeH264,
 } from '../lib/h264'
+import { type PlannerOption, parsePlannerOptions } from '../lib/planners'
 import { speakOnDevice, stopSpeakingOnDevice } from '../lib/spokenResult'
 
 declare global {
@@ -51,6 +52,10 @@ export interface HelloState {
   demoMode: boolean
   deciderModel: string
   plannerModel: string
+  smartPlannerModel: string
+  /** The running choice's id; null for a planner pinned on the command line. */
+  plannerChoice: string | null
+  plannerOptions: PlannerOption[]
   liveModel: string
   liveVoiceAvailable: boolean
 }
@@ -174,7 +179,10 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     yoloMode: false,
     demoMode: false,
     deciderModel: 'gemini-decision-2',
-    plannerModel: 'gemini-3.1-flash-lite',
+    plannerModel: '',
+    smartPlannerModel: '',
+    plannerChoice: null,
+    plannerOptions: [],
     liveModel: 'browser-stt',
     liveVoiceAvailable: false,
   })
@@ -515,7 +523,10 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             yoloMode: Boolean(p.yolo_mode),
             demoMode: Boolean(p.demo_mode),
             deciderModel: String(p.decider_model || 'gemini-decision-2'),
-            plannerModel: String(p.planner_model || 'auto'),
+            plannerModel: String(p.planner_model || ''),
+            smartPlannerModel: String(p.smart_planner_model || ''),
+            plannerChoice: typeof p.planner_choice === 'string' ? p.planner_choice : null,
+            plannerOptions: parsePlannerOptions(p.planner_choices, p.planner_unavailable),
             liveModel: String(p.live_model || 'browser-stt'),
             liveVoiceAvailable: Boolean(p.live_voice_available),
           })
@@ -523,6 +534,13 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           if (Array.isArray(pending) && pending.length > 0) {
             setApproval(pending[0])
           }
+        } else if (msg.type === 'planner_changed') {
+          setHello((prev) => ({
+            ...prev,
+            plannerModel: String(p.planner_model || ''),
+            smartPlannerModel: String(p.smart_planner_model || ''),
+            plannerChoice: typeof p.planner_choice === 'string' ? p.planner_choice : null,
+          }))
         } else if (msg.type === 'clients_changed') {
           setHello((prev) => ({ ...prev, connectedClients: Number(p.connected_clients || 1) }))
         } else if (msg.type === 'voice_state') {
@@ -971,6 +989,13 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     [sendCtrl],
   )
 
+  const setPlanner = useCallback(
+    (choice: string) => {
+      sendCtrl('set_planner', { choice })
+    },
+    [sendCtrl],
+  )
+
   const sendDirectText = useCallback(
     (text: string, enter = false) => {
       sendCtrl('type_direct', { text, enter })
@@ -1230,6 +1255,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     triggerStop,
     respondApproval,
     setMode,
+    setPlanner,
     clearSteps,
     pressVoice,
     releaseVoice,

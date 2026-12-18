@@ -36,6 +36,7 @@ import {
 } from '@/lib/modifiers'
 import { LiveKeyboard } from './LiveKeyboard'
 import { AgentCursorGlass } from '@/components/AgentCursorGlass'
+import { PlannerPicker } from '@/components/PlannerPicker'
 
 type Theme = 'dark' | 'light'
 type RunMode = 'dry' | 'live' | 'yolo'
@@ -967,6 +968,18 @@ export function MobileApp() {
                     { value: 'live', label: 'Onaylı' },
                     { value: 'yolo', label: 'Onaysız' },
                   ]}
+                />
+              </SheetSection>
+
+              <SheetSection title="Model">
+                <PlannerPicker
+                  options={air.hello.plannerOptions}
+                  current={air.hello.plannerChoice}
+                  fastSpec={air.hello.plannerModel}
+                  smartSpec={air.hello.smartPlannerModel}
+                  deciderModel={air.hello.deciderModel}
+                  voiceModel={air.hello.liveVoiceAvailable ? air.hello.liveModel : 'Tarayıcının konuşma tanıması'}
+                  onPick={air.setPlanner}
                 />
               </SheetSection>
 

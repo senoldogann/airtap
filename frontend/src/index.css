@@ -433,6 +433,21 @@ body:has(.mobile-root) {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 
+/* A planner model in the settings sheet: raised when it is the running one, faded when this Mac cannot run it. */
+.planner-row {
+  background: var(--chip);
+  color: var(--fg);
+}
+
+.planner-row.is-selected {
+  background: var(--raised);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+.planner-row:disabled {
+  opacity: 0.5;
+}
+
 /* Push-to-talk waves: rings leave the composer while the mic is held; --lvl (0..1, set by the
    audio worklet) widens the glow with the voice. */
 .voice-anchor {
