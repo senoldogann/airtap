@@ -10,7 +10,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from airtap.config import AirtapConfig, estimate_cost_usd
 from airtap.engine.decision import DecisionGate
@@ -505,6 +505,12 @@ def resolve_app_name(raw: str, running_apps: list[str], installed_apps: list[str
             return choices[candidate]
         if candidate in installed:
             return installed[candidate]
+    running = {app.lower(): app for app in running_apps}
+    for candidate in candidates:
+        # "t3 code" is the running "T3 Code (Nightly)": a name said without its edition (live use, 2026-12-18)
+        prefixed = [app for key, app in running.items() if key.startswith(candidate + " ")]
+        if len(prefixed) == 1:
+            return prefixed[0]
     for candidate in candidates:
         close = difflib.get_close_matches(candidate, list(choices), n=1, cutoff=_APP_MATCH_CUTOFF)
         if close:
@@ -522,6 +528,89 @@ def _quit_target(cleaned: str) -> str | None:
     if not head or difflib.SequenceMatcher(None, verb, "kapat").ratio() < _APP_MATCH_CUTOFF:
         return None
     return head
+
+
+WindowAction = Literal["minimize", "front", "hide"]
+_WINDOW_VERBS: tuple[tuple[str, WindowAction], ...] = (
+    ("simge durumuna kucult", "minimize"),
+    ("asagi al", "minimize"),
+    ("kucult", "minimize"),
+    ("yukari al", "front"),
+    ("one al", "front"),
+    ("one getir", "front"),
+    ("gizle", "hide"),
+)
+_WINDOW_WORD_RE = re.compile(r"\s*\bpence\w*$")
+_WINDOW_EN_RE = re.compile(
+    r"^(?:(?P<verb>minimize|hide)\s+(?:the\s+)?(?P<app>.+?)(?:\s+window)?|bring\s+(?:the\s+)?(?P<front>.+?)\s+to\s+(?:the\s+)?front)$",
+    re.I,
+)
+_TR_FOLD = str.maketrans("şğıüöçâ", "sgiuoca")
+_THIS_WINDOW = {"", "bu", "bunu"}
+
+
+def _window_command(cleaned: str) -> tuple[WindowAction, str] | None:
+    """The action and spoken app of "<app> penceresini aşağı al / küçült / öne getir / gizle", "minimize <app>"
+    or "bring <app> to front"; the app is "" for this window. Verbs tolerate a typo ("aşşağı al")."""
+    english = _WINDOW_EN_RE.match(cleaned)
+    if english:
+        if english.group("front"):
+            return "front", english.group("front")
+        verb = english.group("verb").lower()
+        return ("minimize" if verb == "minimize" else "hide"), english.group("app")
+    words = cleaned.replace("İ", "i").lower().split()
+    for phrase, action in _WINDOW_VERBS:
+        n = len(phrase.split())
+        if len(words) < n:
+            continue
+        said = " ".join(words[-n:]).translate(_TR_FOLD)
+        if difflib.SequenceMatcher(None, said, phrase).ratio() >= _APP_MATCH_CUTOFF:
+            head = _WINDOW_WORD_RE.sub("", " ".join(words[:-n])).strip()
+            return action, head
+    return None
+
+
+def _window_plan(goal: str, action: WindowAction, app: str | None) -> MacroPlan:
+    """⌘M / ⌘H / bring to front for ``app`` (``None``: the front window), with no planner call."""
+    keys = {"minimize": ["cmd", "m"], "hide": ["cmd", "h"], "front": []}[action]
+    verb = {"minimize": "küçültülüyor", "hide": "gizleniyor", "front": "öne getiriliyor"}[action]
+    steps = [MacroStep(op="focus_app", app=app, label=app, risk=0)] if app else []
+    if keys:
+        steps.append(MacroStep(op="hotkey", keys=keys, app=app, label=f"{app or 'pencere'} {verb}", risk=0))
+    return MacroPlan(
+        goal=goal,
+        summary=f"{app or 'Pencere'} {verb}.",
+        lane="instant_1click",
+        steps=steps,
+        latency_ms=0,
+        model="local-shortcut-0ms",
+        cost_usd=0.0,
+    )
+
+
+def _try_window_plan(goal: str, cleaned: str, snap: DesktopSnapshot) -> MacroPlan | None:
+    """Window commands by app name, typos included; an app that must be running and is not is only reported."""
+    command = _window_command(cleaned)
+    if command is None:
+        return None
+    action, raw_app = command
+    if raw_app in _THIS_WINDOW:
+        return _window_plan(goal, action, None) if action != "front" else None
+    installed = snap.installed_apps if action == "front" else []
+    app = resolve_app_name(raw_app, snap.running_apps, installed)
+    if app is None:
+        return None
+    if action != "front" and snap.running_apps and app.lower() not in {a.lower() for a in snap.running_apps}:
+        return MacroPlan(
+            goal=goal,
+            summary=f"{app} açık değil.",
+            lane="instant_1click",
+            steps=[MacroStep(op="say", text=f"{app} açık değil.", risk=0), MacroStep(op="done", risk=0)],
+            latency_ms=0,
+            model="local-shortcut-0ms",
+            cost_usd=0.0,
+        )
+    return _window_plan(goal, action, app)
 
 
 def _quit_app_plan(goal: str, app: str, running_apps: list[str]) -> MacroPlan:
@@ -698,6 +787,12 @@ def _try_local_instant_plan(
         quit_app = resolve_app_name(quit_name, snap.running_apps, [])
         if quit_app is not None:
             return _quit_app_plan(goal, quit_app, snap.running_apps)
+
+    # 6c. Minimize / hide / bring a window to front by app name ("T3 code penceresini aşağı al", "minimize Slack")
+    if not _MULTI_STEP_CONJUNCTION_RE.search(cleaned):
+        window_plan = _try_window_plan(goal, cleaned, snap)
+        if window_plan is not None:
+            return window_plan
 
     # 7. Click visible AX element by label ("Search'e tıkla", "click Files changed"), never for risk-2 labels
     click_target = _extract_click_label(cleaned)
