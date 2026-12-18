@@ -44,6 +44,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 ## Commands
 
 - Setup: `uv sync --all-extras && make hooks` (the pre-push hook runs local CI)
+- Validate before calling any task done: `make check` (about 20 s; ruff, basedpyright, screen-free pytest, frontend
+  type check, plus UI build and WebKit e2e when `frontend/` changed). It never touches the Mac's screen, so it is safe
+  while the phone is in use; it prints `Validation passed` or the failing gate's output.
+  `scripts/stop-check.sh` runs it as a Claude Code Stop hook (wire it in your own `.claude/settings.local.json`).
 - Local CI, same gates as GitHub: `make ci` (ruff, basedpyright, pytest, Swift builds, iOS build if
   `ios/` changed, gitleaks). `AIRTAP_CI_IOS=1 make ci` forces the iOS build.
 - Test: `.venv/bin/pytest -q` (the real image-model test runs only with `GEMINI_API_KEY` set)
