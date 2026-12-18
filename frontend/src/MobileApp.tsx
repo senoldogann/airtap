@@ -8,7 +8,6 @@ import {
   AiMagicIcon,
   KeyboardIcon,
   LaptopIcon,
-  Mic01Icon,
   Moon02Icon,
   Settings01Icon,
   StopIcon,
@@ -36,6 +35,7 @@ import {
 } from '@/lib/modifiers'
 import { LiveKeyboard } from './LiveKeyboard'
 import { AgentCursorOverlay } from '@/components/AgentCursorOverlay'
+import { VoiceButton, VoiceFeedback } from '@/components/VoiceControl'
 import { PlannerPicker } from '@/components/PlannerPicker'
 import { ProfileEditor } from '@/components/ProfileEditor'
 
@@ -56,8 +56,7 @@ function loadControl(): ControlMode {
     return 'ai'
   }
 }
-/** The backdrop's bottom colour, under both themes: Safari's bars and the Home Screen app's strip take it. */
-const CHROME_COLOR = '#aa9d91'
+const SURFACE: Record<Theme, string> = { dark: '#202124', light: '#fafaf9' }
 
 /**
  * The composer's and the key strip's glass, tinted by the theme's --glass-tint (index.css): smoky warm glass
@@ -172,38 +171,6 @@ function BarGlass() {
   return <GlassLayer material="clear" tint={BAR_TINT} blur={BAR_BLUR} swell={false} pull={false} optics={BAR_OPTICS} />
 }
 
-/** Hold to talk: pointer down opens the utterance, pointer up sends it. */
-function MicButton({
-  listening,
-  onPress,
-  onRelease,
-  large,
-}: {
-  listening: boolean
-  onPress: () => void
-  onRelease: () => void
-  large: boolean
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={listening ? 'Bırakınca gönderilir' : 'Basılı tut ve konuş'}
-      className={`mic-button ${large ? 'size-12' : 'size-10'} ${listening ? 'is-listening' : ''}`}
-      onPointerDown={(e) => {
-        e.preventDefault()
-        e.currentTarget.setPointerCapture(e.pointerId)
-        onPress()
-      }}
-      onPointerUp={onRelease}
-      onPointerCancel={onRelease}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      <HugeiconsIcon icon={Mic01Icon} className="size-5" strokeWidth={1.9} />
-    </button>
-  )
-}
-
-/** A round glass button beside the composer: the run stops on the press itself, not on the release. */
 function StopButton({ onStop, sizeClass, tint }: { onStop: () => void; sizeClass: string; tint: number }) {
   return (
     <GlassButton
@@ -266,6 +233,7 @@ export function MobileApp() {
     setGlassTempo('quick')
   }, [])
   const [theme, setTheme] = useState<Theme>(loadTheme)
+  const [sweep, setSweep] = useState<Theme | null>(null)
   const [zoomScale, setZoomScale] = useState(1)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [landInputOpen, setLandInputOpen] = useState(false)
@@ -479,20 +447,33 @@ export function MobileApp() {
   }, [])
 
   // Theme drives the page, Safari's bars and Tailwind's dark variant together.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    document.documentElement.classList.remove('phone-light-start')
     document.documentElement.classList.toggle('dark', !light)
-    document.body.style.backgroundColor = CHROME_COLOR
+    document.documentElement.style.colorScheme = theme
+    document.documentElement.style.backgroundColor = SURFACE[theme]
+    document.body.style.backgroundColor = SURFACE[theme]
     let meta = document.querySelector('meta[name="theme-color"]')
     if (!meta) {
       meta = document.createElement('meta')
       meta.setAttribute('name', 'theme-color')
       document.head.appendChild(meta)
     }
-    meta.setAttribute('content', CHROME_COLOR)
+    meta.setAttribute('content', SURFACE[theme])
   }, [theme, light])
+
+  useEffect(() => {
+    if (!sweep) return
+    const media = window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)')
+    const stop = () => { if (media.matches) setSweep(null) }
+    media.addEventListener('change', stop)
+    return () => media.removeEventListener('change', stop)
+  }, [sweep])
 
   const toggleTheme = () => {
     const next: Theme = light ? 'dark' : 'light'
+    const skipMotion = window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches
+    setSweep(skipMotion ? null : next)
     setTheme(next)
     try {
       localStorage.setItem(THEME_KEY, next)
@@ -634,12 +615,12 @@ export function MobileApp() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    const raw = inputText || air.interimVoice
+    if (air.capturePhase !== 'idle') return
     if (typingToMac) {
       air.sendKeys(['return'])
       return
     }
-    const goal = raw.trim()
+    const goal = inputText.trim()
     if (!goal && !air.pinnedTouch) return
     air.sendCommand(goal, 'text')
     setInputText('')
@@ -647,12 +628,11 @@ export function MobileApp() {
     inputRef.current?.blur()
   }
 
-  const hasText = (inputText || air.interimVoice).trim().length > 0
+  const hasText = inputText.trim().length > 0
+  const capturing = air.capturePhase !== 'idle'
   const placeholder = air.listening
-    ? 'Dinliyorum… bırakınca gönderilir'
-    : directMode
-      ? 'Ajana yaz veya basılı tutup konuş'
-      : 'Komut yaz veya basılı tutup konuş'
+    ? 'Sesli komut…'
+    : directMode ? 'Ajana yaz' : 'Komut yaz'
 
   const themeIcon = light ? Moon02Icon : Sun03Icon
   const themeLabel = light ? 'Koyu tema' : 'Açık tema'
@@ -672,7 +652,9 @@ export function MobileApp() {
       ref={inputRef}
       type="text"
       autoFocus={autoFocus}
-      value={inputText || air.interimVoice}
+      aria-label="Ajana yaz"
+      readOnly={capturing}
+      value={capturing ? air.interimVoice : inputText}
       onChange={(e) => setInputText(e.target.value)}
       placeholder={placeholder}
       autoComplete="off"
@@ -680,6 +662,10 @@ export function MobileApp() {
       className="composer-input min-w-0 flex-1 select-text bg-transparent text-[16px] outline-none"
     />
   )
+
+  const microphone = <VoiceButton phase={air.capturePhase} partial={air.interimVoice} disabled={!air.connected}
+    onPress={air.pressVoice} onRelease={air.releaseVoice} onCancel={air.cancelVoice} />
+  const voiceFeedback = <VoiceFeedback phase={air.capturePhase} error={air.voiceError} />
 
   // One strip of glass holds the chips: a glass per chip would be 47 of them, all drawn on the phone.
   const directKeys = directMode && (
@@ -864,8 +850,10 @@ export function MobileApp() {
   )
 
   return (
-    <div className="mobile-root" data-theme={theme}>
+    <div className="mobile-root" data-theme={theme} data-theme-switching={sweep ? '' : undefined}>
       <GlassStyles />
+      {sweep && <div key={sweep} className="theme-sweep" data-glass-skip="" data-to={sweep} aria-hidden="true"
+        onAnimationEnd={() => setSweep(null)} />}
       <div ref={air.shellRef} className="mobile-shell flex flex-col justify-between">
         {isLandscape ? (
           <div className="relative z-10 grid h-full w-full grid-cols-[minmax(0,1fr)_52px] gap-2 py-2 pr-[max(8px,env(safe-area-inset-right))] pl-[max(10px,env(safe-area-inset-left))]">
@@ -881,7 +869,7 @@ export function MobileApp() {
                   <BarGlass />
                   {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
                   {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(true)}
-                  <button type="submit" aria-label="Gönder" className="send-button size-9">
+                  <button type="submit" aria-label="Gönder" disabled={capturing} className="send-button size-9">
                     <HugeiconsIcon icon={ArrowUp02Icon} className="size-[18px]" strokeWidth={2.2} />
                   </button>
                 </form>
@@ -892,11 +880,9 @@ export function MobileApp() {
               <div className="flex flex-col items-center gap-2">
                 <IconButton icon={KeyboardIcon} label="Klavye" onClick={() => setLandInputOpen((v) => !v)} badge={false} tint={BUTTON_TINT[theme]} />
                 {air.runActive && <StopButton onStop={() => air.triggerStop('phone_stop')} sizeClass="size-11" tint={BUTTON_TINT[theme]} />}
-                <div ref={air.voiceOrbRef} className={`voice-anchor voice-anchor-round ${air.listening ? 'is-listening' : ''}`}>
-                  <span className="wave" />
-                  <span className="wave" />
-                  <span className="wave" />
-                  <MicButton listening={air.listening} onPress={air.pressVoice} onRelease={air.releaseVoice} large />
+                <div ref={air.voiceOrbRef} className="voice-anchor voice-anchor-round">
+                  {voiceFeedback}
+                  {microphone}
                 </div>
               </div>
             </aside>
@@ -916,10 +902,8 @@ export function MobileApp() {
             <footer className="relative z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
               {directKeys}
               <div className="flex w-full max-w-[540px] items-center gap-2">
-                <div ref={air.voiceOrbRef} className={`voice-anchor min-w-0 flex-1 ${air.listening ? 'is-listening' : ''}`}>
-                  <span className="wave" />
-                  <span className="wave" />
-                  <span className="wave" />
+                <div ref={air.voiceOrbRef} className="voice-anchor min-w-0 flex-1">
+                  {voiceFeedback}
                   <form
                     data-glass-host=""
                     onSubmit={handleSubmit}
@@ -928,10 +912,8 @@ export function MobileApp() {
                     <BarGlass />
                     {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
                     {typingToMac ? <LiveKeyboard sendText={sendTyped} sendKeys={sendKeysMod} /> : composerInput(false)}
-                    {(typingToMac || !hasText) && (
-                      <MicButton listening={air.listening} onPress={air.pressVoice} onRelease={air.releaseVoice} large={false} />
-                    )}
-                    {(typingToMac || hasText) && (
+                    {(typingToMac || capturing || !hasText) && microphone}
+                    {!capturing && (typingToMac || hasText) && (
                       <button type="submit" aria-label={typingToMac ? 'Return' : 'Gönder'} className={`send-button size-10 ${typingToMac ? 'is-return' : ''}`}>
                         <HugeiconsIcon icon={ArrowUp02Icon} className="size-5" strokeWidth={2.2} />
                       </button>
@@ -1041,7 +1023,7 @@ export function MobileApp() {
                   ]}
                 />
                 <p className="text-[12px] leading-snug opacity-60">
-                  Kısa sonucu telefonda cihaz içi seslendirir; aksiyon hızına 0 ms ekler.
+                  Kısa sonucu telefonda cihaz içi seslendirir; Mac’teki işlemi bekletmez.
                 </p>
               </SheetSection>
 

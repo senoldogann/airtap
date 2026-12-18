@@ -134,70 +134,78 @@ body,
 .mobile-root {
   position: fixed;
   inset: 0;
+  overflow: clip;
   color: var(--fg);
   --accent: #0a84ff;
   --danger: #ff453a;
 }
 
-/* The glass needs something to bend: a dim concrete texture under a soft light from the top. It is the
-   page root's own background (#root paints over the body's): the glass pictures the page from the body
-   down, and a fixed box's background is not in that picture. */
-/* Everything on the phone is fixed, so the body has no height of its own: give it the viewport's. */
-html:has(.mobile-root),
-body:has(.mobile-root),
-#root:has(.mobile-root) {
-  height: 100%;
+/* These are surfaces, not images. Leave the live Mac canvas and its frames untouched. */
+html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height: 100%; }
+#root:has(.mobile-root) { background: #202124; }
+#root:has(.mobile-root[data-theme="light"]) { background: #fafaf9; }
+
+/* An ephemeral sheet under the controls, never a screenshot of the live view. A single
+   translated gradient rolls the old surface away. No render loop, blur or work at rest. */
+.theme-sweep {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 300%;
+  pointer-events: none;
+  background: linear-gradient(104deg, transparent 19%, #f8eaec 27%, #efbea2 34%,
+    #adaacf 43%, #647b88 50%, #202124 65%);
+  animation: light-sweep 560ms cubic-bezier(.32,.08,.23,1) both;
+}
+.theme-sweep[data-to="dark"] {
+  left: auto;
+  right: 0;
+  background: linear-gradient(256deg, transparent 19%, #253740 27%, #5b627e 35%,
+    #ba8f96 44%, #f6d8b5 52%, #fafaf9 65%);
+  animation-name: dark-sweep;
+}
+/* The glass can still hold an old-theme frame while icons already use the new palette.
+   Give controls one coherent foreground/surface until the moving light has passed. */
+.mobile-root[data-theme-switching] [data-glass-host] {
+  background: var(--panel) !important;
+  color: var(--fg);
+  border-color: var(--glass-line) !important;
+}
+.mobile-root[data-theme-switching] [data-glass-host] > canvas { visibility: hidden; }
+@keyframes light-sweep {
+  from { transform: translateX(-67%); } to { transform: translateX(34%); }
+}
+@keyframes dark-sweep {
+  from { transform: translateX(67%); } to { transform: translateX(-34%); }
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .theme-sweep { display: none; }
 }
 
-/* A Home Screen app with a translucent status bar gets a layout viewport one status bar short of the screen
-   (iOS 26, measured 2026-12-17: a 55 pt strip under the page). WebKit draws that strip itself, outside the
-   page, in a colour it takes from the page's background colours when the app starts (WebKit bug 301994):
-   the canvas, the body and the page root all carry the backdrop's bottom colour (#aa9d91), and mobile.html
-   sets it before the first paint. */
-html:has(.mobile-root),
-body:has(.mobile-root) {
-  background: #aa9d91;
-}
-
-/* Both themes share one backdrop: soft cream ribbons that the glass bends. The photo is local only
-   (.gitignore); its own colours, sampled top to bottom, lie beneath it. The light theme is a touch brighter. */
-#root:has(.mobile-root) {
-  background:
-    url('/backdrop-waves.jpg') 50% 100% / cover no-repeat,
-    linear-gradient(170deg, #d6cec3 0%, #c0b1a0 28%, #aa9d8e 52%, #aba49d 76%, #aa9d91 100%),
-    #aa9d91;
-}
-
-#root:has(.mobile-root[data-theme="light"]) {
-  background:
-    linear-gradient(180deg, rgba(255, 252, 247, 0.28), rgba(255, 252, 247, 0.12) calc(100% - 140px), transparent 100%),
-    url('/backdrop-waves.jpg') 50% 100% / cover no-repeat,
-    linear-gradient(170deg, #d6cec3 0%, #c0b1a0 28%, #aa9d8e 52%, #aba49d 76%, #aa9d91 100%),
-    #aa9d91;
-}
-
-/* Dark: smoky warm glass with white type over the cream backdrop. --glass-tint colours every clear glass. */
+/* Charcoal glass; the clear layer retains a legible CSS surface while it initializes. */
 .mobile-root[data-theme="dark"] {
-  --glass-tint: #2a2622;
-  --glass-fill: rgba(42, 38, 34, 0.58);
+  --glass-tint: #303134;
+  --glass-fill: rgba(50, 51, 54, 0.9);
   --glass-line: rgba(255, 255, 255, 0.16);
-  --bg: #1d1a17;
-  --fg: #f7f4ef;
-  --panel: #2e2a26;
+  --bg: #202124;
+  --fg: #f8f8f7;
+  --panel: #303134;
   --line: rgba(255, 255, 255, 0.1);
   --chip: rgba(255, 255, 255, 0.1);
   --raised: rgba(255, 255, 255, 0.2);
   --shadow: 0 14px 36px rgba(52, 40, 28, 0.28);
 }
 
-/* Light: milky warm glass with dark type. */
+/* Frosted porcelain in light mode. */
 .mobile-root[data-theme="light"] {
-  --glass-tint: #fbf8f3;
+  --glass-tint: #ffffff;
   --glass-fill: rgba(251, 248, 243, 0.62);
   --glass-line: rgba(255, 255, 255, 0.8);
-  --bg: #f4f0ea;
-  --fg: #1d1a17;
-  --panel: #fbf8f3;
+  --bg: #fafaf9;
+  --fg: #202124;
+  --panel: #ffffff;
   --line: rgba(29, 26, 23, 0.08);
   --chip: rgba(29, 26, 23, 0.07);
   --raised: rgba(255, 255, 255, 0.9);
@@ -248,7 +256,7 @@ body:has(.mobile-root) {
 
 .composer-input::placeholder {
   color: var(--fg);
-  opacity: 0.45;
+  opacity: 0.76;
 }
 
 .mic-button,
@@ -266,28 +274,23 @@ body:has(.mobile-root) {
   transition: transform 120ms ease, background-color 120ms ease;
 }
 
-/* In the composer the mic is a bare icon on the glass; alone (landscape) it is a round of frosted glass. */
+/* A 44pt microphone target on the composer's one glass surface, no additional WebGL lens. */
 .mic-button {
-  background: transparent;
-  color: var(--fg);
-  opacity: 0.85;
+  width: 44px;
+  height: 44px;
+  color: var(--bg);
+  background: var(--fg);
 }
-
-.voice-anchor-round .mic-button {
-  background: var(--glass-fill);
-  border: 1px solid var(--glass-line);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  backdrop-filter: blur(20px) saturate(140%);
-  opacity: 1;
+.mic-button[data-phase="listening"] {
+  color: #38200d;
+  background: #ffbd82;
 }
-
-.mic-button.is-listening,
-.voice-anchor-round .mic-button.is-listening {
-  background: var(--accent);
-  color: #fff;
-  opacity: 1;
+.mic-button:disabled { opacity: .48; }
+.mic-button:focus-visible, .send-button:focus-visible, .composer-input:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
 }
-
+.voice-anchor-round .mic-button { width: 48px; height: 48px; }
 .send-button {
   background: var(--fg);
   color: var(--bg);
@@ -448,69 +451,60 @@ body:has(.mobile-root) {
   opacity: 0.5;
 }
 
-/* Push-to-talk waves: rings leave the composer while the mic is held; --lvl (0..1, set by the
-   audio worklet) widens the glow with the voice. */
-.voice-anchor {
-  position: relative;
-  border-radius: 999px;
-  --lvl: 0;
+/* AudioWorklet updates the measured --lvl in place; no synthetic volume or idle animation.
+   Browser recognition has no intensity: the one flash marks an actual partial transcript. */
+.voice-anchor { position: relative; --lvl: 0; }
+.voice-feedback:not(:empty) {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 6px;
+  padding: 5px 10px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--glass-line);
+  border-radius: 9px;
+  font: 550 13px/1.35 var(--font-sans);
+  overflow-wrap: anywhere;
 }
-
-.voice-anchor .wave {
+.voice-anchor-round .voice-feedback:not(:empty) {
   position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  border: 2px solid var(--accent);
-  opacity: 0;
+  right: calc(100% + 10px);
+  bottom: 0;
+  max-width: min(45vw, 23rem);
+  width: max-content;
   pointer-events: none;
 }
-
-.voice-anchor.is-listening .wave {
-  animation: composer-wave 1.5s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+.voice-meter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
 }
-
-.voice-anchor.is-listening .wave:nth-of-type(2) {
-  animation-delay: 0.5s;
+.voice-meter i {
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: currentColor;
+  transform: scaleY(calc(.42 + var(--lvl) * .58));
+  transition: transform 68ms linear;
 }
-
-.voice-anchor.is-listening .wave:nth-of-type(3) {
-  animation-delay: 1s;
-}
-
-.voice-anchor.is-listening {
-  box-shadow: 0 0 0 calc(1px + var(--lvl) * 7px) color-mix(in srgb, var(--accent) 38%, transparent);
-}
-
-@keyframes composer-wave {
-  0% {
-    transform: scale(1);
-    opacity: 0.7;
-  }
-  100% {
-    transform: scale(1.06, 1.75);
-    opacity: 0;
-  }
-}
-
-.voice-anchor-round.is-listening .wave {
-  animation-name: mic-wave;
-}
-
-@keyframes mic-wave {
-  0% {
-    transform: scale(1);
-    opacity: 0.7;
-  }
-  100% {
-    transform: scale(1.9);
-    opacity: 0;
-  }
-}
-
+.voice-meter i:nth-child(2) { height: 20px; }
+.voice-meter[data-transcript] { animation: voice-word 220ms ease-out; }
+@keyframes voice-word { from { opacity: .52; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .voice-anchor.is-listening .wave {
-    animation: none;
+  .voice-meter i, .mic-button:active { transition: none; transform: none; }
+  .voice-meter[data-transcript] { animation: none; }
+}
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .mobile-root [data-glass-host]:is(.composer, .key-strip) {
+    background: var(--panel) !important;
+    border: 1px solid var(--fg) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
+  .mobile-root :is(.composer, .key-strip) > canvas { visibility: hidden; }
+  .composer-input::placeholder { opacity: 1; }
 }
 
 /* The owner's profile text in the settings sheet. */

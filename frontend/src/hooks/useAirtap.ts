@@ -12,33 +12,16 @@ import { decodedVideoPresenter, jpegPresenter } from '../lib/streamPresentation'
 import { type PlannerOption, parsePlannerOptions } from '../lib/planners'
 import type { ProfileState } from '../components/ProfileEditor'
 import { speakOnDevice, stopSpeakingOnDevice } from '../lib/spokenResult'
+import { browserHold, disconnected, voiceProblem, type BrowserRecognition, type CapturePhase, type VoiceHold } from '../lib/voiceCapture'
+import { pcmHold } from '../lib/pcmVoice'
 
 declare global {
   interface Window {
     __AIRTAP_TOKEN__?: string
     webkitAudioContext?: typeof AudioContext
-    SpeechRecognition?: new () => SpeechRecognitionLike
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike
+    SpeechRecognition?: new () => BrowserRecognition
+    webkitSpeechRecognition?: new () => BrowserRecognition
   }
-}
-
-interface SpeechRecognitionLike {
-  lang: string
-  interimResults: boolean
-  onstart: (() => void) | null
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null
-  onerror: (() => void) | null
-  onend: (() => void) | null
-  start: () => void
-  stop: () => void
-}
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number
-  results: ArrayLike<{
-    isFinal: boolean
-    0: { transcript: string }
-  }>
 }
 
 export interface HelloState {
@@ -88,45 +71,6 @@ export interface ApprovalItem {
 
 const VALID_STATUSES = new Set(['pending', 'running', 'done', 'paused', 'failed', 'aborted', 'skipped'])
 
-const PCM_WORKLET_CODE = `
-class Pcm16kProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.ratio = sampleRate / 16000;
-    this.phase = 0;
-    this.prev = 0;
-    this.out = new Int16Array(640);
-    this.outIdx = 0;
-    this.sumSq = 0;
-  }
-  process(inputs) {
-    const input = inputs[0]?.[0];
-    if (!input || input.length === 0) return true;
-    while (this.phase < input.length) {
-      const i0 = Math.floor(this.phase);
-      const frac = this.phase - i0;
-      const s0 = i0 === 0 ? this.prev : input[i0 - 1];
-      const s1 = input[i0];
-      const interp = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-      this.sumSq += interp * interp;
-      this.out[this.outIdx++] = interp < 0 ? interp * 0x8000 : interp * 0x7fff;
-      if (this.outIdx >= 640) {
-        const rms = Math.sqrt(this.sumSq / 640);
-        const buf = this.out.buffer.slice(0);
-        this.port.postMessage({ pcm: buf, rms }, [buf]);
-        this.outIdx = 0;
-        this.sumSq = 0;
-      }
-      this.phase += this.ratio;
-    }
-    this.prev = input[input.length - 1];
-    this.phase -= input.length;
-    return true;
-  }
-}
-registerProcessor("pcm16k-processor", Pcm16kProcessor);
-`
-
 function resolveToken(storageKey: string, stripQuery: boolean): string {
   const params = new URLSearchParams(window.location.search)
   const urlToken = params.get('token')
@@ -154,13 +98,6 @@ function resolveToken(storageKey: string, stripQuery: boolean): string {
     }
   }
   return token
-}
-
-function abToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf)
-  let bin = ''
-  for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i])
-  return btoa(bin)
 }
 
 export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: boolean; ttsEnabled?: boolean }) {
@@ -207,7 +144,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [agentCursor, setAgentCursor] = useState<AgentCursorEvent | null>(null)
   const [approval, setApproval] = useState<ApprovalItem | null>(null)
   const [approvalRemain, setApprovalRemain] = useState(45)
-  const [listening, setListening] = useState(false)
+  const [capturePhase, setCapturePhase] = useState<CapturePhase>('idle')
+  const [voiceError, setVoiceError] = useState('')
+  const listening = capturePhase === 'listening'
   const [speechDetected, setSpeechDetected] = useState(false)
   const [interimVoice, setInterimVoice] = useState('')
   const [keyboardOpen, setKeyboardOpen] = useState(false)
@@ -238,12 +177,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const fpsTickRef = useRef(performance.now())
   const ribbonTimerRef = useRef<number | null>(null)
   const runActiveRef = useRef(false)
-  const liveVoiceRef = useRef(false)
+  const voiceHelloRef = useRef<{ socket: WebSocket; live: boolean } | null>(null)
   const pinnedTouchRef = useRef<TouchTarget | null>(null)
-  const listeningRef = useRef(false)
-  const speechDetectedRef = useRef(false)
-  // True while the mic button is held: a release during the async mic setup ends the utterance there.
-  const voiceHeldRef = useRef(false)
+  const activeVoiceRef = useRef<{ socket: WebSocket; capture?: VoiceHold } | null>(null)
   const ttsEnabledRef = useRef(Boolean(options.ttsEnabled))
 
   // Audio playback & capture refs
@@ -251,19 +187,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const playbackGainRef = useRef<GainNode | null>(null)
   const nextPlayTimeRef = useRef(0)
   const activeNodesRef = useRef<Set<AudioBufferSourceNode>>(new Set())
-  const micStreamRef = useRef<MediaStream | null>(null)
-  const micCtxRef = useRef<AudioContext | null>(null)
-  const micWorkletRef = useRef<AudioWorkletNode | null>(null)
-  const micGainRef = useRef<GainNode | null>(null)
-  const recRef = useRef<SpeechRecognitionLike | null>(null)
-
   useEffect(() => {
     runActiveRef.current = runActive
   }, [runActive])
-
-  useEffect(() => {
-    liveVoiceRef.current = hello.liveVoiceAvailable
-  }, [hello.liveVoiceAvailable])
 
   useEffect(() => {
     pinnedTouchRef.current = pinnedTouch
@@ -489,7 +415,12 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       }
 
       ws.onclose = (ev) => {
-        if (ctrlWSRef.current === ws) ctrlWSRef.current = null
+        if (activeVoiceRef.current?.socket === ws) {
+          activeVoiceRef.current.capture?.cancel()
+          setVoiceError(disconnected)
+        }
+        if (ctrlWSRef.current !== ws) return
+        ctrlWSRef.current = null
         setConnected(false)
         if (ev.code === 4401 || ev.code === 4403) {
           setAuthError(true)
@@ -504,6 +435,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       }
 
       ws.onmessage = (ev) => {
+        if (ctrlWSRef.current !== ws) return
         lastActivityMs = performance.now()
         let msg: { type?: string; payload?: Record<string, unknown> }
         try {
@@ -515,6 +447,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
         const p = (msg.payload || {}) as Record<string, unknown>
 
         if (msg.type === 'hello') {
+          voiceHelloRef.current = { socket: ws, live: Boolean(p.live_voice_available) }
           setHello({
             hostname: String(p.hostname || 'Mac').split('.')[0],
             pairingUrl: String(p.pairing_url || ''),
@@ -557,6 +490,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             setVoiceState(st)
           }
           if (st === 'error' && p.detail) {
+            // No utterance ID: an earlier transcription error can arrive during a new hold.
+            // Display it, but never cancel the new microphone in response.
+            setVoiceError(String(p.detail))
             showRibbon(String(p.detail), false)
           } else if (st === 'reconnecting') {
             showRibbon('Ses oturumu yenileniyor...', false)
@@ -924,6 +860,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const triggerStop = useCallback(
     (reason = 'user_stop') => {
       if (navigator.vibrate) navigator.vibrate(35)
+      activeVoiceRef.current?.capture?.cancel()
       flushAudioPlayback()
       stopSpeakingOnDevice()
       const sent = sendCtrl('stop', { reason })
@@ -1016,170 +953,68 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
 
   const clearSteps = useCallback(() => setSteps([]), [])
 
-  const stopLivePcmVoice = useCallback(() => {
-    listeningRef.current = false
-    speechDetectedRef.current = false
-    setListening(false)
-    setSpeechDetected(false)
-    voiceOrbRef.current?.style.setProperty('--lvl', '0')
-    sendCtrl('audio_end')
-    if (micWorkletRef.current) {
-      try { micWorkletRef.current.disconnect() } catch { /* ignore */ }
-      micWorkletRef.current = null
-    }
-    if (micGainRef.current) {
-      try { micGainRef.current.disconnect() } catch { /* ignore */ }
-      micGainRef.current = null
-    }
-    if (micCtxRef.current) {
-      try { void micCtxRef.current.close() } catch { /* ignore */ }
-      micCtxRef.current = null
-    }
-    if (micStreamRef.current) {
-      micStreamRef.current.getTracks().forEach((t) => t.stop())
-      micStreamRef.current = null
-    }
-  }, [sendCtrl])
-
-  const stopVoice = useCallback(() => {
-    if (micStreamRef.current) stopLivePcmVoice()
-    if (recRef.current) recRef.current.stop()
-  }, [stopLivePcmVoice])
-
-  const startVoice = useCallback(async () => {
+  const cancelVoice = useCallback(() => activeVoiceRef.current?.capture?.cancel(), [])
+  const releaseVoice = useCallback(() => activeVoiceRef.current?.capture?.release(), [])
+  const pressVoice = useCallback(() => {
+    if (activeVoiceRef.current) return
+    const socket = ctrlWSRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) { setVoiceError(disconnected); return }
+    const hello = voiceHelloRef.current
+    if (hello?.socket !== socket) { setVoiceError('Mac bağlantısı hazırlanıyor. Biraz sonra tekrar basılı tut.'); return }
+    if (!window.isSecureContext) { setVoiceError('Mikrofon için AirTap’i HTTPS eşleme adresinden aç.'); return }
     stopSpeakingOnDevice()
     unlockAudioInGesture()
-
-    if (liveVoiceRef.current && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) {
-      const AC = window.AudioContext || window.webkitAudioContext
-      if (AC) {
-        const preCtx = new AC({ latencyHint: 'interactive' })
-        preCtx.resume().catch(() => {})
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          })
-          micStreamRef.current = stream
-          // Opens the utterance on the Mac; the next tap (audio_end) sends it.
-          sendCtrl('voice_start')
-          micCtxRef.current = preCtx
-          if (preCtx.state === 'suspended') await preCtx.resume()
-          const blobUrl = URL.createObjectURL(new Blob([PCM_WORKLET_CODE], { type: 'application/javascript' }))
-          await preCtx.audioWorklet.addModule(blobUrl)
-          URL.revokeObjectURL(blobUrl)
-
-          const src = preCtx.createMediaStreamSource(stream)
-          const worklet = new AudioWorkletNode(preCtx, 'pcm16k-processor')
-          const gain = preCtx.createGain()
-          gain.gain.value = 0
-          micWorkletRef.current = worklet
-          micGainRef.current = gain
-
-          // Stream continuous 16kHz PCM cleanly to Gemini Live's native VAD (zero client sentence-chopping & zero echo self-flush!)
-          let first = true
-          let noiseFloor = 0.008
-          let ringUntil = 0
-
-          worklet.port.onmessage = (ev) => {
-            if (!listeningRef.current) return
-            const { pcm, rms } = ev.data as { pcm: ArrayBuffer; rms: number }
-            const nowMs = performance.now()
-            if (first) {
-              first = false
-              showRibbon('Dinliyorum — bırakınca gönderilir', true)
-            }
-
-            // Always stream continuous PCM so Gemini's server-side VAD never gets chopped mid-sentence
-            sendCtrl('audio_chunk', { pcm_b64: abToBase64(pcm), sample_rate: 16000 })
-
-            // Purely visual orb feedback via direct DOM ref (0 React re-renders/sec!)
-            const assistantSpeaking = activeNodesRef.current.size > 0
-            if (!assistantSpeaking && rms < noiseFloor * 2.2) {
-              noiseFloor = Math.min(0.025, noiseFloor * 0.96 + rms * 0.04)
-            }
-            const visualActive = !assistantSpeaking && rms >= Math.max(0.018, noiseFloor * 2.6)
-            if (visualActive) ringUntil = nowMs + 320
-            const showRing = visualActive || nowMs < ringUntil
-            if (showRing !== speechDetectedRef.current) {
-              speechDetectedRef.current = showRing
-              setSpeechDetected(showRing)
-            }
-            // Mic level as a CSS variable on the composer: its waves follow the voice with no re-render.
-            const lvl = showRing ? Math.min(1, rms * 5.0) : Math.min(0.18, rms * 1.8)
-            voiceOrbRef.current?.style.setProperty('--lvl', lvl.toFixed(3))
-          }
-          src.connect(worklet)
-          worklet.connect(gain)
-          gain.connect(preCtx.destination)
-          listeningRef.current = true
-          setListening(true)
-          if (navigator.vibrate) navigator.vibrate(15)
-          if (!voiceHeldRef.current) stopLivePcmVoice()
-          return
-        } catch {
-          try { void preCtx.close() } catch { /* ignore */ }
-          stopLivePcmVoice()
-          showRibbon('Live mikrofon başlatılamadı, tarayıcı sesine geçiliyor...', false)
+    setVoiceError('')
+    setCapturePhase('starting')
+    const owner: { socket: WebSocket; capture?: VoiceHold } = { socket }
+    activeVoiceRef.current = owner
+    let detected = false
+    const events = {
+      phase: (phase: CapturePhase) => { if (activeVoiceRef.current === owner) setCapturePhase(phase) },
+      preview: (text: string) => { if (activeVoiceRef.current === owner) setInterimVoice(text) },
+      level: (rms: number) => {
+        if (activeVoiceRef.current !== owner) return
+        if (detected !== (rms >= 0.018)) {
+          detected = !detected
+          setSpeechDetected(detected)
         }
-      }
+        voiceOrbRef.current?.style.setProperty('--lvl', Math.min(1, rms * 5).toFixed(3))
+      },
+      finish: (problem?: string) => {
+        if (activeVoiceRef.current !== owner) return
+        activeVoiceRef.current = null
+        setCapturePhase('idle')
+        setSpeechDetected(false)
+        setInterimVoice('')
+        voiceOrbRef.current?.style.setProperty('--lvl', '0')
+        if (problem) { setVoiceError(problem); showRibbon(problem) }
+      },
     }
-
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SpeechRec) {
-      showRibbon('Sesli giriş için HTTPS (--tunnel) kullan veya yazarak gönder.', false)
-      return
-    }
-    const rec = new SpeechRec()
-    recRef.current = rec
-    rec.lang = navigator.language?.startsWith('en') ? 'en-US' : 'tr-TR'
-    rec.interimResults = true
-    rec.onstart = () => {
-      if (!voiceHeldRef.current) {
-        rec.stop()
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext
+      if (hello.live && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof window.AudioWorkletNode === 'function' && AC) {
+        owner.capture = pcmHold(new AC({ latencyHint: 'interactive' }), socket, events)
         return
       }
-      listeningRef.current = true
-      setListening(true)
-      if (navigator.vibrate) navigator.vibrate(15)
-      showRibbon('Dinliyorum...', true)
-    }
-    rec.onresult = (ev) => {
-      let txt = ''
-      let isFinal = false
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        txt += ev.results[i][0].transcript
-        if (ev.results[i].isFinal) isFinal = true
-      }
-      setInterimVoice(txt)
-      if (isFinal && txt.trim()) {
-        sendCommand(txt.trim(), 'voice')
-        setInterimVoice('')
-      }
-    }
-    rec.onerror = () => {
-      listeningRef.current = false
-      setListening(false)
-      setInterimVoice('')
-    }
-    rec.onend = () => {
-      listeningRef.current = false
-      setListening(false)
-      setInterimVoice('')
-    }
-    rec.start()
-  }, [sendCommand, sendCtrl, showRibbon, stopLivePcmVoice, unlockAudioInGesture])
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+      if (!Recognition) { events.finish('Bu tarayıcıda konuşma tanıma kullanılamıyor. Yazarak gönderebilirsin.'); return }
+      const rec = new Recognition()
+      rec.lang = navigator.language?.startsWith('en') ? 'en-US' : 'tr-TR'
+      owner.capture = browserHold(rec, events, goal =>
+        ctrlWSRef.current === socket && sendCtrl('command', { goal, touch: pinnedTouchRef.current, source: 'voice' }))
+    } catch (e) { events.finish(voiceProblem(e instanceof Error ? e.name : 'capture')) }
+  }, [sendCtrl, showRibbon, unlockAudioInGesture])
 
-  /** Push-to-talk: pressing the mic starts an utterance, releasing it sends it (decision 0001). */
-  const pressVoice = useCallback(() => {
-    stopSpeakingOnDevice()
-    voiceHeldRef.current = true
-    if (!listeningRef.current) void startVoice()
-  }, [startVoice])
-
-  const releaseVoice = useCallback(() => {
-    voiceHeldRef.current = false
-    if (listeningRef.current) stopVoice()
-  }, [stopVoice])
+  useEffect(() => {
+    const onVisibility = () => { if (document.hidden) cancelVoice() }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', cancelVoice)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', cancelVoice)
+      cancelVoice()
+    }
+  }, [cancelVoice])
 
   return {
     token,
@@ -1203,6 +1038,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     approvalRemain,
     listening,
     speechDetected,
+    capturePhase,
+    voiceError,
+    cancelVoice,
     voiceState,
     interimVoice,
     keyboardOpen,

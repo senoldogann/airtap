@@ -10,7 +10,7 @@
 <p align="center"><sub>Left: the demo video (the drawing is sped up; click for the MP4). Right: the phone page on an iPhone.</sub></p>
 
 - **Live screen** in the phone's browser (Safari PWA) or the native iOS app, as H.264 in the display's real pixels.
-- **Push-to-talk voice**: hold the mic, speak, release; the goal runs.
+- **Push-to-talk voice**: hold the mic (or focus it and hold Space), speak, then release to send. Escape cancels a keyboard recording. The phone shows when capture starts and any microphone error; a partial transcript never replaces the held button.
 - **Fast planning**: Gemini 3.5 Flash-Lite for simple goals and Gemini 4 Hydrogen for harder ones, or a CLI you are
   already signed in to (Codex, Claude, Antigravity, OpenCode). On the Codex route `gpt-6.1-terra` plans in about
   1.1 s (p50 over a 39-task eval, [evals/](evals/README.md)).

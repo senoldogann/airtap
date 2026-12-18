@@ -42,11 +42,9 @@ def test_served_page_never_echoes_the_request_token(tmp_path: Path) -> None:
             assert forged not in page and "home-screen-token" not in page
 
 
-def test_home_screen_strip_colour_matches_the_backdrop_bottom(tmp_path: Path) -> None:
-    """iOS 26 draws the strip under a Home Screen app itself, in a colour taken from the page when the app
-    starts (WebKit bug 301994): the first paint, theme-color and the manifest all carry the backdrop's bottom
-    colour, never the old #0b0b0d that showed as a black strip."""
-    bottom = "#aa9d91"
+def test_home_screen_default_strip_matches_the_first_paint(tmp_path: Path) -> None:
+    """Without a saved theme, the launch manifest and first paint agree before the bundle loads."""
+    bottom = "#202124"
     page = MOBILE_TEMPLATE.read_text()
     assert f'<meta name="theme-color" content="{bottom}" />' in page
     assert f"html, body {{ background: {bottom}; }}" in page

@@ -56,7 +56,8 @@ frontend_changed() {
 
 webkit_e2e() {
   AIRTAP_E2E=1 .venv/bin/pytest -q -p no:cacheprovider \
-    tests/test_direct_mode_webkit.py tests/test_profile_webkit.py tests/test_planner_picker_webkit.py
+    tests/test_direct_mode_webkit.py tests/test_profile_webkit.py tests/test_planner_picker_webkit.py \
+    tests/test_mobile_controls_webkit.py tests/test_voice_capture_webkit.py
 }
 
 gate "ruff lint" .venv/bin/ruff check airtap tests
