@@ -56,11 +56,17 @@ def test_hello_lists_every_planner_by_provider_with_the_reason_a_missing_one_can
     ]
     assert [(u["id"], u["provider"], u["model"], u["reason"]) for u in hello["planner_unavailable"]] == [
         ("codex-terra", "ChatGPT", "gpt-6.1-terra", "codex CLI bu Mac'te kurulu değil"),
-        ("antigravity", "Antigravity", "gemini-4-hydrogen-low", "agy CLI bu Mac'te kurulu değil"),
+        ("antigravity", "Antigravity", "gemini-4-hydrogen-low", "Araçları kapatılamıyor (güvenlik)"),
     ]
 
 
 def test_without_a_gemini_key_gemini_is_listed_as_unavailable() -> None:
     assert [(u.choice.id, u.reason) for u in unavailable_choices(False, frozenset({"claude", "codex", "agy"}))] == [
         ("gemini", "Gemini API anahtarı yok"),
+        ("antigravity", "Araçları kapatılamıyor (güvenlik)"),
     ]
+
+
+def test_antigravity_is_never_offered_even_when_agy_is_installed() -> None:
+    """The planner must have no callable tool, and `agy` cannot switch its tools off. Audit finding, 2026-12-18."""
+    assert "antigravity" not in [c.id for c in available_choices(True, frozenset({"claude", "codex", "agy"}))]

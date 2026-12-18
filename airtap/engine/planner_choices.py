@@ -30,6 +30,9 @@ class PlannerChoice:
     fast_spec: str
     smart_spec: str
     needs: str  # "gemini-key", or the CLI binary name that must be on PATH
+    # Why the choice is withheld on every Mac, or None. The planner must have no callable tool: a CLI whose
+    # tools cannot be switched off in code (only asked off in the prompt) is listed but never selectable.
+    blocked: str | None = None
 
 
 @dataclass(frozen=True)
@@ -76,12 +79,17 @@ _ALL_CHOICES: tuple[PlannerChoice, ...] = (
         fast_spec="agy:gemini-4-hydrogen-low",
         smart_spec="agy:gemini-4-hydrogen-low",
         needs="agy",
+        # `agy` has no flag that turns its tools off (2026-12-18, `agy --help`: --sandbox, --mode, no tool list).
+        blocked="Araçları kapatılamıyor (güvenlik)",
     ),
 )
 
 
 def missing_reason(choice: PlannerChoice, has_gemini_key: bool, installed_clis: frozenset[str]) -> str | None:
-    """Why this Mac cannot run the choice, or None when it can: Gemini needs a key, CLI choices need their binary."""
+    """Why this Mac cannot run the choice, or None when it can: a blocked choice never runs, Gemini needs a key,
+    CLI choices need their binary."""
+    if choice.blocked is not None:
+        return choice.blocked
     if choice.needs == "gemini-key":
         return None if has_gemini_key else "Gemini API anahtarı yok"
     return None if choice.needs in installed_clis else f"{choice.needs} CLI bu Mac'te kurulu değil"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import platform
 import shutil
 import socket
 import subprocess
@@ -78,6 +80,20 @@ def _launch_hud_when_ready(port: int, token: str, holder: list[subprocess.Popen[
             pass
 
     threading.Thread(target=_wait_and_spawn, daemon=True, name="airtap-hud-launch").start()
+
+
+def keep_awake_argv(pid: int) -> tuple[str, ...]:
+    """`caffeinate` holding off idle sleep for as long as process ``pid`` lives; pure.
+
+    Only the system stays awake: the display may still sleep, and the phone's first input wakes it."""
+    return ("caffeinate", "-i", "-w", str(pid))
+
+
+def keep_mac_awake() -> subprocess.Popen[bytes] | None:
+    """Keep the Mac from idle-sleeping while the server runs (a sleeping Mac drops the phone); None off a Mac."""
+    if platform.system() != "Darwin":
+        return None
+    return subprocess.Popen(keep_awake_argv(os.getpid()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _tailscale(args: list[str]) -> str:
@@ -192,6 +208,7 @@ def _launch(
     console.print(f"[dim]Log:[/dim] {log_path}")
 
     install_exit_signals()
+    awake = keep_mac_awake()
     try:
         uvicorn.run(
             fastapi_app,
@@ -201,6 +218,8 @@ def _launch(
             ws_per_message_deflate=False,
         )
     finally:
+        if awake is not None and awake.poll() is None:
+            awake.terminate()
         for hp in hud_procs:
             if hp.poll() is None:
                 hp.terminate()

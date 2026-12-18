@@ -153,6 +153,15 @@ class DirectInput:
         self.submit(press.model_copy(update={"phase": "release"}))
         return True
 
+    def drop_queued_typing(self) -> int:
+        """Forget typed text and keys not sent yet (STOP); pointer events stay, so a queued release still lets go.
+
+        Returns how many were dropped."""
+        kept: deque[DirectEvent] = deque(ev for ev in self._pending if not isinstance(ev, DirectText | DirectKeys))
+        dropped = len(self._pending) - len(kept)
+        self._pending = kept
+        return dropped
+
     async def close(self) -> None:
         """Stop sending; a button the Mac still holds is released first-hand."""
         if self._task is not None and not self._task.done():
