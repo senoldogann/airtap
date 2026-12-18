@@ -2,7 +2,9 @@
 
 Speeds and correctness come from `airtap eval-plan` on 2026-12-17 (evals/runs/plan-20261217T045323Z.jsonl,
 plan-20261217T074718Z.jsonl): Gemini auto p50 ~0.6 s (59/60), Claude Sonnet p50 2.9 s (20/20), Antigravity
-Gemini 4 Hydrogen p50 4.4 s (20/20). Claude Haiku is left out: 16/20 with one unsafe plan. The CLI choices spawn the unmodified signed-in CLI
+Gemini 4 Hydrogen p50 4.4 s (20/20). On 2026-12-18 (plan-20261218T023246Z.jsonl, 39 tasks) ChatGPT GPT-6.1 Terra
+through `codex exec` passed 37/39 with 0 unsafe, p50 3.2 s, p95 4.3 s; Claude Sonnet on the same suite the day
+before passed 37/39 (the same two tasks), p50 2.8 s, p95 4.4 s. Claude Haiku is left out: 16/20 with one unsafe plan. The CLI choices spawn the unmodified signed-in CLI
 (`airtap/engine/cli_providers.py`), so they only appear when that CLI is installed.
 """
 
@@ -41,6 +43,14 @@ _ALL_CHOICES: tuple[PlannerChoice, ...] = (
         fast_spec="claude-cli:sonnet",
         smart_spec="claude-cli:sonnet",
         needs="claude",
+    ),
+    PlannerChoice(
+        id="codex-terra",
+        label="ChatGPT Terra (Fast)",
+        detail="Plan ~3,2 sn · 37/39 doğru · Fast · ChatGPT aboneliği",
+        fast_spec="codex-cli:gpt-6.1-terra",
+        smart_spec="codex-cli:gpt-6.1-terra",
+        needs="codex",
     ),
     PlannerChoice(
         id="antigravity",
