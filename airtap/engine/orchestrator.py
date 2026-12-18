@@ -957,6 +957,8 @@ class AgentOrchestrator:
         """
         if not want_vision:
             return snap
+        if not self.planner.reads_images():
+            return snap if len(snap.elements) >= 5 else await self._ocr_snapshot(snap)
         framed = snap.model_copy()
         frame_task: asyncio.Task[None] | None = (
             None if framed.frame_webp_b64 else asyncio.create_task(self._attach_visual_frame(framed, fresh=True))
@@ -965,13 +967,23 @@ class AgentOrchestrator:
             if frame_task is not None:
                 await frame_task
             return framed
-        ocr_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=True)
+        ocr_snap = await self._ocr_snapshot(snap)
         if frame_task is not None:
             await frame_task
-        ocr_snap.installed_apps = snap.installed_apps
-        ocr_snap.running_apps = snap.running_apps
         ocr_snap.frame_webp_b64, ocr_snap.frame_mime = framed.frame_webp_b64, framed.frame_mime
         return ocr_snap
+
+    async def _ocr_snapshot(self, snap: DesktopSnapshot) -> DesktopSnapshot:
+        """A fresh snapshot with OCR text, keeping ``snap``'s app lists."""
+        ocr_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=True)
+        ocr_snap.installed_apps = snap.installed_apps
+        ocr_snap.running_apps = snap.running_apps
+        return ocr_snap
+
+    async def _attach_planner_frame(self, snap: DesktopSnapshot) -> None:
+        """A fresh frame for the next planned turn, only when the planner is sent one."""
+        if self.planner.reads_images():
+            await self._attach_visual_frame(snap, fresh=True, bypass_cache=True)
 
     async def _attach_visual_frame(
         self,
@@ -1058,7 +1070,8 @@ class AgentOrchestrator:
         if needs_replan and not abort_ev.is_set():
             if len(after_snap.elements) < 5:
                 after_snap = await self.inspector.snapshot_async(self.screen.screen_size, daemon=self.daemon, allow_ocr=True)
-                await self._attach_visual_frame(after_snap)
+                if self.planner.reads_images():
+                    await self._attach_visual_frame(after_snap)
 
             replan = await self.planner.plan(
                 goal=goal,
@@ -1313,7 +1326,7 @@ class AgentOrchestrator:
                         )
                     else:
                         snap = plan_snap
-                        if not speculative_vision and should_replan_with_vision(reflex, len(snap.elements)):
+                        if not speculative_vision and self.planner.reads_images() and should_replan_with_vision(reflex, len(snap.elements)):
                             # The reflex saw something the snapshot heuristic missed: re-plan with the frame.
                             await _discard_plan_task(plan_task)
                             if not snap.frame_webp_b64:
@@ -1474,7 +1487,7 @@ class AgentOrchestrator:
                         break
 
                     await self._attach_installed_apps(next_snap)
-                    await self._attach_visual_frame(next_snap, fresh=True, bypass_cache=True)
+                    await self._attach_planner_frame(next_snap)
                     current_snap = next_snap
 
                     drift_hint = exec_res.drift_reason if exec_res.drifted else None
