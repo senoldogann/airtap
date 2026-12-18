@@ -58,8 +58,6 @@ function loadControl(): ControlMode {
     return 'ai'
   }
 }
-const SURFACE: Record<Theme, string> = { dark: '#202124', light: '#fafaf9' }
-
 /**
  * The composer's and the key strip's glass, tinted by the theme's --glass-tint (index.css): smoky warm glass
  * with a thin light line inside the rim on the dark theme, milky glass on the light one.
@@ -452,20 +450,13 @@ export function MobileApp() {
     return () => window.clearTimeout(id)
   }, [])
 
-  // Theme drives the page, Safari's bars and Tailwind's dark variant together.
+  // The document palette in mobile.html also paints the page before this bundle loads.
   useLayoutEffect(() => {
-    document.documentElement.classList.remove('phone-light-start')
-    document.documentElement.classList.toggle('dark', !light)
-    document.documentElement.style.colorScheme = theme
-    document.documentElement.style.backgroundColor = SURFACE[theme]
-    document.body.style.backgroundColor = SURFACE[theme]
-    let meta = document.querySelector('meta[name="theme-color"]')
-    if (!meta) {
-      meta = document.createElement('meta')
-      meta.setAttribute('name', 'theme-color')
-      document.head.appendChild(meta)
-    }
-    meta.setAttribute('content', SURFACE[theme])
+    const root = document.documentElement
+    root.classList.toggle('dark', !light)
+    root.dataset.phoneTheme = theme
+    const surface = getComputedStyle(root).getPropertyValue('--phone-surface').trim()
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', surface)
   }, [theme, light])
 
   useEffect(() => {
@@ -905,7 +896,7 @@ export function MobileApp() {
         ) : (
           <>
             {!air.keyboardOpen && (
-              <header className="relative z-20 flex shrink-0 items-center justify-between gap-3 px-4 pt-[calc(env(safe-area-inset-top)+12px)] pb-1">
+              <header className="phone-edge sticky top-0 z-20 flex shrink-0 items-center justify-between gap-3 px-4 pt-[calc(env(safe-area-inset-top)+12px)] pb-1">
                 {statusLine}
                 <div className="flex shrink-0 items-center gap-2">{topControls}</div>
               </header>
@@ -929,7 +920,7 @@ export function MobileApp() {
               )}
             </main>
 
-            <footer className="relative z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
+            <footer className="phone-edge sticky bottom-0 z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
               {directKeys}
               <div className="flex w-full max-w-[540px] items-center gap-2">
                 <div ref={air.voiceOrbRef} className="voice-anchor min-w-0 flex-1">

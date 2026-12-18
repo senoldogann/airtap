@@ -21,6 +21,12 @@
 - **Safety in code**: risky actions (send, delete, pay, credentials, destructive shell) wait for approval on the
   phone; STOP or Esc twice halts. No screenshot leaves the Mac while a password field is on screen.
 
+On the phone, AirTap extends the active light or dark surface to the viewport edges.
+The Safari toolbar is still drawn and tinted by Safari, not by AirTap. See
+[WebKit's Safari 26 edge-colour explanation](https://bugs.webkit.org/show_bug.cgi?id=301756#c2)
+(checked 2026-12-18); older Safari builds can use the matching `theme-color` hint.
+The app keeps the existing safe-area padding around the controls.
+
 ## Quick Start
 
 Requires macOS, Xcode, and [uv](https://docs.astral.sh/uv/).
