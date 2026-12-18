@@ -205,4 +205,4 @@ All messages over `/ws/control` use a typed envelope:
 - `run_finished`: `{"plan_id", "status": "completed|aborted|denied|failed|needs_clarification|dry_run_done", "total_ms": int, "total_cost_usd": float, "saved_routine": bool, "error?": str}`
 
 ### Binary Screen Stream (`/ws/stream`)
-- Server pushes GPU `ScreenCaptureKit` JPEG (or WebP fallback) frame bytes with `dirtyRects` diff-skipping and per-client `ack` backpressure (max 2 frames in-flight, latest-wins canvas decode on mobile).
+- Server pushes GPU `ScreenCaptureKit` JPEG (or WebP fallback) frame bytes with `dirtyRects` diff-skipping and per-client `ack` backpressure (3 credits per client; the PWA keeps only the latest pending JPEG and retires superseded inputs with their replacement).

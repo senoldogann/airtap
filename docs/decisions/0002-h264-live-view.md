@@ -55,15 +55,14 @@ The daemon writes packets `[u32 BE length][u8 kind][payload]`:
 Access units are Annex B. Kind 2 comes at most every 0.4 s while the screen moves, and once when it
 settles; it never goes to the phone.
 
-Each websocket message is `[u8 kind][Annex B]`. The phone sends `ack` after drawing each decoded frame,
+Each websocket message is `[u8 kind][Annex B]`. The phone sends one `ack` per retired access unit (see presentation below),
 and `ping` as a heartbeat; the server answers `pong`.
 
 ### Backpressure
 
-The phone may owe at most `max(8, fps)` acks, about one second of video. Past that, or when a send blocks
-for 2 s, the server closes the socket with 4408. The phone reconnects at once and the new process starts
-on a keyframe. No frame is ever skipped inside a group of pictures, and no resume state is shared between
-clients.
+An outstanding access unit older than 3 s (4 s before the first ACK), checked on sending the next
+video packet, or a send blocked for 2 s closes the socket with 4408. The phone reconnects on a
+keyframe. No encoded unit is skipped inside a group of pictures.
 
 ### Refusal
 
@@ -76,7 +75,9 @@ daemon. An unknown codec gets 4415 too. On 4415 the phone switches to JPEG for t
   says yes.
 - It configures the decoder from the keyframe's SPS and decodes every access unit in order, with no rAF
   gate.
-- It draws each frame in the output callback at `displayWidth` × `displayHeight`. The coded size is padded
+- It presents the first decoded frame after idle immediately. Between display refreshes it retains only the newest
+  decoded picture, closes overwritten frames, and returns all their individual credits when their replacement is drawn.
+  Painting remains at `displayWidth` × `displayHeight`. The coded size is padded
   to 16 px and would shift the touch mapping.
 - A decoder error closes the socket. Three in a row without a decoded frame switch the page to JPEG, with
   a visible notice.
@@ -84,6 +85,26 @@ daemon. An unknown codec gets 4415 too. On 4415 the phone switches to JPEG for t
 
 Code: `native/airtap-mac.swift` (`H264StreamRunner`), `airtap/os/native_bridge.py` (`NativeH264Stream`),
 `airtap/server/h264_stream.py`, `frontend/src/lib/h264.ts`.
+
+### Burst and fallback presentation (2026-12-18)
+
+Only decoded H.264 output is coalesced. The ACK still retires one input and belongs to the socket
+which delivered it; it does not prove a separate physical display refresh. The next refresh can
+delay a trailing picture by one display interval. A suspended page can pause refresh entirely:
+the presenter retains at most one waiting picture, and teardown cancels it. A failed video paint
+closes this connection; the next one starts on a keyframe. For independent JPEGs, one decode and
+one latest pending input suffice. Credits for overwritten inputs return with their replacement;
+an undecodable JPEG is reported and retired, allowing the next valid image through.
+
+A deterministic Linux test of the actual phone hook used a simulated 2560×1440 output, one isolated
+frame and 20 bursts of 12. Canvas draws per burst (p50/p95) fell from 12/12 to 1/1; total draws
+fell from 241 to 22. All 241 access units were decoded and acknowledged in order on both versions.
+For three JPEGs arriving before a paint, the same first and last images were shown but all three
+credits were returned instead of two. Including a bad JPEG and a good one, 5/5 credits returned
+instead of 3/5. These are counts, not phone or network latency. See the [WebCodecs
+specification](https://www.w3.org/TR/webcodecs/) for decoded-frame ownership and the [HTML
+animation frame model](https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#animation-frames).
+The physical iPhone/LTE exit criterion in PLAN.md remains open.
 
 ## Why (measured on this Mac, 2026-12-17)
 

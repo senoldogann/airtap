@@ -136,8 +136,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   frame (`airtap/os/capture_service.py`). Avoid capture tests and rebuilds on the Mac while the phone is in use.
 - The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002) in the display's real pixels up to
   `stream_h264_max_width` (2560; the phone's portrait zoom fits the height, about 2.4x): one `stream-h264`
-  daemon process per client, every access unit decoded in order (never drop one; a frame VideoToolbox itself drops in
-  real time is skipped, never fatal), a client whose oldest unacknowledged frame is older than 3 s
+  daemon process per client. Decode every access unit in order; during a burst only the latest decoded picture needs to be
+  painted at the next refresh (run `node --test frontend/tests/*.test.mjs`). A frame VideoToolbox itself drops in
+  real time is skipped, never fatal. A client whose oldest unacknowledged frame is older than 3 s
   (4 s before its first ack) is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s). It runs at
   `stream_h264_fps` (60), starts at 1.25 Mbit/s, and a clean minute doubles the bitrate (up to 5) only if its busiest second
   reached 80 % of it. Each stream logs `H.264 stream summary` (fps, peak Mbit/s, send-to-ack p50/p95): read it in
