@@ -238,36 +238,16 @@ final class AgentCursorEngine: ObservableObject {
         }
     }
 
-    enum RippleStyle { case single, double, secondary }
+    @Published private(set) var animating = false
 
-    struct Ripple {
-        let center: CGPoint
-        let start: Double
-        let style: RippleStyle
-    }
-
-    struct TrailSample {
-        let point: CGPoint
-        let time: Double
-    }
-
-    private(set) var position: CGPoint?
-    private(set) var ripples: [Ripple] = []
-    private(set) var trail: [TrailSample] = []
-    private(set) var tilt: Double = 0
-    private(set) var label: String = ""
-    private(set) var labelAt: Double = 0
-    private(set) var shownAt: Double = 0
-    private(set) var typing: Bool = false
-
+    private var origin: CGPoint?
     private var segments: [Segment] = []
-    private var pendingRipple: (point: CGPoint, style: RippleStyle, at: Double)?
+    private var pulse: (point: CGPoint, start: Double)?
     private var lastSeq: Int = 0
-    private var hideWork: DispatchWorkItem?
+    private var hideTask: Task<Void, Never>?
+    private var animationTask: Task<Void, Never>?
 
-    static let trailWindow: Double = 0.16
-    static let rippleDuration: Double = 0.46
-    static let labelLife: Double = 2.4
+    private static let pulseDuration = 0.36
 
     static func now() -> Double { CACurrentMediaTime() }
 
@@ -276,7 +256,7 @@ final class AgentCursorEngine: ObservableObject {
     }
 
     func runStarted() {
-        hideWork?.cancel()
+        hideTask?.cancel()
     }
 
     func runFinished() {
@@ -290,7 +270,6 @@ final class AgentCursorEngine: ObservableObject {
             lastSeq = seq
         }
         let kind = (payload["kind"] as? String) ?? "status"
-        let label = (payload["label"] as? String) ?? ""
         let durationMs = (payload["duration_ms"] as? NSNumber)?.doubleValue ?? 0
         let target: CGPoint? = {
             guard let x = (payload["x"] as? NSNumber)?.doubleValue,
@@ -304,79 +283,61 @@ final class AgentCursorEngine: ObservableObject {
 
         let t = Self.now()
         let current = sample(at: t) ?? Self.userPointer()
-        if position == nil { position = current }
-        if !visible {
-            visible = true
-            shownAt = t
-            trail.removeAll()
-        }
-        if !label.isEmpty {
-            self.label = label
-            labelAt = t
-        }
-        typing = kind == "type"
+        origin = current
         segments.removeAll()
-        pendingRipple = nil
-
+        pulse = nil
         switch kind {
         case "drag", "draw":
-            guard let first = path.first ?? target else { break }
-            let lead = flight(from: current, to: first, start: t, minDuration: 0.06, maxDuration: 0.2)
-            let total = max(durationMs / 1000.0, 0.08)
-            let pathStart = lead.map { $0.end } ?? t
-            if let lead { segments.append(lead) }
-            if path.count >= 2 {
-                segments.append(Self.polyline(path, start: pathStart, duration: max(0.06, total - (pathStart - t))))
+            if let first = path.first ?? target {
+                if let lead = flight(from: current, to: first, start: t, minDuration: 0.06, maxDuration: 0.2) {
+                    segments.append(lead)
+                } else {
+                    origin = first
+                }
+                let pathStart = segments.last?.end ?? t
+                if path.count >= 2 {
+                    let total = max(durationMs / 1000, 0.08)
+                    segments.append(Self.polyline(path, start: pathStart, duration: max(0.06, total - (pathStart - t))))
+                }
             }
         case "click", "double_click", "right_click", "scroll":
-            guard let target else { break }
-            let seg = flight(from: current, to: target, start: t, minDuration: 0.16, maxDuration: 0.42)
-            let arrive = seg.map { $0.end } ?? t
-            if let seg { segments.append(seg) }
-            if kind != "scroll" {
-                let style: RippleStyle = kind == "double_click" ? .double : (kind == "right_click" ? .secondary : .single)
-                pendingRipple = (target, style, arrive)
+            if let target {
+                if let lead = flight(from: current, to: target, start: t, minDuration: 0.16, maxDuration: 0.42) {
+                    segments.append(lead)
+                } else {
+                    origin = target
+                }
+                if kind != "scroll" { pulse = (target, segments.last?.end ?? t) }
             }
         default:
             break
         }
+        let end = pulse.map { $0.start + Self.pulseDuration } ?? segments.last?.end ?? t
+        animationTask?.cancel()
+        animating = end > t
+        if animating {
+            animationTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(end - t)) } catch { return }
+                self?.animating = false
+            }
+        }
+        visible = true
         scheduleHide(after: 7.0)
     }
 
-    /// Advance to `now`: position, trail, tilt, ripples. Called once per rendered frame.
-    func tick(now: Double) {
-        guard let p = sample(at: now) else { return }
-        let previous = position ?? p
-        position = p
-        while segments.count > 1, segments[0].end < now {
-            segments.removeFirst()
-        }
-        if let pending = pendingRipple, now >= pending.at {
-            ripples.append(Ripple(center: pending.point, start: pending.at, style: pending.style))
-            if pending.style == .double {
-                ripples.append(Ripple(center: pending.point, start: pending.at + 0.1, style: .double))
-            }
-            pendingRipple = nil
-        }
-        ripples.removeAll { now - $0.start > Self.rippleDuration + 0.12 }
+    func point(at time: Double, reducedMotion: Bool) -> CGPoint? {
+        sample(at: reducedMotion ? (segments.last?.end ?? time) : time)
+    }
 
-        let dx = p.x - previous.x
-        let dy = p.y - previous.y
-        let speed = hypot(dx, dy)
-        if speed > 0.3 {
-            trail.append(TrailSample(point: p, time: now))
-            // Lean into horizontal motion, at most 30 degrees.
-            let lean = min(speed * 2.2, 30)
-            let target = dx >= 0 ? lean : -lean
-            tilt += (target - tilt) * 0.35
-        } else {
-            tilt *= 0.82
-        }
-        trail.removeAll { now - $0.time > Self.trailWindow }
+    func clickPulse(at time: Double) -> (point: CGPoint, progress: Double)? {
+        guard let pulse else { return nil }
+        let age = time - pulse.start
+        guard age >= 0, age < Self.pulseDuration else { return nil }
+        return (pulse.point, age / Self.pulseDuration)
     }
 
     private func sample(at now: Double) -> CGPoint? {
-        guard !segments.isEmpty else { return position }
+        guard !segments.isEmpty else { return origin }
         let active = segments.first { now < $0.end } ?? segments[segments.count - 1]
         switch active {
         case let .bezier(from, control, to, start, duration):
@@ -429,105 +390,58 @@ final class AgentCursorEngine: ObservableObject {
     }
 
     private func scheduleHide(after seconds: Double) {
-        hideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                self.visible = false
-                self.segments.removeAll()
-                self.ripples.removeAll()
-                self.trail.removeAll()
-                self.pendingRipple = nil
-                self.label = ""
-                self.typing = false
-                self.position = nil
-            }
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard let self else { return }
+            self.animationTask?.cancel()
+            self.visible = false
+            self.animating = false
+            self.origin = nil
+            self.segments.removeAll()
+            self.pulse = nil
         }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 }
 
 /// Full-screen, click-through drawing of the agent cursor.
 struct AgentCursorOverlayView: View {
     @ObservedObject var engine: AgentCursorEngine
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let accent = Color(red: 1.0, green: 0.42, blue: 0.10)
+    private static let accent = Color(red: 1, green: 0.439, blue: 0.149)
+
+    init(engine: AgentCursorEngine) {
+        self.engine = engine
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: !engine.visible)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !engine.animating || reduceMotion)) { _ in
             Canvas { context, _ in
-                let now = AgentCursorEngine.now()
-                _ = timeline.date
-                engine.tick(now: now)
-                draw(in: &context, now: now)
+                if engine.visible { draw(in: context, now: AgentCursorEngine.now()) }
             }
         }
-        .opacity(engine.visible ? 1 : 0)
-        .animation(.easeOut(duration: 0.22), value: engine.visible)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
         .ignoresSafeArea()
     }
 
-    private func draw(in context: inout GraphicsContext, now: Double) {
-        for ripple in engine.ripples {
-            let u = max(0, min(1, (now - ripple.start) / AgentCursorEngine.rippleDuration))
-            guard now >= ripple.start else { continue }
-            let radius = 5 + 24 * (1 - pow(1 - u, 3))
-            let rect = CGRect(x: ripple.center.x - radius, y: ripple.center.y - radius, width: radius * 2, height: radius * 2)
-            let color = ripple.style == .secondary ? Color.white : Self.accent
-            context.stroke(Path(ellipseIn: rect), with: .color(color.opacity(0.9 * (1 - u))), lineWidth: 2.2 * (1 - u) + 0.6)
+    private func draw(in context: GraphicsContext, now: Double) {
+        if !reduceMotion, let pulse = engine.clickPulse(at: now) {
+            let r = 6 + 20 * pulse.progress
+            let rect = CGRect(x: pulse.point.x - r, y: pulse.point.y - r, width: 2 * r, height: 2 * r)
+            context.stroke(Path(ellipseIn: rect), with: .color(Self.accent.opacity(0.85 * (1 - pulse.progress))), lineWidth: 2)
         }
-
-        let trail = engine.trail
-        if trail.count >= 2 {
-            for i in 1..<trail.count {
-                let age = now - trail[i].time
-                let fade = max(0, 1 - age / AgentCursorEngine.trailWindow)
-                var seg = Path()
-                seg.move(to: trail[i - 1].point)
-                seg.addLine(to: trail[i].point)
-                context.stroke(seg, with: .color(Self.accent.opacity(0.55 * fade)),
-                               style: StrokeStyle(lineWidth: 1 + 4 * fade, lineCap: .round))
-            }
-        }
-
-        guard let p = engine.position else { return }
-        let appear = min(1, (now - engine.shownAt) / 0.18)
-
+        guard let point = engine.point(at: now, reducedMotion: reduceMotion) else { return }
+        // Keep the shape and hotspot at (0,0) aligned with the phone's AgentCursorOverlay.
         var pointer = context
-        pointer.translateBy(x: p.x, y: p.y)
-        pointer.rotate(by: .degrees(engine.tilt))
-        pointer.scaleBy(x: 0.7 + 0.3 * appear, y: 0.7 + 0.3 * appear)
-        // Kite-shaped dart: tip at the hot spot (0,0), notched tail.
-        var dart = Path()
-        dart.move(to: .zero)
-        dart.addLine(to: CGPoint(x: 4.0, y: 21.0))
-        dart.addQuadCurve(to: CGPoint(x: 9.6, y: 9.6), control: CGPoint(x: 7.0, y: 13.0))
-        dart.addQuadCurve(to: CGPoint(x: 21.0, y: 4.0), control: CGPoint(x: 13.0, y: 7.0))
-        dart.closeSubpath()
-        var shadowed = pointer
-        shadowed.addFilter(.shadow(color: .black.opacity(0.38), radius: 4, x: 0, y: 2))
-        shadowed.fill(dart, with: .color(Self.accent))
-        pointer.stroke(dart, with: .color(.white), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
-
-        let labelAge = now - engine.labelAt
-        if !engine.label.isEmpty && labelAge < AgentCursorEngine.labelLife {
-            let fade = labelAge < AgentCursorEngine.labelLife - 0.4 ? 1.0 : max(0, (AgentCursorEngine.labelLife - labelAge) / 0.4)
-            // Typing shows a blinking caret after the text.
-            let caret = Int(now * 2.4) % 2 == 0 ? " ▍" : "   "
-            let text = engine.typing ? engine.label + caret : engine.label
-            let resolved = context.resolve(
-                Text(text).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
-            )
-            let size = resolved.measure(in: CGSize(width: 320, height: 40))
-            let box = CGRect(x: p.x + 22, y: p.y + 20, width: size.width + 16, height: size.height + 9)
-            var labelCtx = context
-            labelCtx.opacity = fade * appear
-            labelCtx.fill(Path(roundedRect: box, cornerRadius: 7), with: .color(Color(white: 0.08).opacity(0.84)))
-            labelCtx.stroke(Path(roundedRect: box, cornerRadius: 7), with: .color(Self.accent.opacity(0.7)), lineWidth: 1)
-            labelCtx.draw(resolved, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
-        }
+        pointer.translateBy(x: point.x, y: point.y)
+        var arrow = Path()
+        arrow.addLines([CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 25), CGPoint(x: 11, y: 17), CGPoint(x: 23, y: 12)])
+        arrow.closeSubpath()
+        pointer.stroke(arrow, with: .color(Color(white: 0.08)), style: StrokeStyle(lineWidth: 4, lineJoin: .round))
+        pointer.fill(arrow, with: .color(Self.accent))
+        pointer.stroke(arrow, with: .color(.white), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
     }
 }
 

@@ -35,7 +35,7 @@ import {
   withModifiers,
 } from '@/lib/modifiers'
 import { LiveKeyboard } from './LiveKeyboard'
-import { AgentCursorGlass } from '@/components/AgentCursorGlass'
+import { AgentCursorOverlay } from '@/components/AgentCursorOverlay'
 import { PlannerPicker } from '@/components/PlannerPicker'
 import { ProfileEditor } from '@/components/ProfileEditor'
 
@@ -537,7 +537,10 @@ export function MobileApp() {
     const canvas = canvasRef.current
     if (!zoomed || !followPoint || !stage || !canvas) return
     const { dx, dy } = followDelta(stage.getBoundingClientRect(), canvas.getBoundingClientRect(), followPoint.u, followPoint.v, FOLLOW_BAND)
-    if (dx !== 0 || dy !== 0) stage.scrollBy({ left: dx, top: dy, behavior: 'smooth' })
+    if (dx !== 0 || dy !== 0) {
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      stage.scrollBy({ left: dx, top: dy, behavior: reduceMotion ? 'instant' : 'smooth' })
+    }
   }, [zoomed, followPoint, canvasRef])
 
   const placeTouchAt = (clientX: number, clientY: number) => {
@@ -831,7 +834,7 @@ export function MobileApp() {
       </div>
     </div>
     {air.hasFrame && (
-      <AgentCursorGlass
+      <AgentCursorOverlay
         event={air.agentCursor}
         runActive={air.runActive}
         screenW={air.hello.screenW}

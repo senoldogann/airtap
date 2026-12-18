@@ -36,8 +36,20 @@ export interface CursorMotion {
   pathMs: number
 }
 
-export function hasRipple(motion: CursorMotion): boolean {
-  return motion.kind === 'click' || motion.kind === 'double_click' || motion.kind === 'right_click'
+const PULSE_MS = 360
+
+export function cursorSample(motion: CursorMotion, now: number, reducedMotion: boolean): {
+  point: Point; pulse: number | null; animating: boolean
+} {
+  const end = motionEnd(motion)
+  if (reducedMotion) return { point: positionAt(motion, end), pulse: null, animating: false }
+  const elapsed = now - end
+  const pulses = motion.kind === 'click' || motion.kind === 'double_click' || motion.kind === 'right_click'
+  return {
+    point: positionAt(motion, now),
+    pulse: pulses && elapsed >= 0 && elapsed < PULSE_MS ? elapsed / PULSE_MS : null,
+    animating: now < end + (pulses ? PULSE_MS : 0),
+  }
 }
 
 export function motionEnd(motion: CursorMotion): number {
