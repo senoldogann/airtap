@@ -484,6 +484,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
         lastActivityMs = performance.now()
         setConnected(true)
         setAuthError(false)
+        // Asked on every connect: a request sent while the socket was still opening (or reconnecting) is lost,
+        // and the settings sheet's profile box would wait for it forever.
+        ws.send(JSON.stringify({ type: 'profile_get', payload: {} }))
       }
 
       ws.onclose = (ev) => {
@@ -1002,10 +1005,6 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     [sendCtrl],
   )
 
-  const loadProfile = useCallback(() => {
-    sendCtrl('profile_get', {})
-  }, [sendCtrl])
-
   const saveProfile = useCallback(
     (text: string) => {
       sendCtrl('profile_set', { text })
@@ -1274,7 +1273,6 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     setMode,
     setPlanner,
     profile,
-    loadProfile,
     saveProfile,
     clearSteps,
     pressVoice,

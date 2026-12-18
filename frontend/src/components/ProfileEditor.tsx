@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 export interface ProfileState {
-  /** The text stored on the Mac, or null until the server answered `profile_get`. */
+  /** The text stored on the Mac, or null until the server answered the `profile_get` sent on every connect. */
   text: string | null
   maxChars: number
   /** Why the last save was refused; null when it was stored. */
@@ -10,7 +10,6 @@ export interface ProfileState {
 
 interface ProfileEditorProps {
   profile: ProfileState
-  onLoad: () => void
   onSave: (text: string) => void
 }
 
@@ -18,9 +17,8 @@ interface ProfileEditorProps {
  * Settings section where the owner writes about themselves. The text is stored on the Mac and leads every
  * planner prompt, so the agent can fill forms from it; the note says so before anything is saved.
  */
-export function ProfileEditor({ profile, onLoad, onSave }: ProfileEditorProps) {
+export function ProfileEditor({ profile, onSave }: ProfileEditorProps) {
   const [draft, setDraft] = useState<string | null>(null)
-  useEffect(onLoad, [onLoad])
   // A stored save comes back cleaned (outer spaces trimmed): show the stored text, not the draft.
   useEffect(() => setDraft(null), [profile.text])
   const stored = profile.text ?? ''
