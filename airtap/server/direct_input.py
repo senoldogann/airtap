@@ -217,6 +217,9 @@ class DirectInput:
             log_button_edge(ev, x, y, bool(res.get("ok")), t0)
             if res.get("ok"):
                 self._held = None
+            elif self._open_press is None:
+                # The Mac may still hold the button: STOP, a dropped socket or shutdown releases it again.
+                self._open_press = self._held
         elif ev.phase == "move":
             res = await self._daemon.pointer_move(x, y)
         else:

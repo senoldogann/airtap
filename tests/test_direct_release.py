@@ -62,3 +62,29 @@ async def test_shutdown_releases_a_button_the_mac_still_holds() -> None:
 
 def test_a_lost_release_is_retried_by_the_daemon_client() -> None:
     assert "mouse_release" in _IDEMPOTENT_OPS
+
+
+class _FailingReleaseDaemon(_RecordingDaemon):
+    """The first button-up does not get through (the daemon was restarting)."""
+
+    async def mouse_release(self, x: float, y: float, button: str, click_state: int) -> dict[str, bool]:
+        self.calls.append("release")
+        return {"ok": self.calls.count("release") > 1}
+
+
+async def test_a_release_that_failed_is_sent_again_by_stop() -> None:
+    daemon = _FailingReleaseDaemon()
+    errors: list[DirectInputError] = []
+
+    async def on_error(exc: DirectInputError) -> None:
+        errors.append(exc)
+
+    direct = DirectInput(cast(NativeDaemonClient, daemon), lambda: (1710, 1112), on_error)
+    direct.submit(_press())
+    direct.submit(DirectPointer(phase="release", x_norm=0.4, y_norm=0.5, button="left", click_state=1))
+    await asyncio.sleep(0.01)
+    assert daemon.calls == ["press", "release"] and len(errors) == 1  # the Mac still holds the button
+    assert direct.release_open_press() is True  # what STOP or a dropped socket does
+    await asyncio.sleep(0.01)
+    assert daemon.calls == ["press", "release", "release"]
+    assert direct.release_open_press() is False
