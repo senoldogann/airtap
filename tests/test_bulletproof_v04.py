@@ -204,7 +204,7 @@ async def test_multiturn_visual_flower_drawing_agent_loop_with_canvas_norm(tmp_p
 
         async def launch_app(self, app: str) -> dict[str, Any]:
             daemon_calls.append(("launch_app", app))
-            return {"ok": True, "app": app, "front_app": app}
+            return {"ok": True, "method": "launch_wait", "app": app}
 
         async def screenshot(self, max_width: int = 1024, quality: int = 64) -> dict[str, Any]:
             daemon_calls.append(("screenshot", max_width))
@@ -353,7 +353,7 @@ async def test_antiloop_guard_breaks_repeated_app_launch_and_parses_running_app_
         async def launch_app(self, app: str) -> dict[str, Any]:
             nonlocal launch_count
             launch_count += 1
-            return {"ok": True, "app": app}
+            return {"ok": True, "method": "launch_wait", "app": app}
 
         async def screenshot(self, max_width: int = 1024, quality: int = 64) -> dict[str, Any]:
             return {"ok": True, "b64": "ZmFrZQ==", "mime": "image/jpeg"}
