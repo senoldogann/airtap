@@ -390,6 +390,13 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   animation: activity-pulse 1.2s ease-in-out infinite;
 }
 @keyframes activity-pulse { 50% { opacity: 0.35; } }
+/* The run is waiting for the owner's answer. */
+.activity-dot.is-asking {
+  background: var(--accent);
+}
+.activity-reply.is-question {
+  font-weight: 600;
+}
 .activity-status {
   margin: 0;
   min-width: 0;

@@ -143,6 +143,7 @@ StepOp = Literal[
     "generate_image",
     "shell",
     "say",
+    "ask",
     "done",
 ]
 

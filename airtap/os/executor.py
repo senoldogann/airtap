@@ -102,6 +102,8 @@ class ExecutionResult:
     total_ms: int = 0
     done_requested: bool = False
     done_reason: str = ""
+    # The question an `ask` step put to the owner; the run pauses for the answer (airtap/engine/ask.py).
+    asked: str = ""
     step_logs: list[str] = field(default_factory=list)
 
 
@@ -983,7 +985,7 @@ class SpeculativeExecutor:
                     await abort_task
                 self._active_proc = None
 
-        if op == "say":
+        if op in ("say", "ask"):
             return True, step.text or ""
 
         return False, f"Unsupported op: {op}"
@@ -1482,6 +1484,18 @@ class SpeculativeExecutor:
                     drifted=True,
                     drift_reason=detail,
                     total_ms=int((time.perf_counter() - t0) * 1000),
+                    step_logs=step_logs,
+                )
+
+            if step.op == "ask":
+                completed += 1
+                if on_step:
+                    await on_step(step, "done", detail, int((time.perf_counter() - step_t0) * 1000))
+                return ExecutionResult(
+                    completed_steps=completed,
+                    total_steps=len(plan.steps),
+                    total_ms=int((time.perf_counter() - t0) * 1000),
+                    asked=step.text or "",
                     step_logs=step_logs,
                 )
 

@@ -175,6 +175,7 @@ final class AirtapHUDModel: ObservableObject {
             case "denied": label = "İptal edildi"
             case "failed": label = "Hata"
             case "dry_run_done": label = "Dry-Run"
+            case "needs_input": label = "Yanıtını bekliyor"
             default: label = "Tamamlandı"
             }
             statusLine = "\(label) · \(ms)ms"

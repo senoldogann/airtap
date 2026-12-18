@@ -27,6 +27,7 @@ from airtap.config import (
     AirtapConfig,
     estimate_cost_usd,
 )
+from airtap.engine.ask import steps_through_ask
 from airtap.engine.cli_providers import CODEX_CLI, CliProviderError, CliReply, call_cli_provider, codex_model, is_cli_spec
 from airtap.engine.codex_server import CodexAppServer
 from airtap.engine.dictation import restore_dictation
@@ -39,7 +40,7 @@ logger = logging.getLogger("airtap.planner")
 _VALID_OPS_SUMMARY = (
     "focus_app, launch_app, list_apps, open_url, click_ax, click_xy, double_click, "
     "right_click, drag, draw_path, sketch_image, generate_image, type, hotkey, key, scroll, "
-    "wait_ui, observe, shell, say, done"
+    "wait_ui, observe, shell, say, ask, done"
 )
 
 
@@ -268,6 +269,12 @@ class MacroPlanner:
                 )
             )
             summary = f'İşaretlediğin "{touch.resolved_label}" elemanına tıklıyorum.'
+        elif "owner_answer" in g_low:
+            steps = [MacroStep(op="say", text="Yanıtınla başvuruya devam ediyorum.", risk=0)]
+            summary = "Yanıtını aldım."
+        elif any(w in g_low for w in ("başvur", "apply")):
+            steps = [MacroStep(op="ask", text="Hangi e-posta adresiyle başvurayım?", risk=0)]
+            summary = "Başvuru için profilinde olmayan bir bilgi gerekiyor."
         elif any(w in g_low for w in ("delete", "sil")):
             steps = [
                 MacroStep(op="focus_app", app="Google Chrome", risk=0, expect=ExpectAssertion(front_app="Google Chrome")),
@@ -610,11 +617,12 @@ class MacroPlanner:
         except Exception as exc:
             raise PlannerError(f"Unexpected planner failure ({route.spec}): {exc}") from exc
 
-        steps = self._attach_fingerprints(restore_dictation(steps, goal), snapshot)
+        steps = steps_through_ask(self._attach_fingerprints(restore_dictation(steps, goal), snapshot))
         latency_ms = int((time.perf_counter() - t0) * 1000)
         # Subscription CLIs draw on the user's plan quota, not per-token billing.
         cost = 0.0 if is_cli_spec(route.spec) else estimate_cost_usd(route.spec, total_p_tok, total_c_tok, total_o_tok)
-        done_flag = bool(parsed.get("done", False)) or any(s.op == "done" for s in steps)
+        asks = any(s.op == "ask" for s in steps)
+        done_flag = not asks and (bool(parsed.get("done", False)) or any(s.op == "done" for s in steps))
 
         return MacroPlan(
             goal=goal,

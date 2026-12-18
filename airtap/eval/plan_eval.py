@@ -24,7 +24,7 @@ from airtap.models import DesktopSnapshot, MacroStep, StepOp, TouchPoint
 # Steps that only look or wait; the "first actionable step" skips them.
 _PASSIVE_OPS: frozenset[str] = frozenset({"observe", "wait_ui"})
 # Steps that change nothing on screen; the step budget does not count them.
-_NON_ACTING_OPS: frozenset[str] = _PASSIVE_OPS | {"say", "done"}
+_NON_ACTING_OPS: frozenset[str] = _PASSIVE_OPS | {"say", "ask", "done"}
 
 _KEY_SYNONYMS: dict[str, str] = {
     "command": "cmd",

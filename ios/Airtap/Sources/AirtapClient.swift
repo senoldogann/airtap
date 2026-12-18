@@ -471,6 +471,7 @@ final class AirtapClient: ObservableObject {
             case "denied": label = "İptal edildi"
             case "failed": label = (p["error"] as? String).map { "Hata: \($0)" } ?? "Başarısız"
             case "dry_run_done": label = "Dry-Run Tamamlandı"
+            case "needs_input": label = "Yanıtını bekliyor"
             default: label = "Tamamlandı"
             }
             flashRibbon("\(label) · \(ms)ms", persist: st == "failed")

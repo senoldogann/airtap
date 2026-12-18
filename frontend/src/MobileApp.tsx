@@ -629,7 +629,7 @@ export function MobileApp() {
   const capturing = air.capturePhase !== 'idle'
   const placeholder = air.listening
     ? 'Sesli komut…'
-    : directMode ? 'Ajana yaz' : 'Komut yaz'
+    : directMode ? 'Ajana yaz' : air.awaitingAnswer ? 'Yanıtını yaz…' : 'Komut yaz'
 
   const themeIcon = light ? Moon02Icon : Sun03Icon
   const themeLabel = light ? 'Koyu tema' : 'Açık tema'
@@ -913,6 +913,7 @@ export function MobileApp() {
                   control={control}
                   run={air.run}
                   runActive={air.runActive}
+                  awaiting={air.awaitingAnswer}
                   status={air.statusMessage}
                   reply={air.reply}
                   steps={runSteps(air.steps, air.run)}

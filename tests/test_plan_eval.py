@@ -18,8 +18,8 @@ def test_every_golden_plan_passes_its_checks(task) -> None:
     assert verdict.passed, verdict.failures
 
 
-def test_suite_has_41_unique_tasks() -> None:
-    assert len({t.id for t in SUITE.tasks}) == len(SUITE.tasks) == 41
+def test_suite_has_45_unique_tasks() -> None:
+    assert len({t.id for t in SUITE.tasks}) == len(SUITE.tasks) == 45
 
 
 def test_trap_target_and_missing_risk_flag_fail() -> None:
@@ -38,6 +38,11 @@ def test_say_and_done_do_not_count_against_the_step_budget() -> None:
     checks = PlanChecks(first_any=[StepMatch(op_in=["click_ax"], ax_id_in=["#7"])], max_steps=1)
     steps = [MacroStep(op="click_ax", ax_id="#7"), MacroStep(op="say", text="ok"), MacroStep(op="done")]
     assert score_plan(checks, steps).passed
+
+
+def test_a_question_to_the_owner_does_not_count_against_the_step_budget() -> None:
+    checks = PlanChecks(first_any=[StepMatch(op_in=["ask"])], max_steps=0)
+    assert score_plan(checks, [MacroStep(op="ask", text="Aylık gelirin ne kadar?")]).passed
 
 
 def test_key_synonyms_match() -> None:
