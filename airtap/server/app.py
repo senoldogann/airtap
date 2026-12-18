@@ -770,7 +770,7 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
     async def manifest(token: str | None = Query(default=None)) -> JSONResponse:
         """A Home Screen web app on iOS gets storage of its own, without the token Safari kept, so a
         valid token rides in its start URL (the icon then opens connected, with no address bar)."""
-        valid = token is not None and runtime.verify_token(token)
+        valid = runtime.verify_token(token)
         return JSONResponse(
             content={
                 "name": "Airtap",
@@ -778,7 +778,7 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                 "display": "standalone",
                 "background_color": "#aa9d91",
                 "theme_color": "#aa9d91",
-                "start_url": f"/m?token={quote(token)}" if valid and token else "/m",
+                "start_url": f"/m?token={quote(runtime.config.pair_token)}" if valid else "/m",
                 "scope": "/",
             },
             media_type="application/manifest+json",
@@ -1086,6 +1086,7 @@ def _serve_ui(filename: str, runtime: AirtapRuntime, token: str | None) -> HTMLR
     if not path.is_file():
         return HTMLResponse("<h1>Airtap UI not built yet</h1>", status_code=500)
     html = path.read_text(encoding="utf-8")
-    safe_token = token if (token is not None and runtime.verify_token(token)) else ""
+    # The page gets the server's own token, never the request's text: nothing a visitor sends is echoed into HTML.
+    safe_token = runtime.config.pair_token if runtime.verify_token(token) else ""
     html = html.replace("__AIRTAP_TOKEN__", safe_token)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
