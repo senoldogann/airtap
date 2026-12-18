@@ -479,6 +479,11 @@ class MacroPlanner:
         except ValidationError as exc:
             raise _SchemaParseError(f"Step schema validation error: {exc.errors()[:3]}") from exc
 
+    def reads_images(self) -> bool:
+        """Whether either planner lane is sent a frame. The subscription CLIs get text only, so a screenshot
+        taken for them is wasted and interrupts the phone's H.264 capture (live use, 2026-12-17)."""
+        return _model_supports_vision(self.config.planner_spec) or _model_supports_vision(self.config.effective_smart_planner_spec)
+
     async def plan(
         self,
         *,
