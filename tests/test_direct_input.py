@@ -131,3 +131,35 @@ def test_keys_take_all_four_sticky_modifiers_and_a_key() -> None:
     assert DirectKeys(keys=["ctrl", "alt", "shift", "cmd", "t"]).keys[-1] == "t"
     with pytest.raises(ValidationError):
         DirectKeys(keys=["ctrl", "alt", "shift", "cmd", "fn", "t"])
+
+
+def test_every_press_and_release_reaches_the_server_log_in_screen_points(caplog: pytest.LogCaptureFixture) -> None:
+    class AcceptingDaemon(NativeDaemonClient):
+        async def mouse_press(self, x: float, y: float, button: str, click_state: int) -> dict[str, object]:
+            return {"ok": True}
+
+        async def mouse_release(self, x: float, y: float, button: str, click_state: int) -> dict[str, object]:
+            return {"ok": True}
+
+    async def no_error(exc: DirectInputError) -> None:
+        raise exc
+
+    async def run() -> None:
+        direct = DirectInput(AcceptingDaemon(), lambda: (1710, 1112), no_error)
+        for phase in ("press", "release"):
+            ev = DirectPointer.model_validate({"phase": phase, "x_norm": 0.01, "y_norm": 0.01, "button": "left", "click_state": 1})
+            direct.submit(ev)
+        for _ in range(100):
+            if len([r for r in caplog.records if r.getMessage() == "direct button"]) == 2:
+                break
+            await asyncio.sleep(0.01)
+        await direct.close()
+
+    caplog.set_level("INFO", logger="airtap.server")
+    asyncio.run(run())
+    logged = [
+        (r.__dict__["phase"], r.__dict__["x"], r.__dict__["y"], r.__dict__["ok"])
+        for r in caplog.records
+        if r.getMessage() == "direct button"
+    ]
+    assert logged == [("press", 17, 11, True), ("release", 17, 11, True)]  # the top-left of the menu bar
