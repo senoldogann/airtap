@@ -35,6 +35,16 @@ def _is_pid_alive(pid: int) -> bool:
     return True
 
 
+def _proc_state(pid: int) -> str:
+    """Name, State and PPid lines of /proc/<pid>/status, for a failure message (Linux only)."""
+    status = Path(f"/proc/{pid}/status")
+    try:
+        lines = status.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return "no /proc entry"
+    return "; ".join(line for line in lines if line.split(":")[0] in ("Name", "State", "PPid"))
+
+
 async def _wait_for_pids(pid_file: Path, count: int, timeout_s: float) -> list[int]:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -96,8 +106,9 @@ async def test_cli_providers_run_once_cancel_kills_child_and_grandchild(tmp_path
         with pytest.raises(asyncio.CancelledError):
             await task
         for pid in pids:
-            await _wait_until_gone(pid, 1.0)
-            assert not _is_pid_alive(pid)
+            # 1 s was too short once on a loaded Linux runner (PR #89, 2026-12-18); the state says why if it recurs.
+            await _wait_until_gone(pid, 5.0)
+            assert not _is_pid_alive(pid), f"pid {pid} of {pids} still alive: {_proc_state(pid)}"
     finally:
         if not task.done():
             task.cancel()
@@ -143,8 +154,9 @@ async def test_executor_shell_step_cancel_kills_process_group(tmp_path: Path) ->
         with pytest.raises(asyncio.CancelledError):
             await task
         for pid in pids:
-            await _wait_until_gone(pid, 1.0)
-            assert not _is_pid_alive(pid)
+            # 1 s was too short once on a loaded Linux runner (PR #89, 2026-12-18); the state says why if it recurs.
+            await _wait_until_gone(pid, 5.0)
+            assert not _is_pid_alive(pid), f"pid {pid} of {pids} still alive: {_proc_state(pid)}"
     finally:
         if not task.done():
             task.cancel()
