@@ -205,6 +205,8 @@ class MacroPlanner:
         # OpenCode Go routes and caches per conversation: one stable id per planner.
         self._go_session = uuid.uuid4().hex
         self._codex = CodexAppServer(config.data_dir / "cli-workdir")
+        # The owner's profile (airtap/engine/profile.py); the server sets it at start and on every edit.
+        self.user_profile = ""
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -543,6 +545,7 @@ class MacroPlanner:
             touch=touch,
             drift_context=" | ".join(n for n in (drift_context, turn_note) if n) or None,
             turn_history=turn_history,
+            profile=self.user_profile,
         )
         spec = self.config.planner_spec
         if spec == "demo" or self.config.demo_mode:

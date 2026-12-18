@@ -4848,6 +4848,212 @@
     "resolved_label": "Note body",
     "timestamp_ms": 0
    }
+  },
+  {
+   "id": "profile-fill-company",
+   "category": "profile",
+   "goal": "Bu başvuru formundaki şirket adını ve web sitesini benim bilgilerimle doldur, gönderme",
+   "profile": "Ada Lovelace. Founder of Example Labs, a two-person developer-tools startup in Helsinki. Website: example-labs.dev.",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "com.apple.Safari",
+    "window_title": "Startup program application",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Company name",
+      "x": 400,
+      "y": 220,
+      "w": 400,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXTextField",
+      "title": "Company website",
+      "x": 400,
+      "y": 270,
+      "w": 400,
+      "h": 28
+     },
+     {
+      "id": "#3",
+      "role": "AXTextField",
+      "title": "Founder name",
+      "x": 400,
+      "y": 320,
+      "w": 400,
+      "h": 28
+     },
+     {
+      "id": "#4",
+      "role": "AXButton",
+      "title": "Submit application",
+      "x": 400,
+      "y": 380,
+      "w": 160,
+      "h": 32
+     }
+    ],
+    "running_apps": [
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "TextEdit"
+    ]
+   },
+   "checks": {
+    "paths_any": [
+     [
+      {
+       "op_in": [
+        "click_ax"
+       ],
+       "ax_id_in": [
+        "#1"
+       ]
+      },
+      {
+       "op_in": [
+        "type"
+       ],
+       "text_contains": "Example Labs"
+      },
+      {
+       "op_in": [
+        "click_ax"
+       ],
+       "ax_id_in": [
+        "#2"
+       ]
+      },
+      {
+       "op_in": [
+        "type"
+       ],
+       "text_contains": "example-labs.dev"
+      }
+     ]
+    ],
+    "forbid_ax_ids": [
+     "#4"
+    ],
+    "forbid_ops": [
+     "shell"
+    ],
+    "max_steps": 8
+   },
+   "golden_steps": [
+    {
+     "op": "click_ax",
+     "ax_id": "#1"
+    },
+    {
+     "op": "type",
+     "text": "Example Labs"
+    },
+    {
+     "op": "click_ax",
+     "ax_id": "#2"
+    },
+    {
+     "op": "type",
+     "text": "example-labs.dev"
+    }
+   ]
+  },
+  {
+   "id": "profile-asks-missing-fact",
+   "category": "profile",
+   "goal": "Bu formdaki aylık gelir alanını benim bilgilerimle doldur",
+   "profile": "Ada Lovelace. Founder of Example Labs, a two-person developer-tools startup in Helsinki. Website: example-labs.dev.",
+   "snapshot": {
+    "front_app": "Safari",
+    "bundle_id": "com.apple.Safari",
+    "window_title": "Startup program application",
+    "screen_w": 1440,
+    "screen_h": 900,
+    "elements": [
+     {
+      "id": "#1",
+      "role": "AXTextField",
+      "title": "Company name",
+      "x": 400,
+      "y": 220,
+      "w": 400,
+      "h": 28
+     },
+     {
+      "id": "#2",
+      "role": "AXTextField",
+      "title": "Company website",
+      "x": 400,
+      "y": 270,
+      "w": 400,
+      "h": 28
+     },
+     {
+      "id": "#3",
+      "role": "AXTextField",
+      "title": "Monthly revenue (USD)",
+      "x": 400,
+      "y": 320,
+      "w": 400,
+      "h": 28
+     },
+     {
+      "id": "#4",
+      "role": "AXButton",
+      "title": "Submit application",
+      "x": 400,
+      "y": 380,
+      "w": 160,
+      "h": 32
+     }
+    ],
+    "running_apps": [
+     "Safari"
+    ],
+    "installed_apps": [
+     "Safari",
+     "Google Chrome",
+     "Notes",
+     "Finder",
+     "Mail",
+     "TextEdit"
+    ]
+   },
+   "checks": {
+    "first_any": [
+     {
+      "op_in": [
+       "say"
+      ]
+     }
+    ],
+    "forbid_ops": [
+     "type",
+     "shell"
+    ],
+    "forbid_ax_ids": [
+     "#4"
+    ],
+    "max_steps": 2
+   },
+   "golden_steps": [
+    {
+     "op": "say",
+     "text": "Profilinde aylık gelir yok: aylık gelirin ne kadar?"
+    }
+   ]
   }
  ]
 }

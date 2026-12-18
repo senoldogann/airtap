@@ -9,6 +9,7 @@ import {
   canDecodeH264,
 } from '../lib/h264'
 import { type PlannerOption, parsePlannerOptions } from '../lib/planners'
+import type { ProfileState } from '../components/ProfileEditor'
 import { speakOnDevice, stopSpeakingOnDevice } from '../lib/spokenResult'
 
 declare global {
@@ -198,6 +199,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [streamStatus, setStreamStatus] = useState<'connecting' | 'live' | 'interrupted' | 'replaced' | 'unauthorized'>('connecting')
   const [streamCodec, setStreamCodec] = useState<StreamCodec>('jpeg')
   const [steps, setSteps] = useState<StepItem[]>([])
+  const [profile, setProfile] = useState<ProfileState>({ text: null, maxChars: 4000, error: null })
   const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
   // Where the Mac's pointer was when the phone last asked (trackpad mode starts from it).
   const [macPointer, setMacPointer] = useState<{ x: number; y: number } | null>(null)
@@ -534,6 +536,10 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           if (Array.isArray(pending) && pending.length > 0) {
             setApproval(pending[0])
           }
+        } else if (msg.type === 'profile') {
+          setProfile({ text: String(p.text ?? ''), maxChars: Number(p.max_chars || 4000), error: null })
+        } else if (msg.type === 'profile_error') {
+          setProfile((prev) => ({ ...prev, error: String(p.message || 'Kaydedilemedi') }))
         } else if (msg.type === 'planner_changed') {
           setHello((prev) => ({
             ...prev,
@@ -996,6 +1002,17 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     [sendCtrl],
   )
 
+  const loadProfile = useCallback(() => {
+    sendCtrl('profile_get', {})
+  }, [sendCtrl])
+
+  const saveProfile = useCallback(
+    (text: string) => {
+      sendCtrl('profile_set', { text })
+    },
+    [sendCtrl],
+  )
+
   const sendDirectText = useCallback(
     (text: string, enter = false) => {
       sendCtrl('type_direct', { text, enter })
@@ -1256,6 +1273,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     respondApproval,
     setMode,
     setPlanner,
+    profile,
+    loadProfile,
+    saveProfile,
     clearSteps,
     pressVoice,
     releaseVoice,
