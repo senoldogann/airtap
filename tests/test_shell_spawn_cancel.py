@@ -25,10 +25,13 @@ def _alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
+    if not stat.exists():
+        return True  # macOS: no /proc, and os.kill above found the process
+    try:
         text = stat.read_text(encoding="utf-8")
-        return text[text.rfind(")") + 2] != "Z"
-    return True
+    except (ProcessLookupError, FileNotFoundError):
+        return False  # reaped between the check and the read (Linux CI, 2026-12-18)
+    return text[text.rfind(")") + 2] != "Z"
 
 
 async def test_a_cancel_during_the_shell_start_still_kills_its_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
