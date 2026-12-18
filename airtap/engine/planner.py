@@ -27,7 +27,8 @@ from airtap.config import (
     AirtapConfig,
     estimate_cost_usd,
 )
-from airtap.engine.cli_providers import CliProviderError, call_cli_provider, is_cli_spec
+from airtap.engine.cli_providers import CODEX_CLI, CliProviderError, CliReply, call_cli_provider, codex_model, is_cli_spec
+from airtap.engine.codex_server import CodexAppServer
 from airtap.engine.dictation import restore_dictation
 from airtap.engine.prompt_cache import PromptCacheBuilder
 from airtap.engine.routing import RouteInput, choose_planner_route
@@ -203,6 +204,7 @@ class MacroPlanner:
         self._client: httpx.AsyncClient | None = None
         # OpenCode Go routes and caches per conversation: one stable id per planner.
         self._go_session = uuid.uuid4().hex
+        self._codex = CodexAppServer(config.data_dir / "cli-workdir")
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -216,6 +218,7 @@ class MacroPlanner:
         if self._client and not self._client.is_closed:
             await self._client.aclose()
             self._client = None
+        await self._codex.aclose()
 
     def _attach_fingerprints(self, steps: list[MacroStep], snapshot: DesktopSnapshot) -> list[MacroStep]:
         by_id = {el.id: el for el in snapshot.elements}
@@ -431,6 +434,22 @@ class MacroPlanner:
         cached_tokens = int(usage.get("cachedContentTokenCount", 0))
         return _extract_json_object(raw_text), prompt_tokens, cached_tokens, completion_tokens
 
+    async def _codex_reply(self, spec: str, system_prompt: str, user_text: str) -> CliReply:
+        """One plan from the long-lived codex app server, retried with backoff like the one-shot CLIs."""
+        model = codex_model(spec)
+        last_error: CliProviderError | None = None
+        for attempt in range(1, _CLI_ATTEMPTS + 1):
+            try:
+                return await self._codex.reply(model, system_prompt, user_text, _CLI_TIMEOUT_S)
+            except CliProviderError as exc:
+                last_error = exc
+                if attempt < _CLI_ATTEMPTS:
+                    delay = 0.5 * (2 ** (attempt - 1))
+                    logger.warning("codex app-server failed, retrying", extra={"attempt": attempt, "delay_s": delay, "error": str(exc)})
+                    await asyncio.sleep(delay)
+        assert last_error is not None
+        raise last_error
+
     async def _invoke_provider(
         self,
         *,
@@ -441,6 +460,12 @@ class MacroPlanner:
         image_mime: str,
         thinking_level: str = "minimal",
     ) -> tuple[dict[str, Any], int, int, int]:
+        if spec.partition(":")[0] == CODEX_CLI:
+            try:
+                reply = await self._codex_reply(spec, system_prompt, user_text)
+            except CliProviderError as exc:
+                raise PlannerError(f"{spec}: {exc}") from exc
+            return _extract_json_object(reply.text), reply.input_tokens, reply.cached_tokens, reply.output_tokens
         if is_cli_spec(spec):
             try:
                 reply = await call_cli_provider(

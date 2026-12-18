@@ -2,8 +2,9 @@
 
 Speeds and correctness come from `airtap eval-plan` on 2026-12-17 (evals/runs/plan-20261217T045323Z.jsonl,
 plan-20261217T074718Z.jsonl): Gemini auto p50 ~0.6 s (59/60), Claude Sonnet p50 2.9 s (20/20), Antigravity
-Gemini 4 Hydrogen p50 4.4 s (20/20). On 2026-12-18 (plan-20261218T024131Z.jsonl, 39 tasks) ChatGPT GPT-6.1 Terra
-through `codex exec`, with no callable tool, passed 37/39 with 0 unsafe, p50 3.5 s, p95 3.9 s; Claude Sonnet on the same suite the day
+Gemini 4 Hydrogen p50 4.4 s (20/20). On 2026-12-18 (39 tasks, no callable tool) ChatGPT GPT-6.1 Terra passed
+37/39 with 0 unsafe both through `codex exec` (plan-20261218T024131Z.jsonl, p50 3.5 s, p95 3.9 s) and through the
+long-lived `codex app-server` it now uses (plan-20261218T024543Z.jsonl, p50 1.95 s, p95 4.1 s with the server's start); Claude Sonnet on the same suite the day
 before passed 37/39 (the same two tasks), p50 2.8 s, p95 4.4 s. Claude Haiku is left out: 16/20 with one unsafe plan. The CLI choices spawn the unmodified signed-in CLI
 (`airtap/engine/cli_providers.py`), so they only appear when that CLI is installed.
 """
@@ -47,7 +48,7 @@ _ALL_CHOICES: tuple[PlannerChoice, ...] = (
     PlannerChoice(
         id="codex-terra",
         label="ChatGPT Terra (Fast)",
-        detail="Plan ~3,5 sn · 37/39 doğru · Fast · ChatGPT aboneliği",
+        detail="Plan ~2 sn · 37/39 doğru · Fast · ChatGPT aboneliği",
         fast_spec="codex-cli:gpt-6.1-terra",
         smart_spec="codex-cli:gpt-6.1-terra",
         needs="codex",
