@@ -412,7 +412,9 @@ async def test_antiloop_guard_breaks_repeated_app_launch_and_parses_running_app_
         request_approval=lambda _r: asyncio.sleep(0, result=True),
     )
 
-    assert res["status"] == "completed"
+    # A loop the guard had to break is unfinished work, never "Tamamlandı".
+    assert res["status"] == "failed"
+    assert [p["error"] for t, p in events if t == "run_finished"] == ["Aynı adım tekrarlandı; görev tamamlanmadı"]
     # Anti-loop guard MUST stop after Turn 1 (never execute launch_app 6-8 times in a loop!)
     assert launch_count == 1
     assert any("Finder" in r for r in seen_running)
