@@ -67,13 +67,21 @@ def bitrate_after_run(current: int, ceiling: int, close_code: int | None, run_s:
     return current
 
 
-MAX_LAG_S = 1.5
-"""How old the oldest unacknowledged frame may get once the client decodes: older, a fresh keyframe is faster."""
+MAX_LAG_S = 3.0
+"""How old the oldest unacknowledged frame may get once the client decodes: older, a fresh keyframe is faster.
+
+At 1.5 s a cellular hiccup closed streams that were healthy (ack p95 148 ms; lag 1.52 s and 1.54 s on 2026-12-18),
+and the capture restart each close costs twice broke macOS's capture service, leaving the phone black."""
 START_GRACE_S = 4.0
 """The same bound before the first ack: the 2560 px keyframe (~130 kB) plus the decoder's set-up.
 
 A count of 24 frames (0.8 s at 30 fps) closed streams 1.9-6.1 s after they started, at 5 down to 1 Mbit/s,
 each close costing a new capture process, a frozen picture and half the bitrate (server.log, 2026-12-17)."""
+
+
+def capture_was_silent(close_code: int | None, frames_sent: int) -> bool:
+    """Whether the capture process ended without one frame (its "no frame within 3.0 s" exit); pure."""
+    return close_code == CLOSE_STREAM_ENDED and frames_sent == 0
 
 
 @dataclass(frozen=True)

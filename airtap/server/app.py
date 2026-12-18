@@ -50,6 +50,12 @@ from airtap.engine.transcribe import (
     websocket_connector,
 )
 from airtap.models import AgentCursorEvent, ApprovalRequest, TouchPoint, WSEnvelope, now_ms
+from airtap.os.capture_service import (
+    MIN_HEAL_INTERVAL_S,
+    CaptureServiceError,
+    restart_capture_service,
+    should_restart_capture_service,
+)
 from airtap.os.cdp import close_cdp_client
 from airtap.os.executor import SpeculativeExecutor
 from airtap.os.native_bridge import (
@@ -76,6 +82,7 @@ from airtap.server.h264_stream import (
     START_GRACE_S,
     H264Client,
     bitrate_after_run,
+    capture_was_silent,
 )
 from airtap.server.tunnel import make_qr_svg
 
@@ -171,6 +178,9 @@ class AirtapRuntime:
         # The one client on the H.264 live view (decision 0002); a newer one replaces it.
         self._h264_ws: WebSocket | None = None
         self._h264_bitrate = config.stream_h264_start_bitrate
+        # Captures that ended without a frame since the last one that streamed, and when replayd was last restarted.
+        self._silent_captures = 0
+        self._capture_restarted_at = -MIN_HEAL_INTERVAL_S
         self._client_touches: dict[WebSocket, TouchPoint] = {}
         self._pending_approvals: dict[str, asyncio.Future[bool]] = {}
         self._pending_approval_reqs: dict[str, ApprovalRequest] = {}
@@ -694,6 +704,7 @@ class AirtapRuntime:
             if not replaced:
                 self._h264_ws = None
         if not replaced:
+            await self._heal_capture_after(close_code, client.summary.sent if client.summary is not None else 0)
             run_s = time.monotonic() - started
             peak_bps = client.summary.peak_mbit_per_s * 1e6 if client.summary is not None else 0.0
             self._h264_bitrate = bitrate_after_run(bitrate, self.config.stream_h264_bitrate, close_code, run_s, peak_bps)
@@ -703,6 +714,26 @@ class AirtapRuntime:
                     extra={"from_bps": bitrate, "to_bps": self._h264_bitrate, "close_code": close_code, "run_s": round(run_s, 1)},
                 )
         return close_code
+
+    async def _heal_capture_after(self, close_code: int | None, frames_sent: int) -> None:
+        """Restart macOS's capture service when captures keep ending without a frame (see capture_service)."""
+        if frames_sent > 0:
+            self._silent_captures = 0
+            return
+        if not capture_was_silent(close_code, frames_sent):
+            return
+        self._silent_captures += 1
+        now = time.monotonic()
+        if not should_restart_capture_service(self._silent_captures, now - self._capture_restarted_at):
+            return
+        self._capture_restarted_at = now
+        try:
+            await asyncio.to_thread(restart_capture_service)
+        except CaptureServiceError as exc:
+            logger.error("could not restart the capture service", extra={"error": str(exc), "silent_captures": self._silent_captures})
+            return
+        logger.warning("restarted the capture service (replayd)", extra={"silent_captures": self._silent_captures})
+        self._silent_captures = 0
 
     def ensure_stream_running(self) -> None:
         if self._stream_task is None or self._stream_task.done():

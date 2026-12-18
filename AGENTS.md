@@ -124,12 +124,12 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - ScreenCaptureKit can start refusing every new `airtap-mac` capture ("user declined TCCs") while the TCC
   grant is intact and no prompt is on screen. On 2026-12-17 it followed a daemon rebuild and bursts of capture
   tests; the running server's phone stream went black each time. `kill -9 $(pgrep -x replayd)` cures it
-  (launchd restarts it; `launchctl kickstart` is blocked by SIP). Avoid capture tests and rebuilds on the Mac
-  while the phone is in use.
+  (launchd restarts it; `launchctl kickstart` is blocked by SIP); the server does it itself after two H.264 captures end without a
+  frame (`airtap/os/capture_service.py`). Avoid capture tests and rebuilds on the Mac while the phone is in use.
 - The phone PWA's live view is H.264 (`/ws/stream?codec=h264`, decision 0002) in the display's real pixels up to
   `stream_h264_max_width` (2560; the phone's portrait zoom fits the height, about 2.4x): one `stream-h264`
   daemon process per client, every access unit decoded in order (never drop one; a frame VideoToolbox itself drops in
-  real time is skipped, never fatal), a client whose oldest unacknowledged frame is older than 1.5 s
+  real time is skipped, never fatal), a client whose oldest unacknowledged frame is older than 3 s
   (4 s before its first ack) is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s). It runs at
   `stream_h264_fps` (60), starts at 1.25 Mbit/s, and a clean minute doubles the bitrate (up to 5) only if its busiest second
   reached 80 % of it. Each stream logs `H.264 stream summary` (fps, peak Mbit/s, send-to-ack p50/p95): read it in
