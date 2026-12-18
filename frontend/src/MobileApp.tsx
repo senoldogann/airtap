@@ -524,24 +524,40 @@ export function MobileApp() {
   // A zoomed view keeps the pointer that moves on its own in sight: the agent's while it runs, else the
   // trackpad's. Once it nears an edge the view glides to put it back in the middle.
   const { agentCursor, runActive } = air
-  const spotX = trackpad.spot.x
-  const spotY = trackpad.spot.y
-  const followPoint = useMemo(() => {
-    if (runActive && agentCursor && agentCursor.x !== null && agentCursor.y !== null && agentCursor.screen_w > 0 && agentCursor.screen_h > 0)
-      return { u: agentCursor.x / agentCursor.screen_w, v: agentCursor.y / agentCursor.screen_h }
-    if (control === 'trackpad') return { u: spotX, v: spotY }
-    return null
-  }, [runActive, agentCursor, control, spotX, spotY])
+  const trackpadPointer = trackpad.pointer
   useEffect(() => {
-    const stage = stageRef.current
-    const canvas = canvasRef.current
-    if (!zoomed || !followPoint || !stage || !canvas) return
-    const { dx, dy } = followDelta(stage.getBoundingClientRect(), canvas.getBoundingClientRect(), followPoint.u, followPoint.v, FOLLOW_BAND)
-    if (dx !== 0 || dy !== 0) {
-      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      stage.scrollBy({ left: dx, top: dy, behavior: reduceMotion ? 'instant' : 'smooth' })
+    if (!zoomed) return
+    let frame: number | null = null
+    const follow = (u: number, v: number) => {
+      const stage = stageRef.current
+      const canvas = canvasRef.current
+      if (!stage || !canvas) return
+      const { dx, dy } = followDelta(stage.getBoundingClientRect(), canvas.getBoundingClientRect(), u, v, FOLLOW_BAND)
+      if (dx !== 0 || dy !== 0) {
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        stage.scrollBy({ left: dx, top: dy, behavior: reduceMotion ? 'instant' : 'smooth' })
+      }
     }
-  }, [zoomed, followPoint, canvasRef])
+    if (runActive && agentCursor && agentCursor.x !== null && agentCursor.y !== null && agentCursor.screen_w > 0 && agentCursor.screen_h > 0) {
+      follow(agentCursor.x / agentCursor.screen_w, agentCursor.y / agentCursor.screen_h)
+      return
+    }
+    if (control !== 'trackpad') return
+    const wake = () => {
+      if (frame !== null) return
+      frame = requestAnimationFrame(() => {
+        frame = null
+        const { x, y } = trackpadPointer.read()
+        follow(x, y)
+      })
+    }
+    const unsubscribe = trackpadPointer.subscribe(wake)
+    wake()
+    return () => {
+      unsubscribe()
+      if (frame !== null) cancelAnimationFrame(frame)
+    }
+  }, [zoomed, runActive, agentCursor, control, canvasRef, trackpadPointer])
 
   const placeTouchAt = (clientX: number, clientY: number) => {
     const canvas = air.canvasRef.current
@@ -841,7 +857,7 @@ export function MobileApp() {
         screenH={air.hello.screenH}
         streamRef={air.canvasRef}
         stageRef={stageRef}
-        pointer={control === 'trackpad' ? { x: trackpad.spot.x, y: trackpad.spot.y, holding: trackpad.holding } : null}
+        pointer={control === 'trackpad' ? trackpadPointer : null}
       />
     )}
     </>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react'
 import { type Sample, addSample, releaseVelocity, startFling, threeFingerShortcut } from '@/lib/motion'
+import { createTrackpadFrame, createTrackpadPointer } from '@/lib/trackpadFeedback'
 import { type ZoomAnchor, pointOnCanvas } from '@/lib/zoom'
 import type { MouseButton, PointerPhase } from './useDirectGestures'
 
@@ -60,26 +61,24 @@ export function useTrackpadGestures(options: Options) {
 
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const gesture = useRef<Gesture | null>(null)
-  const cursor = useRef<PointerSpot>(options.start)
-  const [spot, setSpot] = useState<PointerSpot>(options.start)
-  const [holding, setHolding] = useState(false)
+  const [pointer] = useState(() => createTrackpadPointer(options.start))
   const lastTap = useRef({ t: 0, state: 0 })
-  const frame = useRef({ raf: 0, phase: null as PointerPhase | null, sdx: 0, sdy: 0 })
+  const frame = useRef({ phase: null as PointerPhase | null, sdx: 0, sdy: 0 })
+  const [batch] = useState(() => createTrackpadFrame(flush))
   const stopFling = useRef<(() => void) | null>(null)
 
   // The Mac reported where its pointer really is (on entering trackpad mode): start from there.
   useEffect(() => {
-    cursor.current = options.start
-    setSpot(options.start)
-  }, [options.start])
+    pointer.anchor(options.start)
+  }, [pointer, options.start])
 
   useEffect(
     () => () => {
       if (gesture.current?.timer) window.clearTimeout(gesture.current.timer)
-      if (frame.current.raf) cancelAnimationFrame(frame.current.raf)
+      batch.cancel()
       stopFling.current?.()
     },
-    [],
+    [batch],
   )
 
   const rect = () => {
@@ -87,10 +86,9 @@ export function useTrackpadGestures(options: Options) {
     return r && r.width && r.height ? r : null
   }
 
-  const flush = () => {
+  function flush() {
     const f = frame.current
-    f.raf = 0
-    const c = cursor.current
+    const c = pointer.read()
     if (f.phase) {
       opts.current.sendPointer(f.phase, c.x, c.y, 'left', 1)
       f.phase = null
@@ -101,23 +99,19 @@ export function useTrackpadGestures(options: Options) {
       f.sdy = 0
     }
   }
-  const schedule = () => {
-    if (!frame.current.raf) frame.current.raf = requestAnimationFrame(flush)
-  }
-  const flushNow = () => {
-    if (frame.current.raf) cancelAnimationFrame(frame.current.raf)
-    flush()
-  }
+  const { defer: schedule, flushNow } = batch
 
   const moveCursor = (dxPx: number, dyPx: number, phase: PointerPhase) => {
     const r = rect()
     if (!r) return
     const gain = pointerGain(Math.hypot(dxPx, dyPx))
-    const next = { x: clamp(cursor.current.x + (dxPx * gain) / r.width, 0, 1), y: clamp(cursor.current.y + (dyPx * gain) / r.height, 0, 1) }
-    cursor.current = next
-    setSpot(next)
+    const c = pointer.read()
+    const x = clamp(c.x + (dxPx * gain) / r.width, 0, 1)
+    const y = clamp(c.y + (dyPx * gain) / r.height, 0, 1)
+    if (x === c.x && y === c.y) return
+    pointer.move(x, y, performance.now())
     frame.current.phase = phase
-    schedule()
+    batch.pushMove()
   }
 
   const beginHold = () => {
@@ -126,21 +120,21 @@ export function useTrackpadGestures(options: Options) {
     g.kind = 'hold'
     g.timer = null
     flushNow()
-    const c = cursor.current
+    const c = pointer.read()
     opts.current.sendPointer('press', c.x, c.y, 'left', 1)
-    setHolding(true)
+    pointer.setHolding(true)
   }
 
   const endHold = () => {
     flushNow()
-    const c = cursor.current
+    const c = pointer.read()
     opts.current.sendPointer('release', c.x, c.y, 'left', 1)
-    setHolding(false)
+    pointer.setHolding(false)
   }
 
   const click = (button: MouseButton) => {
     flushNow()
-    const c = cursor.current
+    const c = pointer.read()
     const now = performance.now()
     const repeat = button === 'left' && now - lastTap.current.t < MULTI_TAP_MS
     const state = repeat ? Math.min(3, lastTap.current.state + 1) : 1
@@ -306,5 +300,5 @@ export function useTrackpadGestures(options: Options) {
     else flushNow()
   }
 
-  return { spot, holding, onPointerDown, onPointerMove, onPointerUp, onPointerCancel }
+  return { pointer, onPointerDown, onPointerMove, onPointerUp, onPointerCancel }
 }

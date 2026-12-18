@@ -96,7 +96,7 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   click-through panel excluded from screen capture (`AIRTAP_CURSOR_CAPTURE=1` to record demos), and
   the iOS app and phone page draw it separately. The orange pointer and short ring indicate the
   intended target, not a confirmed effect. The phone's
-  canvas (`components/AgentCursorOverlay.tsx`, WebGL2) also draws the neutral trackpad pointer, lies beside
+  canvas (`components/AgentCursorOverlay.tsx`, WebGL2) also draws the lighter orange trackpad pointer, lies beside
   `.stage`, and carries `data-glass-skip`. Settled cursors don't render every frame. Verify the motion
   rules with `node --test frontend/tests/agentCursor.test.mjs`.
 - After coordinate clicks/drags/draws/scrolls the daemon puts the user's real pointer back
