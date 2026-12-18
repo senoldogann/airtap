@@ -17,7 +17,7 @@ from airtap.config import AirtapConfig, estimate_cost_usd
 from airtap.engine.decision import DecisionGate
 from airtap.engine.planner import MacroPlanner, PlannerError, RoutineCache
 from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint, short_id
-from airtap.os.executor import ExecutionResult, SpeculativeExecutor
+from airtap.os.executor import AppActivationUnverified, ExecutionResult, SpeculativeExecutor
 from airtap.os.native_bridge import _ocr_dicts_to_nodes
 from airtap.os.perception import AXInspector, ScreenCapture
 from airtap.os.safety import evaluate_step_risk
@@ -1727,6 +1727,23 @@ class AgentOrchestrator:
                     "total_ms": total_ms,
                     "total_cost_usd": round(total_cost, 6),
                 }
+
+            except AppActivationUnverified as exc:
+                err_msg = str(exc)
+                logger.warning("App activation not verified: %s", err_msg)
+                await emit("assistant_say", {"text": err_msg, "audio_b64": None})
+                await emit(
+                    "run_finished",
+                    {
+                        "plan_id": plan_id,
+                        "status": "failed",
+                        "error": err_msg,
+                        "total_ms": int((time.perf_counter() - t0) * 1000),
+                        "total_cost_usd": round(total_cost, 6),
+                        "saved_routine": False,
+                    },
+                )
+                return {"status": "failed", "error": err_msg}
 
             except PlannerError as exc:
                 err_msg = f"Planlayıcı hatası ({self.config.planner_spec}): {exc}"

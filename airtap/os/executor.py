@@ -105,6 +105,10 @@ class ExecutionResult:
     step_logs: list[str] = field(default_factory=list)
 
 
+class AppActivationUnverified(RuntimeError):
+    """The app activation has no foreground evidence; end the run instead of replaying it."""
+
+
 # Tracing settings for generated line art (tuned on 1376x768 Gemini output: ~300 strokes).
 _SKETCH_TRACE = TraceSettings(
     work_width=900,
@@ -688,21 +692,28 @@ class SpeculativeExecutor:
         if op in ("focus_app", "launch_app"):
             app = step.app or ""  # MacroStep validation guarantees a name for app ops
             self._show_cursor("status", None, [], 0, step.label or app, cur_snap)
+            if run_dry:
+                return True, f"{prefix}Focused {app}"
             if use_daemon and self.daemon is not None:
                 res = await self.daemon.launch_app(app)
                 if res.get("ok") and res.get("method") == "launch_wait":
                     return True, f"{FRONT_CONFIRMED_PREFIX}{res.get('app', app)}"
                 if res.get("ok"):
-                    return True, f"Launched/Focused {res.get('app', app)}"
-                return False, f"App '{app}' failed: {res.get('reason', 'not found')}"
-            if not run_dry and platform.system() == "Darwin":
-                try:
-                    proc_res = await asyncio.to_thread(subprocess.run, ["open", "-a", app], check=False, timeout=3)
-                    if proc_res.returncode != 0:
-                        return False, f"App '{app}' not found"
-                except subprocess.TimeoutExpired:
-                    return False, f"focus_app '{app}' timed out"
-            return True, f"{prefix}Focused {app}"
+                    raise AppActivationUnverified(f"macOS accepted the request for '{app}' but did not verify it came to the front")
+                if outcome_unknown(res):
+                    raise AppActivationUnverified(
+                        f"The Mac helper did not verify the activation of '{app}': {res.get('error') or 'no reply'}"
+                    )
+                return False, f"App '{app}' failed: {res.get('reason') or res.get('error') or 'not found'}"
+            if platform.system() != "Darwin":
+                raise AppActivationUnverified(f"Airtap did not verify '{app}': actual app activation requires macOS")
+            try:
+                proc_res = await asyncio.to_thread(subprocess.run, ["open", "-a", app], check=False, timeout=3)
+            except subprocess.TimeoutExpired as exc:
+                raise AppActivationUnverified(f"macOS did not verify the activation of '{app}': open timed out") from exc
+            if proc_res.returncode != 0:
+                return False, f"App '{app}' not found"
+            raise AppActivationUnverified(f"macOS accepted the request for '{app}' but did not verify it without the Mac helper")
 
         if op == "list_apps":
             if not run_dry and use_daemon and self.daemon is not None:
@@ -1436,7 +1447,14 @@ class SpeculativeExecutor:
             if on_step:
                 await on_step(step, "running", (resolved_node.title if resolved_node else step.label) or step.op, 0)
 
-            step_ok, detail = await self._run_single_step(step, resolved_node, abort_event, run_dry=run_dry, snap=snap)
+            try:
+                step_ok, detail = await self._run_single_step(step, resolved_node, abort_event, run_dry=run_dry, snap=snap)
+            except AppActivationUnverified as exc:
+                if not abort_event.is_set():
+                    if on_step:
+                        await on_step(step, "failed", str(exc), int((time.perf_counter() - step_t0) * 1000))
+                    raise
+                step_ok, detail = False, str(exc)
             if step.op not in PASSIVE_OPS:
                 screen_changed = True
                 last_active = step

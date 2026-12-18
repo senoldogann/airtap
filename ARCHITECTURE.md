@@ -60,6 +60,18 @@ On **OpenCode DeepSeek V4.1 Flash Ultra Fast**, cached input is **$0.024 / 1M** 
 
 ---
 
+## App activation evidence (macOS)
+
+`focus_app` and `launch_app` distinguish an accepted open request from a foreground observation.
+The Mac helper's `launch_wait` response means it observed a matching [frontmost app](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication). An `open_a`
+response, an unanswered helper request, or `open -a` without the helper cannot verify activation. In
+those cases the step reports the missing evidence, the run stops as `failed` without claiming the app
+was never opened, and neither the executor nor the planner retries it. A confirmed observation does
+not prove that all of the app's windows or controls are ready. Dry-run steps still report simulated
+success and do not call the helper or open an app. This does not change approvals or the wire format.
+
+---
+
 ## Provider Matrix (BYOM)
 
 | Role | Primary Default | Cost / Speed | Fallback / BYOM |
