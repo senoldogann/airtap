@@ -14,9 +14,21 @@ from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal
 
 from airtap.config import AirtapConfig, estimate_cost_usd
+from airtap.engine.ask import PendingQuestion, continued_goal
 from airtap.engine.decision import DecisionGate
 from airtap.engine.planner import MacroPlanner, PlannerError, RoutineCache
-from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint, short_id
+from airtap.models import (
+    ApprovalRequest,
+    AXNode,
+    DesktopSnapshot,
+    MacroPlan,
+    MacroStep,
+    ReflexDecision,
+    RiskLevel,
+    SavedRoutine,
+    TouchPoint,
+    short_id,
+)
 from airtap.os.executor import AppActivationUnverified, ExecutionResult, SpeculativeExecutor
 from airtap.os.native_bridge import _ocr_dicts_to_nodes
 from airtap.os.perception import AXInspector, ScreenCapture
@@ -939,7 +951,7 @@ def loop_key(signature: str, plan: MacroPlan, snap: DesktopSnapshot) -> str:
     URL means the same thing on any screen and is compared as is. An empty signature (only looks) stays empty."""
     if not signature:
         return ""
-    if all(s.op in _SCREEN_FREE_OPS for s in plan.steps if s.op not in ("observe", "say", "wait_ui")):
+    if all(s.op in _SCREEN_FREE_OPS for s in plan.steps if s.op not in ("observe", "say", "ask", "wait_ui")):
         return signature
     return f"{snap.ax_hash}|{signature}"
 
@@ -1043,6 +1055,8 @@ class AgentOrchestrator:
         self._current_abort: asyncio.Event | None = None
         self._active_lock = asyncio.Lock()
         self._last_instant_plan: MacroPlan | None = None
+        # The task the last run paused on with a question; the owner's next goal answers it.
+        self._pending_question: PendingQuestion | None = None
         self._prewarmed: tuple[float, DesktopSnapshot] | None = None
 
     async def prewarm_snapshot(self) -> None:
@@ -1062,6 +1076,7 @@ class AgentOrchestrator:
         return None
 
     def abort(self) -> None:
+        self._pending_question = None
         if self._current_abort is not None:
             self._current_abort.set()
         self.executor.terminate_active_process()
@@ -1314,6 +1329,57 @@ class AgentOrchestrator:
             snap.elements.append(matched)
         return plan
 
+    def _take_pending_question(self, goal: str) -> tuple[PendingQuestion | None, str]:
+        """The task the last run paused on (now cleared) and the goal of this run: the owner's answer added to it."""
+        pending = self._pending_question
+        self._pending_question = None
+        if pending is None:
+            return None, goal
+        return pending, continued_goal(pending.goal, pending.question, goal)
+
+    async def _local_plans(
+        self, goal: str, snap: DesktopSnapshot, touch: TouchPoint | None
+    ) -> tuple[MacroPlan | None, SavedRoutine | None]:
+        """A plan that needs no model: a local fast path or a saved $0 routine."""
+        # 0a. Zero-cloud (~20ms) local fast-path for direct touch clicks & safe single-shot shortcuts
+        local_fast = _try_local_instant_plan(goal, snap, touch, self._last_instant_plan)
+        if local_fast is None and touch is None and self.daemon is not None and not self.config.demo_mode:
+            local_fast = await self._try_daemon_ocr_click(goal, snap)
+        # 0b. Self-Compiled $0 Routine Cache lookup (live non-touch only)
+        cached_routine = (
+            None
+            if (local_fast is not None or touch or self.config.demo_mode or self.executor.dry_run or self.inspector.demo_mode)
+            else self.routine_cache.lookup(goal, snap.front_app)
+        )
+        return local_fast, cached_routine
+
+    async def _plan_answer(
+        self,
+        goal: str,
+        snap: DesktopSnapshot,
+        touch: TouchPoint | None,
+        pending: PendingQuestion,
+        emit: EventEmitter,
+    ) -> tuple[MacroPlan, DesktopSnapshot]:
+        """The paused task's next plan, with the owner's answer in ``goal`` and the task's earlier turns.
+
+        It goes straight to the planner: the reflex and the local fast paths would read "3000 dolar" as a goal of its
+        own."""
+        framed = await self._planner_snapshot(snap, True)
+        plan = await self.planner.plan(goal=goal, snapshot=framed, touch=touch, needs_vision=True, turn_history=list(pending.turn_history))
+        await emit(
+            "telemetry",
+            {
+                "phase": "plan",
+                "latency_ms": plan.latency_ms,
+                "cache_hit_pct": plan.cache_hit_pct,
+                "model": plan.model,
+                "cost_usd": plan.cost_usd,
+                "prefix_sha": plan.cache_prefix_sha256[:8],
+            },
+        )
+        return plan, framed
+
     async def handle_goal(
         self,
         *,
@@ -1334,6 +1400,7 @@ class AgentOrchestrator:
                 if touch is None:
                     goal = extract_mid_sentence_pivot(goal)
                 await emit("run_accepted", {"goal": goal})
+                pending, goal = self._take_pending_question(goal)
 
                 # Fast ~15-30ms snapshot (reuses PTT pre-warmed snapshot when fresh, non-visual, and non-touch)
                 is_visual_goal = bool(_VISUAL_OR_DISCOVERY_RE.search(goal))
@@ -1357,16 +1424,7 @@ class AgentOrchestrator:
                         )
                     touch = fresh_touch
 
-                # 0a. Zero-cloud (~20ms) local fast-path for direct touch clicks & safe single-shot shortcuts
-                local_fast = _try_local_instant_plan(goal, snap, touch, self._last_instant_plan)
-                if local_fast is None and touch is None and self.daemon is not None and not self.config.demo_mode:
-                    local_fast = await self._try_daemon_ocr_click(goal, snap)
-                # 0b. Self-Compiled $0 Routine Cache lookup (live non-touch only)
-                cached_routine = (
-                    None
-                    if (local_fast is not None or touch or self.config.demo_mode or run_dry)
-                    else self.routine_cache.lookup(goal, snap.front_app)
-                )
+                local_fast, cached_routine = (None, None) if pending is not None else await self._local_plans(goal, snap, touch)
                 if local_fast is not None:
                     self._last_instant_plan = local_fast
                     plan = local_fast
@@ -1390,6 +1448,10 @@ class AgentOrchestrator:
                         "telemetry",
                         {"phase": "cache", "latency_ms": 1, "cache_hit_pct": 100.0, "model": "routine-cache-$0", "cost_usd": 0.0},
                     )
+                elif pending is not None:
+                    plan, snap = await self._plan_answer(goal, snap, touch, pending, emit)
+                    reflex_risk = 0
+                    total_cost += plan.cost_usd
                 else:
                     # 1. Reflex gate and planner run in PARALLEL. The planner starts speculatively
                     # with the vision choice made from the snapshot alone; the reflex (~200ms) can
@@ -1501,7 +1563,7 @@ class AgentOrchestrator:
 
                 # Multi-turn Observe -> Act -> Verify loop with no turn limit (the owner's choice, 2026-12-18): it ends on
                 # done, STOP / Esc x2, a denied approval, or the anti-loop guard, never on a count.
-                turn_history: list[str] = []
+                turn_history: list[str] = list(pending.turn_history) if pending is not None else []
                 seen_turn_sigs: set[str] = set()
                 launched_targets: set[str] = set()
                 current_plan = plan
@@ -1511,7 +1573,7 @@ class AgentOrchestrator:
                 # Why a run that ended without the plan's done is not reported as completed (the phone shows it).
                 unfinished: str | None = None
                 saved_routine = False
-                ran_multi_turn = False
+                ran_multi_turn = pending is not None
 
                 def _plan_signature(p: MacroPlan) -> str:
                     def _step_sig(s: MacroStep) -> str:
@@ -1522,7 +1584,7 @@ class AgentOrchestrator:
                         geo = ",".join(f"{c:.2f}" for c in coords if c is not None)
                         return f"{s.op}:{target}:{hash(geo) if geo else ''}"
 
-                    return "|".join(_step_sig(s) for s in p.steps if s.op not in ("observe", "say", "wait_ui"))
+                    return "|".join(_step_sig(s) for s in p.steps if s.op not in ("observe", "say", "ask", "wait_ui"))
 
                 for turn in itertools.count():
                     sig = loop_key(_plan_signature(current_plan), current_plan, current_snap)
@@ -1554,7 +1616,7 @@ class AgentOrchestrator:
                     active_pid = current_plan.plan_id
 
                     async def on_step(step: MacroStep, status: str, detail: str, duration_ms: int, _pid: str = active_pid) -> None:
-                        if step.op == "say" and status == "done" and step.text:
+                        if step.op in ("say", "ask") and status == "done" and step.text:
                             await emit("assistant_say", {"text": step.text, "audio_b64": None})
                         await emit(
                             "step_update",
@@ -1589,6 +1651,10 @@ class AgentOrchestrator:
                         break
                     if exec_res.denied_by_user:
                         final_status = "denied"
+                        break
+                    if exec_res.asked:
+                        self._pending_question = PendingQuestion(goal=goal, question=exec_res.asked, turn_history=tuple(turn_history))
+                        final_status = "needs_input"
                         break
                     if run_dry and not exec_res.drifted:
                         final_status = "dry_run_done"

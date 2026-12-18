@@ -144,6 +144,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const runRef = useRef(0)
   // The assistant's last spoken answer in the current run; the result line replaces the status, not this.
   const [reply, setReply] = useState('')
+  // The last run ended on a question (`needs_input`): the owner's next goal is its answer and continues that task.
+  const [awaitingAnswer, setAwaitingAnswer] = useState(false)
   const [profile, setProfile] = useState<ProfileState>({ text: null, maxChars: 4000, error: null })
   const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
   // Where the Mac's pointer was when the phone last asked (trackpad mode starts from it).
@@ -524,6 +526,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           runRef.current += 1
           setRun(runRef.current)
           setReply('')
+          setAwaitingAnswer(false)
           setRunActive(true)
           showRibbon(String(p.goal || 'Planlanıyor...').slice(0, 56), true)
         } else if (msg.type === 'plan_started') {
@@ -567,12 +570,13 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           const ms = Number(p.total_ms || 0)
           setLastRunMs(ms)
           const status = String(p.status || 'completed')
+          setAwaitingAnswer(status === 'needs_input')
           const suffix = p.saved_routine ? ' · $0 Rutin' : ''
           const labels: Record<string, string> = {
             aborted: 'Durduruldu',
             denied: 'İptal edildi',
             failed: p.error ? `Hata: ${String(p.error)}` : 'Başarısız',
-            needs_clarification: 'Netleştirme bekleniyor',
+            needs_input: 'Yanıtını bekliyor',
             dry_run_done: 'Dry-Run Tamamlandı',
             completed: 'Tamamlandı',
           }
@@ -1046,6 +1050,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     steps,
     run,
     reply,
+    awaitingAnswer,
     pinnedTouch,
     approval,
     approvalRemain,

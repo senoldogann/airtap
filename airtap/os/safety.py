@@ -177,7 +177,7 @@ _ERASE_HOTKEYS: frozenset[frozenset[str]] = frozenset({frozenset({"delete"}), fr
 _SELECT_ALL: frozenset[str] = frozenset({"cmd", "a"})
 _FINDER_BUNDLE = "com.apple.finder"
 # Steps that change nothing on screen: a select-all followed by one of these and then Delete still erases all.
-PASSIVE_OPS: frozenset[str] = frozenset({"wait_ui", "observe", "say", "list_apps", "done"})
+PASSIVE_OPS: frozenset[str] = frozenset({"wait_ui", "observe", "say", "ask", "list_apps", "done"})
 # Shell commands that destroy data or the session: still asked in YOLO.
 _DESTRUCTIVE_SHELL: tuple[re.Pattern[str], ...] = (
     re.compile(r"\brm\s+(-\w*[rRf]|--recursive|--force)"),
