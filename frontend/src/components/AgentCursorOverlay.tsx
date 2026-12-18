@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { type AgentCursorEvent, type CursorMotion, cursorSample, nextMotion, type Point } from '../lib/cursorMotion'
+import { MAX_TRAIL_POINTS, PointerTrail, writeTrackpadTrail, type TrackpadPointerSource } from '../lib/trackpadFeedback'
 
 /** The iOS app's timings: hide 7 s after the agent's last move, 1.2 s after its run ends. */
 const IDLE_HIDE_MS = 7000
@@ -57,9 +58,37 @@ void main() {
   float d = arrowDistance(v_local);
   float aa = max(fwidth(d), 0.5);
   pixel = over(tint(vec3(0.08), 1.0 - smoothstep(2.0 - aa, 2.0 + aa, d)), pixel);
-  pixel = over(tint(vec3(1.0), 1.0 - smoothstep(0.8 - aa, 0.8 + aa, d)), pixel);
-  vec3 fill = u_own > 0.5 ? vec3(mix(0.94, 0.63, u_pressed)) : orange;
-  o = over(tint(fill, 1.0 - smoothstep(-0.4 - aa, -0.4 + aa, d)), pixel) * u_alpha;
+  if (u_own > 0.5) {
+    // Pale center, fine darker outline for contrast, and a short translucent orange falloff.
+    float edge = 1.0 - smoothstep(0.7, 3.3, max(d, 0.0));
+    pixel = over(tint(vec3(1.0, 0.47, 0.16), edge * 0.62), pixel);
+    vec3 fill = mix(vec3(1.0, 0.91, 0.78), vec3(1.0, 0.63, 0.34), clamp(v_local.y / 25.0, 0.0, 1.0));
+    fill = mix(fill, vec3(1.0, 0.53, 0.23), u_pressed * .35);
+    pixel = over(tint(fill, 1.0 - smoothstep(-0.2 - aa, -0.2 + aa, d)), pixel);
+  } else {
+    pixel = over(tint(vec3(1.0), 1.0 - smoothstep(0.8 - aa, 0.8 + aa, d)), pixel);
+    pixel = over(tint(orange, 1.0 - smoothstep(-0.4 - aa, -0.4 + aa, d)), pixel);
+  }
+  o = pixel * u_alpha;
+}`
+
+const TRAIL_VS = `#version 300 es
+layout(location = 0) in vec4 a_sample;
+uniform vec2 u_res;
+out vec2 v_tint;
+void main() {
+  vec2 clip = a_sample.xy / u_res * 2.0 - 1.0;
+  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+  v_tint = a_sample.zw;
+}`
+
+const TRAIL_FS = `#version 300 es
+precision highp float;
+in vec2 v_tint;
+out vec4 o;
+void main() {
+  float alpha = v_tint.x * (1.0 - smoothstep(0.14, 1.0, abs(v_tint.y)));
+  o = vec4(vec3(1.0, 0.66, 0.36) * alpha, alpha);
 }`
 
 interface CursorFrame {
@@ -78,7 +107,7 @@ interface Box {
 }
 
 interface Renderer {
-  draw(cursors: CursorFrame[], clip: Box): void
+  draw(cursors: CursorFrame[], clip: Box, trail: Float32Array, vertices: number): void
   dispose(): void
 }
 
@@ -114,7 +143,7 @@ function uniform(gl: WebGL2RenderingContext, program: WebGLProgram, name: string
   return location
 }
 
-/** One program; it runs only for this overlay, not the live view or input. */
+/** The arrow and optional trail share a clipped overlay, separate from the live view. */
 function createRenderer(canvas: HTMLCanvasElement): Renderer {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false })
   if (!gl) throw new Error('WebGL2 is not available')
@@ -135,12 +164,21 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
   const uv = gl.getAttribLocation(program, 'a_uv')
   gl.enableVertexAttribArray(uv)
   gl.vertexAttribPointer(uv, 2, gl.FLOAT, false, 0, 0)
+  const trailProgram = link(gl, TRAIL_VS, TRAIL_FS)
+  const trailRes = uniform(gl, trailProgram, 'u_res')
+  const trailVao = gl.createVertexArray()
+  const trailBuffer = gl.createBuffer()
+  gl.bindVertexArray(trailVao)
+  gl.bindBuffer(gl.ARRAY_BUFFER, trailBuffer)
+  gl.bufferData(gl.ARRAY_BUFFER, MAX_TRAIL_POINTS * 2 * 4 * Float32Array.BYTES_PER_ELEMENT, gl.DYNAMIC_DRAW)
+  gl.enableVertexAttribArray(0)
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0)
   gl.useProgram(program)
   gl.enable(gl.BLEND)
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
   return {
-    draw(cursors, clip) {
+    draw(cursors, clip, trail, vertices) {
       const cssW = canvas.clientWidth
       const cssH = canvas.clientHeight
       if (cssW <= 0 || cssH <= 0) return
@@ -164,6 +202,16 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
         Math.max(0, Math.round(clip.w * sx)),
         Math.max(0, Math.round(clip.h * sy)),
       )
+      if (vertices >= 4) {
+        gl.useProgram(trailProgram)
+        gl.bindVertexArray(trailVao)
+        gl.bindBuffer(gl.ARRAY_BUFFER, trailBuffer)
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, trail, 0, vertices * 4)
+        gl.uniform2f(trailRes, cssW, cssH)
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, vertices)
+      }
+      gl.useProgram(program)
+      gl.bindVertexArray(vao)
       gl.uniform2f(u.res, cssW, cssH)
       for (const cursor of cursors) {
         if (cursor.alpha <= 0) continue
@@ -176,6 +224,9 @@ function createRenderer(canvas: HTMLCanvasElement): Renderer {
       }
     },
     dispose() {
+      gl.deleteProgram(trailProgram)
+      gl.deleteBuffer(trailBuffer)
+      gl.deleteVertexArray(trailVao)
       gl.deleteProgram(program)
       gl.deleteBuffer(quad)
       gl.deleteVertexArray(vao)
@@ -199,13 +250,6 @@ function intersect(a: Box, b: Box): Box {
   return { x, y, w: Math.max(0, Math.min(a.x + a.w, b.x + b.w) - x), h: Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y) }
 }
 
-/** The phone's own pointer in trackpad mode, normalized over the Mac's screen. */
-export interface TrackpadPointer {
-  x: number
-  y: number
-  holding: boolean
-}
-
 interface AgentCursorOverlayProps {
   event: AgentCursorEvent | null
   runActive: boolean
@@ -215,7 +259,7 @@ interface AgentCursorOverlayProps {
   /** The live view's canvas and the stage that scrolls it when zoomed. */
   streamRef: { current: HTMLCanvasElement | null }
   stageRef: { current: HTMLElement | null }
-  pointer: TrackpadPointer | null
+  pointer: TrackpadPointerSource | null
 }
 
 export function AgentCursorOverlay({ event, runActive, screenW, screenH, streamRef, stageRef, pointer }: AgentCursorOverlayProps) {
@@ -226,8 +270,8 @@ export function AgentCursorOverlay({ event, runActive, screenW, screenH, streamR
   const hideAtRef = useRef(0)
   const screenRef = useRef({ w: screenW, h: screenH })
   screenRef.current = { w: screenW, h: screenH }
-  const pointerRef = useRef<TrackpadPointer | null>(pointer)
-  pointerRef.current = pointer
+  const pointerRef = useRef(pointer)
+  const trailRef = useRef(new PointerTrail())
   /** Starts the animation frame again if it sleeps; set while the canvas is live. */
   const wakeRef = useRef<(() => void) | null>(null)
 
@@ -249,14 +293,13 @@ export function AgentCursorOverlay({ event, runActive, screenW, screenH, streamR
     }
   }, [runActive])
 
-  const shown = pointer !== null
-  const px = pointer?.x
-  const py = pointer?.y
-  const holding = pointer?.holding
   useEffect(() => {
-    if (shown) setLive(true)
+    pointerRef.current = pointer
+    trailRef.current.clear()
+    if (pointer) setLive(true)
     wakeRef.current?.()
-  }, [shown, px, py, holding])
+    return pointer?.subscribe(() => wakeRef.current?.())
+  }, [pointer])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -273,6 +316,7 @@ export function AgentCursorOverlay({ event, runActive, screenW, screenH, streamR
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let raf: number | null = null
     let hideTimer: number | null = null
+    const trailVertices = new Float32Array(MAX_TRAIL_POINTS * 2 * 4)
 
     function wake() {
       if (hideTimer !== null) window.clearTimeout(hideTimer)
@@ -293,17 +337,21 @@ export function AgentCursorOverlay({ event, runActive, screenW, screenH, streamR
       const sample = motion ? cursorSample(motion, now, reduceMotion.matches) : null
       const alpha = reduceMotion.matches ? 1 : clamp01((end - now) / FADE_MS)
       const tipAt = (p: Point) => ({ x: view.x + p.x * view.w, y: view.y + p.y * view.h })
-      const own = pointerRef.current
+      const own = pointerRef.current?.read() ?? null
+      const trail = trailRef.current
+      trail.record(own, now, reduceMotion.matches)
+      const vertices = writeTrackpadTrail(trailVertices, trail.samples, tipAt, now)
       const cursors: CursorFrame[] = []
       if (own) cursors.push({ tip: tipAt(own), alpha: 1, pulse: null, own: true, pressed: own.holding })
       if (sample) cursors.push({ tip: tipAt(sample.point), alpha, pulse: sample.pulse, own: false, pressed: false })
-      renderer.draw(cursors, clip)
+      renderer.draw(cursors, clip, trailVertices, vertices)
       if (!motion) {
         motionRef.current = null
         if (!own) setLive(false)
+        else if (vertices >= 4) wake()
         return
       }
-      if (sample?.animating || (now >= hideAtRef.current && !reduceMotion.matches)) wake()
+      if (vertices >= 4 || sample?.animating || (now >= hideAtRef.current && !reduceMotion.matches)) wake()
       else hideTimer = window.setTimeout(wake, Math.max(0, hideAtRef.current - now))
     }
 
