@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from airtap.config import AirtapConfig
-from airtap.engine.planner_choices import available_choices
+from airtap.engine.planner_choices import available_choices, unavailable_choices
 from airtap.server.app import AirtapRuntime
 from tests.test_transcribe import Phone
 
@@ -15,6 +15,7 @@ def runtime_with_choices(tmp_path: Path) -> AirtapRuntime:
     cfg.data_dir = tmp_path
     runtime = AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8942")
     runtime.planner_choices = available_choices(True, frozenset({"claude"}))
+    runtime.planner_unavailable = unavailable_choices(True, frozenset({"claude"}))
     return runtime
 
 
@@ -44,3 +45,22 @@ async def test_set_planner_refuses_a_model_this_mac_does_not_offer(tmp_path: Pat
 
     assert runtime.config.planner_spec == before
     assert phone.details("assistant_say") == ["Bu Mac'te 'antigravity' modeli kullanılamıyor."]
+
+
+def test_hello_lists_every_planner_by_provider_with_the_reason_a_missing_one_cannot_run(tmp_path: Path) -> None:
+    hello = runtime_with_choices(tmp_path).hello_payload()
+
+    assert [(c["id"], c["provider"], c["model"]) for c in hello["planner_choices"]] == [
+        ("gemini", "Gemini", "gemini-3.5-flash-lite"),
+        ("claude-sonnet", "Claude", "sonnet"),
+    ]
+    assert [(u["id"], u["provider"], u["model"], u["reason"]) for u in hello["planner_unavailable"]] == [
+        ("codex-terra", "ChatGPT", "gpt-6.1-terra", "codex CLI bu Mac'te kurulu değil"),
+        ("antigravity", "Antigravity", "gemini-4-hydrogen-low", "agy CLI bu Mac'te kurulu değil"),
+    ]
+
+
+def test_without_a_gemini_key_gemini_is_listed_as_unavailable() -> None:
+    assert [(u.choice.id, u.reason) for u in unavailable_choices(False, frozenset({"claude", "codex", "agy"}))] == [
+        ("gemini", "Gemini API anahtarı yok"),
+    ]

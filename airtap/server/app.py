@@ -31,10 +31,13 @@ from airtap.engine.orchestrator import AgentOrchestrator
 from airtap.engine.planner import MacroPlanner
 from airtap.engine.planner_choices import (
     PlannerChoice,
+    UnavailableChoice,
     available_choices,
     cli_binaries,
     current_choice_id,
     find_choice,
+    spec_model,
+    unavailable_choices,
 )
 from airtap.engine.transcribe import (
     MIN_UTTERANCE_MS,
@@ -128,14 +131,10 @@ class AirtapRuntime:
             demo_mode=config.demo_mode,
         )
         self.planner = MacroPlanner(config)
-        self.planner_choices: tuple[PlannerChoice, ...] = (
-            ()
-            if config.demo_mode
-            else available_choices(
-                bool(config.gemini_api_key),
-                frozenset(b for b in cli_binaries() if shutil.which(b) is not None),
-            )
-        )
+        # The demo planner never calls a provider (`MacroPlanner.plan`), so the demo lists the same choices.
+        installed_clis = frozenset(b for b in cli_binaries() if shutil.which(b) is not None)
+        self.planner_choices: tuple[PlannerChoice, ...] = available_choices(bool(config.gemini_api_key), installed_clis)
+        self.planner_unavailable: tuple[UnavailableChoice, ...] = unavailable_choices(bool(config.gemini_api_key), installed_clis)
         self.executor = SpeculativeExecutor(
             self.inspector,
             dry_run=config.dry_run,
@@ -682,7 +681,21 @@ class AirtapRuntime:
             "pending_approvals": [r.model_dump() for r in self._pending_approval_reqs.values()],
             **self.config.public_summary(),
             **self.planner_payload(),
-            "planner_choices": [{"id": c.id, "label": c.label, "detail": c.detail} for c in self.planner_choices],
+            "planner_choices": [
+                {"id": c.id, "provider": c.provider, "label": c.label, "detail": c.detail, "model": spec_model(c.fast_spec)}
+                for c in self.planner_choices
+            ],
+            "planner_unavailable": [
+                {
+                    "id": u.choice.id,
+                    "provider": u.choice.provider,
+                    "label": u.choice.label,
+                    "detail": u.choice.detail,
+                    "model": spec_model(u.choice.fast_spec),
+                    "reason": u.reason,
+                }
+                for u in self.planner_unavailable
+            ],
         }
 
 

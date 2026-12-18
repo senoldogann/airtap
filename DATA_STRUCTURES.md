@@ -176,10 +176,11 @@ All messages over `/ws/control` use a typed envelope:
   See docs/decisions/0001-voice-push-to-talk-transcribe.md.
 
 ### Server → Client Events
-- `hello`: `{"hostname", "pairing_url", "screen_w", "screen_h", "esc_armed", "pending_approvals", "dry_run", "allow_live_mode", "planner_model", "smart_planner_model", "planner_choice", "planner_choices", "decider_model", "live_voice_available", "demo_mode"}`.
-  `planner_choices`: `[{"id", "label", "detail"}]`, the planners this Mac can run
-  (`airtap/engine/planner_choices.py`); `planner_choice` is the running one's id, or null for a
-  planner pinned with `--planner`.
+- `hello`: `{"hostname", "pairing_url", "screen_w", "screen_h", "esc_armed", "pending_approvals", "dry_run", "allow_live_mode", "planner_model", "smart_planner_model", "planner_choice", "planner_choices", "planner_unavailable", "decider_model", "live_voice_available", "demo_mode"}`.
+  `planner_choices`: `[{"id", "provider", "label", "detail", "model"}]`, the planners this Mac can run
+  (`airtap/engine/planner_choices.py`); `planner_unavailable`: the same items plus `"reason"`, the
+  planners it cannot run (no Gemini key, CLI not installed), for display only; `planner_choice` is
+  the running one's id, or null for a planner pinned with `--planner`.
 - `planner_changed`: `{"planner_choice", "planner_model", "smart_planner_model"}`, after `set_planner`.
 - `run_accepted`: `{"goal": str}` (instant acknowledgment before snapshot/reflex)
 - `touch_resolved`: `{"x_norm", "y_norm", "ax_id", "label", "role"}`
