@@ -53,6 +53,9 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
+      - name: Live picture presentation tests
+        run: node --test frontend/tests/*.test.mjs
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm exec --yes --package=pnpm@10.32.0 -- pnpm install --frozen-lockfile
