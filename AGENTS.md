@@ -100,6 +100,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   `HID_SETTLE_S` before an AXPress and `MENU_SETTLE_S` before keys after opening a menu. Text inputs
   get a real click (never AXPress or `AXFocused`: pages swap inputs); the daemon types line breaks as
   Return presses.
+- A plan of clicks and keys that ends in `done` is done only once a fresh AX snapshot differs from the one before its
+  first click or key (`needs_effect_check`); its trailing `say` steps are held until then. Otherwise it drifts with
+  `NO_EFFECT` and is replanned. ⌘Q quits the front app through AppKit (`airtap/os/apps.py`), never as keys: Chrome
+  ignores a tapped ⌘Q ("Hold ⌘Q to quit").
 - An input op that reached the daemon and timed out may have run: its reply carries `outcome_unknown`, and the
   executor reports the step failed instead of posting the same click, keys or text another way. Planner frames
   are also withheld while `secure_input_enabled()` (macOS secure keyboard entry) is on, which catches password

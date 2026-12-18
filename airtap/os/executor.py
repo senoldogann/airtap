@@ -52,6 +52,7 @@ from airtap.models import (
     MacroStep,
     RiskLevel,
 )
+from airtap.os.apps import AppQuitError, quit_app
 from airtap.os.browser import (
     CHROME_BUNDLE_ID,
     PAGE_URL_TOKEN,
@@ -177,6 +178,40 @@ def moves_caret_only(step: MacroStep) -> bool:
         return True
     plain = [k for k in named if k not in _MODIFIER_KEYS]
     return bool(plain) and all(k in _CARET_KEYS for k in plain)
+
+
+# Steps whose effect a fresh AX snapshot shows: a click or a key either changes the screen or did nothing.
+_EFFECT_OPS: frozenset[str] = frozenset({"click_ax", "click_xy", "double_click", "right_click", "hotkey", "key"})
+# Steps a plan may also hold and still be checked: they only bring the target app forward.
+_SETUP_OPS: frozenset[str] = frozenset({"focus_app", "launch_app"})
+NO_EFFECT = "NO_EFFECT: the clicks and keys changed nothing on screen, so the goal is not done; look and try another way"
+EFFECT_WAIT_S = 1.0
+
+
+def needs_effect_check(plan: MacroPlan) -> bool:
+    """Whether the plan's done must wait for a visible effect; pure.
+
+    The planner writes "Chrome kapatıldı" and done in the same plan as the ⌘Q, before anything ran, so a key that did
+    nothing still ended as success (2026-12-18, three times). Only plans of clicks and keys are checked: their
+    effect shows in the AX tree, while typed field values, shell commands and copies may not."""
+    if not any(s.op == "done" for s in plan.steps):
+        return False
+    actions = [s for s in plan.steps if s.op not in PASSIVE_OPS]
+    effects = [s for s in actions if s.op in _EFFECT_OPS]
+    if not effects or any(s.op not in _EFFECT_OPS | _SETUP_OPS for s in actions):
+        return False
+    return not any(s.op in ("hotkey", "key") and moves_caret_only(s) for s in effects)
+
+
+def is_quit_hotkey(keys: list[str]) -> bool:
+    """⌘Q, however the planner spelled the modifier; pure."""
+    named = sorted("cmd" if k.strip().lower() == "command" else k.strip().lower() for k in keys)
+    return named == ["cmd", "q"]
+
+
+def screen_moved(before: DesktopSnapshot, after: DesktopSnapshot) -> bool:
+    """Whether anything the AX snapshot sees changed: the app in front, its window, or the window's contents; pure."""
+    return (before.front_app, before.window_title, before.ax_hash) != (after.front_app, after.window_title, after.ax_hash)
 
 
 def expectation_to_verify(step: MacroStep, node: AXNode | None) -> ExpectAssertion | None:
@@ -853,6 +888,8 @@ class SpeculativeExecutor:
                         return True, f"Closed tab for {target_host}"
                     return False, f"No open tab matching {target_host}"
                 return True, f"{prefix}Closed tab for {target_host}"
+            if not run_dry and use_daemon and self.daemon is not None and is_quit_hotkey(keys) and platform.system() == "Darwin":
+                return await self._quit_front_app()
             if not run_dry:
                 if use_daemon and self.daemon is not None:
                     res = await self.daemon.hotkey(keys)
@@ -1107,6 +1144,33 @@ class SpeculativeExecutor:
                 logger.debug("focus_reusable_tab skipped for %s: %s", bundle_id, exc)
         return False
 
+    async def _quit_front_app(self) -> tuple[bool, str]:
+        """⌘Q as the Quit menu item does it, for the app in front now; fails while that app is still running."""
+        assert self.daemon is not None
+        fa = await self.daemon.front_app()
+        bundle_id = str(fa.get("bundle_id") or "")
+        name = str(fa.get("front_app") or bundle_id)
+        if not fa.get("ok") or not bundle_id:
+            return False, f"Quit: no front app ({fa.get('reason') or fa.get('error') or fa})"
+        try:
+            ended = await asyncio.to_thread(quit_app, bundle_id, 3.0)
+        except AppQuitError as exc:
+            return False, f"Quit {name}: {exc}"
+        if not ended:
+            return False, f"{name} is still running 3 s after Quit (a dialog or an unsaved document may be asking)"
+        return True, f"Quit {name}"
+
+    async def _screen_shows_effect(self, before: DesktopSnapshot, abort_event: asyncio.Event) -> bool:
+        """Whether the screen moved from ``before`` within EFFECT_WAIT_S (fresh AX snapshots, ~0.15 s apart)."""
+        deadline = time.perf_counter() + EFFECT_WAIT_S
+        while True:
+            now = await self.inspector.snapshot_async((before.screen_w, before.screen_h), daemon=self.daemon, allow_ocr=False)
+            if screen_moved(before, now):
+                return True
+            if abort_event.is_set() or time.perf_counter() >= deadline:
+                return False
+            await asyncio.sleep(0.15)
+
     async def _close_open_tab_by_host(self, target_host: str, front_bundle_id: str) -> bool:
         for bundle_id in self._browser_search_order(front_bundle_id):
             try:
@@ -1242,8 +1306,19 @@ class SpeculativeExecutor:
         screen_changed = False
         # The last step that did something (passive steps skipped): what a select-all + Delete check looks back at.
         last_active: MacroStep | None = None
+        # A plan of clicks and keys ending in done must change the screen first (see needs_effect_check). Its results
+        # ("Chrome kapatıldı") are said only once the change shows.
+        check_effect = not run_dry and needs_effect_check(plan)
+        last_action_idx = max((i for i, s in enumerate(plan.steps) if s.op not in PASSIVE_OPS), default=-1)
+        effect_baseline: DesktopSnapshot | None = None
+        held_says: list[MacroStep] = []
 
         for idx, step in enumerate(plan.steps):
+            if check_effect and step.op == "say" and idx > last_action_idx:
+                held_says.append(step)
+                continue
+            if check_effect and effect_baseline is None and step.op in _EFFECT_OPS:
+                effect_baseline = await self.inspector.snapshot_async((snap.screen_w, snap.screen_h), daemon=self.daemon, allow_ocr=False)
             if abort_event.is_set():
                 if on_step:
                     await on_step(step, "aborted", "Stopped by user", 0)
@@ -1393,8 +1468,23 @@ class SpeculativeExecutor:
                 )
 
             if step.op == "done":
-                completed += 1
+                if effect_baseline is not None and not await self._screen_shows_effect(effect_baseline, abort_event):
+                    if on_step:
+                        for said in held_says:
+                            await on_step(said, "skipped", "Not said: the screen did not change", 0)
+                        await on_step(step, "failed", f"UI drift: {NO_EFFECT}", int((time.perf_counter() - step_t0) * 1000))
+                    return ExecutionResult(
+                        completed_steps=completed,
+                        total_steps=len(plan.steps),
+                        drifted=True,
+                        drift_reason=NO_EFFECT,
+                        total_ms=int((time.perf_counter() - t0) * 1000),
+                        step_logs=[*step_logs, "done refused: nothing changed on screen"],
+                    )
+                completed += 1 + len(held_says)
                 if on_step:
+                    for said in held_says:
+                        await on_step(said, "done", said.text or "", 0)
                     await on_step(step, "done", detail, int((time.perf_counter() - step_t0) * 1000))
                     for trailing in plan.steps[idx + 1 :]:
                         if trailing.op == "say" and trailing.text:
