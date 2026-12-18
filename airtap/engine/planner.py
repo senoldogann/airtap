@@ -516,6 +516,12 @@ class MacroPlanner:
         raw_steps = parsed["steps"]
         if not isinstance(raw_steps, list):
             raise _SchemaParseError("Planner JSON 'steps' field is not a list")
+        if not raw_steps:
+            raise _SchemaParseError(
+                "Planner JSON 'steps' needs at least one step. Continue from the current screen without replaying prior actions. "
+                "If the requested outcome is already visible, use an explicit done step with the observed reason; "
+                "if information is missing, ask with a say step."
+            )
         try:
             return [MacroStep.model_validate(s) for s in raw_steps]
         except ValidationError as exc:
