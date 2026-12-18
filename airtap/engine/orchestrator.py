@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import difflib
+import itertools
 import logging
 import re
 import time
@@ -927,6 +928,22 @@ async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
         logger.warning("discarded speculative plan failed", extra={"error": str(exc)})
 
 
+_SCREEN_FREE_OPS = frozenset({"launch_app", "focus_app", "open_url", "list_apps"})
+
+
+def loop_key(signature: str, plan: MacroPlan, snap: DesktopSnapshot) -> str:
+    """What the anti-loop guard compares: the plan's action signature, tied to the screen it was planned on; pure.
+
+    `#5` or a coordinate names a different control on every page, so clicking it again on a new screen is progress
+    in a long task, and only the same action on the same screen (same `ax_hash`) is a loop. Opening an app or a
+    URL means the same thing on any screen and is compared as is. An empty signature (only looks) stays empty."""
+    if not signature:
+        return ""
+    if all(s.op in _SCREEN_FREE_OPS for s in plan.steps if s.op not in ("observe", "say", "wait_ui")):
+        return signature
+    return f"{snap.ax_hash}|{signature}"
+
+
 def _has_secure_field(snap: DesktopSnapshot) -> bool:
     return any(el.role == "AXSecureTextField" for el in snap.elements)
 
@@ -1482,8 +1499,8 @@ class AgentOrchestrator:
                             },
                         )
 
-                # Multi-turn Observe -> Act -> Verify loop (up to 10 turns, strict anti-loop guard, instant abort)
-                max_turns = 10
+                # Multi-turn Observe -> Act -> Verify loop with no turn limit (the owner's choice, 2026-12-18): it ends on
+                # done, STOP / Esc x2, a denied approval, or the anti-loop guard, never on a count.
                 turn_history: list[str] = []
                 seen_turn_sigs: set[str] = set()
                 launched_targets: set[str] = set()
@@ -1507,8 +1524,8 @@ class AgentOrchestrator:
 
                     return "|".join(_step_sig(s) for s in p.steps if s.op not in ("observe", "say", "wait_ui"))
 
-                for turn in range(max_turns):
-                    sig = _plan_signature(current_plan)
+                for turn in itertools.count():
+                    sig = loop_key(_plan_signature(current_plan), current_plan, current_snap)
                     if sig:
                         seen_turn_sigs.add(sig)
                     for s in current_plan.steps:
@@ -1584,7 +1601,6 @@ class AgentOrchestrator:
                     should_continue = (
                         not self.config.demo_mode
                         and not run_dry
-                        and (turn + 1) < max_turns
                         and (
                             (
                                 has_observe_or_discovery
@@ -1609,10 +1625,6 @@ class AgentOrchestrator:
                             request_approval=request_approval,
                         )
                         total_cost += chk_cost
-                        if final_status == "completed" and (turn + 1) >= max_turns and not (exec_res.done_requested or current_plan.done):
-                            # The turn budget ran out mid-task: say so instead of "Tamamlandı" (2026-12-18).
-                            final_status = "failed"
-                            unfinished = f"{max_turns} turda bitiremedim; görev tamamlanmadı"
                         break
 
                     # Next visual observe -> act turn: wait for page/app render & bypass stale stream cache!
@@ -1652,7 +1664,7 @@ class AgentOrchestrator:
                         turn_note=guard_note,
                         turn_history=turn_history,
                     )
-                    next_sig = _plan_signature(next_plan)
+                    next_sig = loop_key(_plan_signature(next_plan), next_plan, current_snap)
                     if next_sig and next_sig in seen_turn_sigs:
                         # Hard anti-loop breaker: model repeated exact same action -> ask once more with strict correction
                         logger.warning("Anti-loop guard caught repeated plan signature '%s'; forcing new action", next_sig)
@@ -1668,7 +1680,7 @@ class AgentOrchestrator:
                             ),
                             turn_history=turn_history,
                         )
-                        if _plan_signature(next_plan) in seen_turn_sigs:
+                        if loop_key(_plan_signature(next_plan), next_plan, current_snap) in seen_turn_sigs:
                             await emit(
                                 "assistant_say",
                                 {"text": "Aynı adım tekrarlandığı için döngüyü durdurdum.", "audio_b64": None},
