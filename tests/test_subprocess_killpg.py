@@ -19,19 +19,22 @@ from airtap.os.perception import AXInspector
 
 
 def _is_pid_alive(pid: int) -> bool:
+    """Whether the test's own process still runs (a zombie counts as gone).
+
+    Where /proc exists (Linux) it is the only source: on a CI runner `os.kill(pid, 0)` once reported a pid alive
+    for 5 s while /proc had no entry for it (PR #90, 2026-12-18). A pid owned by another user (PermissionError)
+    is not the test's process any more, so the test's process is gone."""
+    if Path("/proc/self").exists():
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        rparen = stat.rfind(")")
+        return not (rparen != -1 and stat[rparen + 2 : rparen + 3] in ("Z", "X"))
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
-    except PermissionError:
-        return True
-    stat_path = Path(f"/proc/{pid}/stat")
-    if stat_path.exists():
-        with contextlib.suppress(OSError):
-            stat = stat_path.read_text(encoding="utf-8")
-            rparen = stat.rfind(")")
-            if rparen != -1 and stat[rparen + 2 : rparen + 3] == "Z":
-                return False
     return True
 
 
