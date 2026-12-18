@@ -1,4 +1,4 @@
-.PHONY: native hud ios ui test ci hooks demo doctor
+.PHONY: native hud ios ui test check ci hooks demo doctor
 
 native:
 	mkdir -p airtap/bin
@@ -21,6 +21,9 @@ ui:
 
 test:
 	.venv/bin/pytest -v
+
+check:
+	scripts/check.sh
 
 ci:
 	scripts/ci-local.sh
