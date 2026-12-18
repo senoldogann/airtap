@@ -11,8 +11,9 @@ already signed in on this Mac, in an empty working directory, and reads its answ
   place, so Airtap's planner instructions travel inside the prompt.
 - ``codex-cli:<model>``: ``codex exec`` (ChatGPT plan) at low reasoning on the Fast service tier
   (``priority``). Airtap's planner instructions replace Codex's own (``model_instructions_file``); the
-  user's config, rules and session files are not loaded, the sandbox is read-only and the tool features
-  are off, which cut the prompt from ~19k to ~13k tokens (measured 2026-12-18).
+  user's config, rules and session files are not loaded, the sandbox is read-only, and web search and
+  code mode (the only way Terra reaches tools) are disabled, so a prompt injected through screen text has
+  no tool to call. Disabling the tool features also cut the prompt from ~19k to ~13k tokens (2026-12-18).
 - ``opencode-free:<model>``: ``opencode run`` with OpenCode's built-in read-only ``plan`` agent. Zen's
   free models answer only OpenCode's own agents (a custom agent gets "Free usage limit reached",
   measured 2026-12-17), so Airtap's instructions travel inside the message.
@@ -39,8 +40,14 @@ ANTIGRAVITY_CLI = "agy"
 OPENCODE_FREE = "opencode-free"
 CODEX_CLI = "codex-cli"
 CLI_PROVIDERS: tuple[str, ...] = (CLAUDE_CLI, ANTIGRAVITY_CLI, OPENCODE_FREE, CODEX_CLI)
-# Codex features that add tools or context the planner never uses (``codex features list``, codex-cli 0.177).
+# Codex features that give the model tools or context the planner never needs (``codex features list``, codex-cli
+# 0.177). Screen text reaches the planner, so the model must have no tool at all: with only the tool features off it
+# still ran a web search on request (probe on 2026-12-18), which could carry screen text off the Mac. Terra reaches
+# every tool through code mode, and with ``code_mode_host`` off code mode "will fail closed": the same probe then
+# read no file and reached no web page.
 _CODEX_FEATURES_OFF: tuple[str, ...] = (
+    "code_mode_host",
+    "collaboration_modes",
     "apps",
     "browser_use",
     "browser_use_external",
@@ -60,6 +67,9 @@ _CODEX_FEATURES_OFF: tuple[str, ...] = (
     "shell_snapshot",
     "skill_mcp_dependency_install",
 )
+# Models whose tools were probed shut (all through code mode, which fails closed above). Another model may reach
+# tools directly, so it is refused until probed the same way.
+CODEX_TOOL_FREE_MODELS: frozenset[str] = frozenset({"gpt-6.1-terra"})
 
 _ERROR_TAIL = 400
 
@@ -94,6 +104,8 @@ def _split_spec(spec: str) -> tuple[str, str]:
         raise CliProviderError(f"Not a CLI provider spec: {spec!r} (expected one of {', '.join(CLI_PROVIDERS)})")
     if not model:
         raise CliProviderError(f"CLI provider spec {spec!r} names no model, e.g. {provider}:<model>")
+    if provider == CODEX_CLI and model not in CODEX_TOOL_FREE_MODELS:
+        raise CliProviderError(f"{spec!r}: only {', '.join(sorted(CODEX_TOOL_FREE_MODELS))} is verified to plan with no callable tool")
     return provider, model
 
 
@@ -132,6 +144,8 @@ def build_cli_call(spec: str, system_prompt: str, user_text: str, workdir: Path)
             "model_reasoning_effort=low",
             "-c",
             "service_tier=priority",
+            "-c",
+            "web_search=disabled",
             "-c",
             f"model_instructions_file={json.dumps(str(instructions))}",
             *disabled,

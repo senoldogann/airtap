@@ -118,4 +118,12 @@ def test_codex_runs_read_only_with_airtap_instructions_and_the_prompt_on_stdin()
     assert call.argv[call.argv.index("-m") + 1] == "gpt-6.1-terra"
     assert f'model_instructions_file="{codex_instructions_path(workdir, "SYSTEM")}"' in call.argv
     assert "service_tier=priority" in call.argv and "--ignore-user-config" in call.argv
-    assert "shell_tool" in call.argv
+    disabled = {call.argv[i + 1] for i, arg in enumerate(call.argv) if arg == "--disable"}
+    # Screen text reaches the planner, so no tool may be callable (web search still ran on request before 2026-12-18).
+    assert {"code_mode_host", "shell_tool", "unified_exec", "computer_use", "browser_use", "apps"} <= disabled
+    assert "web_search=disabled" in call.argv
+
+
+def test_a_codex_model_not_probed_tool_free_is_refused() -> None:
+    with pytest.raises(CliProviderError, match="verified to plan with no callable tool"):
+        build_cli_call("codex-cli:gpt-6.2-sol", "s", "u", Path("/tmp/w"))
