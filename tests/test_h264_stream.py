@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import platform
 import time
 from pathlib import Path
@@ -23,7 +24,9 @@ from airtap.server.h264_stream import (
     MIN_BITRATE,
     START_GRACE_S,
     H264Client,
+    SentFrame,
     bitrate_after_run,
+    summarize_stream,
     ws_message,
 )
 
@@ -123,6 +126,32 @@ async def test_acking_client_gets_every_frame_until_the_stream_ends() -> None:
     assert len(ws.sent) == 21
 
 
+async def test_every_stream_logs_a_summary_that_compares_frame_caps(caplog: pytest.LogCaptureFixture) -> None:
+    ws = _AckingPhoneWS()
+    source = _ScriptedSource([KEY] + [DELTA] * 9, then_wait=False)
+    with caplog.at_level(logging.INFO, logger="airtap.server"):
+        await H264Client(ws, source, 0.05, 0.05, lambda _jpeg: None).run()  # type: ignore[arg-type]  # duck-typed websocket fake
+    (record,) = [r for r in caplog.records if r.getMessage() == "H.264 stream summary"]
+    assert (record.__dict__["sent"], record.__dict__["keyframes"], record.__dict__["close_code"]) == (10, 1, CLOSE_STREAM_ENDED)
+
+
+def test_summary_counts_the_busiest_second_and_ack_percentiles() -> None:
+    frames = [
+        SentFrame(10.1, 130_000, True),  # the opening keyframe: counted in bytes, never in the peak
+        SentFrame(10.2, 20_000, False),
+        SentFrame(10.9, 20_000, False),
+        SentFrame(11.5, 40_000, False),
+        SentFrame(11.6, 40_000, False),
+    ]
+    summary = summarize_stream(2.0, frames, [40.0, 10.0, 30.0, 20.0])
+    assert summary.busiest_second_fps == 3
+    assert (summary.sent, summary.acked, summary.keyframes) == (5, 4, 1)
+    assert summary.mbit_per_s == 1.0
+    assert summary.peak_mbit_per_s == 0.64  # second 11: 80 kB of delta frames
+    assert (summary.ack_p50_ms, summary.ack_p95_ms) == (30.0, 40.0)
+    assert summarize_stream(0.0, [], []).busiest_second_fps == 0
+
+
 class _LatePhoneWS(_PhoneWS):
     """A phone that acks nothing for a while (a slow first keyframe), then catches up and acks each frame."""
 
@@ -167,15 +196,20 @@ def test_bitrate_halves_each_time_a_client_falls_behind_and_stops_at_the_floor()
     """A phone on a slow link fell behind again on every reconnect at the same 5 Mbit/s (2026-12-17)."""
     rates = [5_000_000]
     for _ in range(4):
-        rates.append(bitrate_after_run(rates[-1], 5_000_000, CLOSE_BEHIND, 3.0))
+        rates.append(bitrate_after_run(rates[-1], 5_000_000, CLOSE_BEHIND, 3.0, 0.0))
     assert rates == [5_000_000, 2_500_000, 1_250_000, MIN_BITRATE, MIN_BITRATE]
 
 
 def test_bitrate_comes_back_after_a_clean_minute_up_to_the_configured_cap() -> None:
-    assert bitrate_after_run(1_250_000, 5_000_000, None, 61.0) == 2_500_000
-    assert bitrate_after_run(2_500_000, 5_000_000, CLOSE_STREAM_ENDED, 120.0) == 5_000_000
-    assert bitrate_after_run(5_000_000, 5_000_000, None, 600.0) == 5_000_000
-    assert bitrate_after_run(1_250_000, 5_000_000, None, 20.0) == 1_250_000
+    assert bitrate_after_run(1_250_000, 5_000_000, None, 61.0, 1_100_000) == 2_500_000
+    assert bitrate_after_run(2_500_000, 5_000_000, CLOSE_STREAM_ENDED, 120.0, 2_400_000) == 5_000_000
+    assert bitrate_after_run(5_000_000, 5_000_000, None, 600.0, 5_000_000) == 5_000_000
+    assert bitrate_after_run(1_250_000, 5_000_000, None, 20.0, 1_250_000) == 1_250_000
+
+
+def test_a_clean_minute_that_never_pressed_its_cap_keeps_the_bitrate() -> None:
+    # 2026-12-18: 110 s clean at 1.25 Mbit/s, doubled with nothing to gain, fell behind within seconds.
+    assert bitrate_after_run(1_250_000, 5_000_000, None, 109.5, 300_000) == 1_250_000
 
 
 def test_demo_server_refuses_h264_and_keeps_jpeg(tmp_path: Path) -> None:

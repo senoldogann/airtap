@@ -232,6 +232,7 @@ def start(
         help="Planner spec (auto = fast/smart Gemini routing; or pin one: gemini:gemini-3.5-flash-lite, opencode:deepseek-v4.1-flash-ultra-fast, demo).",
     ),
     no_open: bool = typer.Option(False, "--no-open", help="Do not automatically open the macOS Companion browser tab."),
+    h264_fps: int = typer.Option(60, "--h264-fps", min=1, max=60, help="Frame cap of the phone's H.264 live view."),
 ) -> None:
     """Start Airtap server and print phone QR code."""
     want_live = live or yolo
@@ -246,6 +247,7 @@ def start(
         use_tunnel=tunnel,
         planner_spec=planner,
     )
+    cfg.stream_h264_fps = h264_fps
     _launch(cfg, open_desktop=not no_open, requested_live=want_live, use_hud=hud, tailscale_url=ts_url)
 
 

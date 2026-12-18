@@ -126,8 +126,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   `stream_h264_max_width` (2560; the phone's portrait zoom fits the height, about 2.4x): one `stream-h264`
   daemon process per client, every access unit decoded in order (never drop one; a frame VideoToolbox itself drops in
   real time is skipped, never fatal), a client whose oldest unacknowledged frame is older than 1.5 s
-  (4 s before its first ack) is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s; a clean minute
-  doubles it back). The process's kind-2 JPEGs keep the planner's
+  (4 s before its first ack) is closed (4408) and reconnects on a keyframe at half the bitrate (floor 1 Mbit/s). It runs at
+  `stream_h264_fps` (60), starts at 1.25 Mbit/s, and a clean minute doubles the bitrate (up to 5) only if its busiest second
+  reached 80 % of it. Each stream logs `H.264 stream summary` (fps, peak Mbit/s, send-to-ack p50/p95): read it in
+  server.log before and after any stream change. The process's kind-2 JPEGs keep the planner's
   frame cache fresh. The demo refuses it (4415) and the page streams JPEG; the iOS app and desktop page
   stay on JPEG.
 - Refused websockets are accepted, then closed (4401/4403): a close before the handshake reaches the

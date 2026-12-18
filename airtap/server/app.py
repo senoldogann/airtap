@@ -167,7 +167,7 @@ class AirtapRuntime:
         self._stream_last_send_ts: dict[WebSocket, float] = {}
         # The one client on the H.264 live view (decision 0002); a newer one replaces it.
         self._h264_ws: WebSocket | None = None
-        self._h264_bitrate = config.stream_h264_bitrate
+        self._h264_bitrate = config.stream_h264_start_bitrate
         self._client_touches: dict[WebSocket, TouchPoint] = {}
         self._pending_approvals: dict[str, asyncio.Future[bool]] = {}
         self._pending_approval_reqs: dict[str, ApprovalRequest] = {}
@@ -631,6 +631,10 @@ class AirtapRuntime:
     def stream_fps(self) -> int:
         return min(self.config.stream_fps, 12) if self.config.use_tunnel else self.config.stream_fps
 
+    def h264_fps(self) -> int:
+        """The H.264 view's frame cap: its own setting, not the JPEG stream's (the phone's fps choice)."""
+        return min(self.config.stream_h264_fps, 12) if self.config.use_tunnel else self.config.stream_h264_fps
+
     def can_stream_h264(self) -> bool:
         """The demo shows a rendered screen, so it never streams the real one as video."""
         return not self.config.demo_mode and has_native_binary()
@@ -641,7 +645,7 @@ class AirtapRuntime:
         self._h264_ws = ws
         if previous is not None:
             self._close_zombie_ws(previous, code=CLOSE_REPLACED)
-        fps = self.stream_fps()
+        fps = self.h264_fps()
         bitrate = self._h264_bitrate
         client = H264Client(
             ws,
@@ -659,7 +663,8 @@ class AirtapRuntime:
             if self._h264_ws is ws:
                 self._h264_ws = None
             run_s = time.monotonic() - started
-            self._h264_bitrate = bitrate_after_run(bitrate, self.config.stream_h264_bitrate, close_code, run_s)
+            peak_bps = client.summary.peak_mbit_per_s * 1e6 if client.summary is not None else 0.0
+            self._h264_bitrate = bitrate_after_run(bitrate, self.config.stream_h264_bitrate, close_code, run_s, peak_bps)
             if self._h264_bitrate != bitrate:
                 logger.warning(
                     "H.264 bitrate changed",
