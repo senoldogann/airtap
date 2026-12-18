@@ -945,7 +945,36 @@ async def _await_reflex_bounded(
     If reflex finishes first (the common ~190 ms case), fast-path cancellation works as usual.
     If plan_task finishes first, reflex gets at most ``grace_s`` before being cancelled and
     replaced by a conservative fallback (safety.py still gates every step in SpeculativeExecutor).
+    A cancelled wait (STOP) cancels the reflex call as well, so it never outlives the run.
     """
+    try:
+        return await _reflex_or_fallback(reflex_task, plan_task, decider, goal, snap, touch, grace_s)
+    except asyncio.CancelledError:
+        await _discard_reflex_task(reflex_task)
+        raise
+
+
+async def _discard_reflex_task(task: asyncio.Task[ReflexDecision]) -> None:
+    """Cancel a reflex call whose run was stopped; its error is logged, since nothing reads its answer."""
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not task.cancelled():
+            raise
+    except PlannerError as exc:
+        logger.warning("discarded reflex failed", extra={"error": str(exc)})
+
+
+async def _reflex_or_fallback(
+    reflex_task: asyncio.Task[ReflexDecision],
+    plan_task: asyncio.Task[MacroPlan],
+    decider: DecisionGate,
+    goal: str,
+    snap: DesktopSnapshot,
+    touch: TouchPoint | None,
+    grace_s: float,
+) -> ReflexDecision:
     first_done = asyncio.Event()
 
     def _mark_done(_done: object) -> None:

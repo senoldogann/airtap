@@ -15,6 +15,7 @@ import logging
 import platform
 import struct
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
@@ -532,12 +533,22 @@ class NativeH264Stream:
         self._proc = None
 
 
-class GlobalEscWatcher:
-    """Listens to system-wide CGEventTap double-Esc events with auto-restart & armed status."""
+ESC_RESTART_MAX_S = 60.0
 
-    def __init__(self, on_kill: Callable[[], None]):
+
+def esc_restart_delay(failures: int) -> float:
+    """Seconds before restarting the double-Esc watcher after ``failures`` exits in a row; pure (2, 4, 8 … 60)."""
+    return min(ESC_RESTART_MAX_S, 2.0 * 2 ** max(0, failures - 1))
+
+
+class GlobalEscWatcher:
+    """Listens to system-wide CGEventTap double-Esc events; restarts for as long as the server runs and reports
+    every change of its armed state, so the phone never shows a kill switch that is gone."""
+
+    def __init__(self, on_kill: Callable[[], None], on_armed: Callable[[bool], None]):
         self.on_kill = on_kill
-        self.armed: bool = False
+        self.on_armed = on_armed
+        self._armed: bool = False
         self._proc: asyncio.subprocess.Process | None = None
         self._task: asyncio.Task[None] | None = None
         self._stopped = False
@@ -549,10 +560,19 @@ class GlobalEscWatcher:
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._supervised_loop())
 
+    @property
+    def armed(self) -> bool:
+        return self._armed
+
+    def _set_armed(self, armed: bool) -> None:
+        if armed != self._armed:
+            self._armed = armed
+            self.on_armed(armed)
+
     async def _supervised_loop(self) -> None:
-        for attempt in range(4):
-            if self._stopped:
-                return
+        failures = 0
+        while not self._stopped:
+            started = time.monotonic()
             try:
                 self._proc = await asyncio.create_subprocess_exec(
                     str(NATIVE_BIN),
@@ -571,9 +591,9 @@ class GlobalEscWatcher:
                         continue
                     etype = ev.get("event")
                     if etype == "ready" or etype == "tap_reenabled":
-                        self.armed = True
+                        self._set_armed(True)
                     elif etype == "error":
-                        self.armed = False
+                        self._set_armed(False)
                         logger.error("Global double-Esc watcher error: %s", ev.get("reason"))
                     elif etype == "global_kill":
                         logger.warning("Global double-Esc kill switch triggered!")
@@ -583,18 +603,22 @@ class GlobalEscWatcher:
             except Exception as exc:
                 logger.error("GlobalEscWatcher crashed: %s", exc)
             finally:
-                self.armed = False
+                self._set_armed(False)
                 if self._proc and self._proc.returncode is None:
                     self._proc.terminate()
                 self._proc = None
 
-            if not self._stopped and attempt < 3:
-                logger.warning("GlobalEscWatcher exited unexpectedly, restarting (attempt %d/3)...", attempt + 2)
-                await asyncio.sleep(2.0)
+            if self._stopped:
+                return
+            # A watcher that ran a good while had a passing hiccup: start the backoff over.
+            failures = 1 if time.monotonic() - started > ESC_RESTART_MAX_S else failures + 1
+            delay = esc_restart_delay(failures)
+            logger.warning("double-Esc watcher exited; restarting", extra={"failures": failures, "delay_s": delay})
+            await asyncio.sleep(delay)
 
     async def stop(self) -> None:
         self._stopped = True
-        self.armed = False
+        self._armed = False
         if self._task:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

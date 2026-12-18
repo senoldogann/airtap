@@ -841,6 +841,8 @@ def test_mac_control_keeps_the_mic_and_can_write_to_the_assistant(server_url: st
 
         page.get_by_label(re.compile("ajana yazmak için dokun")).tap()
         assert page.get_by_label("Basılı tut ve konuş").is_visible()
+        # The composer takes focus on the next tick: typing before that lost the first letter on CI ("afari'yi aç").
+        page.wait_for_function("document.activeElement instanceof HTMLInputElement")
         i = len(frames)
         page.keyboard.type("Safari'yi aç")
         page.keyboard.press("Enter")
