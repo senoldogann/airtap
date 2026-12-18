@@ -17,7 +17,7 @@ from airtap.config import AirtapConfig, estimate_cost_usd
 from airtap.engine.decision import DecisionGate
 from airtap.engine.planner import MacroPlanner, PlannerError, RoutineCache
 from airtap.models import ApprovalRequest, AXNode, DesktopSnapshot, MacroPlan, MacroStep, ReflexDecision, RiskLevel, TouchPoint, short_id
-from airtap.os.executor import AppActivationUnverified, ExecutionResult, SpeculativeExecutor
+from airtap.os.executor import ActionOutcomeUnverified, ExecutionResult, SpeculativeExecutor
 from airtap.os.native_bridge import _ocr_dicts_to_nodes
 from airtap.os.perception import AXInspector, ScreenCapture
 from airtap.os.safety import evaluate_step_risk
@@ -1271,7 +1271,7 @@ class AgentOrchestrator:
                 on_step=on_replan_step,
                 on_approval=request_approval,
             )
-            if exec_res2.aborted:
+            if exec_res2.aborted or abort_ev.is_set():
                 return "aborted", False, extra_cost
             if exec_res2.denied_by_user:
                 return "denied", False, extra_cost
@@ -1728,9 +1728,9 @@ class AgentOrchestrator:
                     "total_cost_usd": round(total_cost, 6),
                 }
 
-            except AppActivationUnverified as exc:
+            except ActionOutcomeUnverified as exc:
                 err_msg = str(exc)
-                logger.warning("App activation not verified: %s", err_msg)
+                logger.warning("Action outcome not verified: %s", err_msg)
                 await emit("assistant_say", {"text": err_msg, "audio_b64": None})
                 await emit(
                     "run_finished",

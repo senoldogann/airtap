@@ -105,8 +105,15 @@ class ExecutionResult:
     step_logs: list[str] = field(default_factory=list)
 
 
-class AppActivationUnverified(RuntimeError):
+class ActionOutcomeUnverified(RuntimeError):
+    """The action may have taken effect; finish without replaying it."""
+
+
+class AppActivationUnverified(ActionOutcomeUnverified):
     """The app activation has no foreground evidence; end the run instead of replaying it."""
+
+
+NAVIGATION_UNVERIFIED = "Airtap did not verify the destination after the action. It was not repeated."
 
 
 # Tracing settings for generated line art (tuned on 1376x768 Gemini output: ~300 strokes).
@@ -231,6 +238,18 @@ def expectation_to_verify(step: MacroStep, node: AXNode | None) -> ExpectAsserti
     if not focus_click and not moves_caret_only(step):
         return exp
     return exp.model_copy(update={"ax_changed": None})
+
+
+def _expectation_mismatch(exp: ExpectAssertion, before: DesktopSnapshot, latest: DesktopSnapshot) -> str:
+    if exp.front_app and exp.front_app.lower() not in latest.front_app.lower():
+        return f"Expected front_app '{exp.front_app}', got '{latest.front_app}'"
+    if exp.ax_changed and latest.ax_hash == before.ax_hash:
+        return AX_UNCHANGED
+    if exp.contains_text:
+        haystack = f"{latest.window_title} " + " ".join(f"{e.title} {e.value or ''}" for e in latest.elements)
+        if exp.contains_text.lower() not in haystack.lower():
+            return f"Expected text '{exp.contains_text}' not visible"
+    return ""
 
 
 def _url_key(text: str) -> str:
@@ -1220,45 +1239,45 @@ class SpeculativeExecutor:
             wait_ms = max(wait_ms, MENU_VERIFY_MS)
         deadline = time.perf_counter() + (wait_ms / 1000.0)
         latest = before
-        last_cdp_check = 0.0
-        cached_cdp_url: str | None = None
+        next_url_check = 0.0
+        url_failure = "Active browser URL not verified"
 
         while not abort_event.is_set():
             latest = await self.inspector.snapshot_async((before.screen_w, before.screen_h), daemon=self.daemon, allow_ocr=False)
-            ok = True
-            reason = ""
-            if exp.front_app and exp.front_app.lower() not in latest.front_app.lower():
-                ok = False
-                reason = f"Expected front_app '{exp.front_app}', got '{latest.front_app}'"
-            elif exp.ax_changed and latest.ax_hash == before.ax_hash:
-                ok = False
-                reason = AX_UNCHANGED
-            elif exp.contains_text:
-                haystack = f"{latest.window_title} " + " ".join(f"{e.title} {e.value or ''}" for e in latest.elements)
-                if exp.contains_text.lower() not in haystack.lower():
-                    ok = False
-                    reason = f"Expected text '{exp.contains_text}' not visible"
-            elif exp.url_contains:
-                now_m = time.monotonic()
-                if (now_m - last_cdp_check) >= 0.25:
-                    if latest.bundle_id == SAFARI_BUNDLE_ID:
+            reason = _expectation_mismatch(exp, before, latest)
+            if not reason and exp.url_contains:
+                # The first CDP page can be a background tab. Only Safari already uses
+                # a foreground-tab reader here; do not broaden Apple Events permissions.
+                if latest.bundle_id != SAFARI_BUNDLE_ID:
+                    reason = "Active browser URL not verified: no foreground address reader for this browser"
+                else:
+                    reason = url_failure
+                    now = time.perf_counter()
+                    if next_url_check == 0.0 or next_url_check <= now < deadline:
+                        next_url_check = now + min(0.25, wait_ms / 2000)
                         try:
-                            cached_cdp_url = await front_url(SAFARI_BUNDLE_ID, 1.0)
-                        except BrowserUrlError as exc:
-                            return False, f"Cannot read Safari's URL to check '{exp.url_contains}': {exc}", latest
-                    else:
-                        from airtap.os.cdp import get_chrome_active_url
+                            url = await front_url(SAFARI_BUNDLE_ID, 1.0)
+                        except BrowserUrlError:
+                            if abort_event.is_set():
+                                break
+                            return False, "Active browser URL not verified: Safari's address could not be read", latest
+                        if url and url_text_contains(url, exp.url_contains):
+                            # The URL and AX observations are not atomic. A changed app or
+                            # visible title invalidates this address; sample again within the wait.
+                            observed_title = latest.window_title
+                            latest = await self.inspector.snapshot_async(
+                                (before.screen_w, before.screen_h), daemon=self.daemon, allow_ocr=False
+                            )
+                            if latest.bundle_id != SAFARI_BUNDLE_ID or latest.window_title != observed_title:
+                                url_failure = reason = "Active browser URL not verified: Safari's foreground view changed during the read"
+                            else:
+                                reason = _expectation_mismatch(exp, before, latest)
+                        else:
+                            url_failure = reason = "Expected active browser URL did not match"
 
-                        cached_cdp_url = await get_chrome_active_url()
-                    last_cdp_check = now_m
-                url_haystack = f"{cached_cdp_url or ''} {latest.window_title} " + " ".join(
-                    (e.value or "") for e in latest.elements if e.role in ("AXTextField", "AXComboBox", "AXSearchField")
-                )
-                if not url_text_contains(url_haystack, exp.url_contains):
-                    ok = False
-                    reason = f"Expected URL containing '{exp.url_contains}'"
-
-            if ok:
+            if abort_event.is_set():
+                break
+            if not reason:
                 return True, "", latest
             if time.perf_counter() >= deadline:
                 return False, reason, latest
@@ -1444,6 +1463,7 @@ class SpeculativeExecutor:
                     resolved_node = rechecked
 
             step_t0 = time.perf_counter()
+            verify_without_replay = eff_risk >= 2 and not run_dry and bool(step.expect and step.expect.url_contains)
             if on_step:
                 await on_step(step, "running", (resolved_node.title if resolved_node else step.label) or step.op, 0)
 
@@ -1476,6 +1496,8 @@ class SpeculativeExecutor:
                 dur = int((time.perf_counter() - step_t0) * 1000)
                 if on_step:
                     await on_step(step, "failed", detail, dur)
+                if verify_without_replay and not abort_event.is_set():
+                    raise ActionOutcomeUnverified(NAVIGATION_UNVERIFIED)
                 return ExecutionResult(
                     completed_steps=completed,
                     total_steps=len(plan.steps),
@@ -1521,7 +1543,7 @@ class SpeculativeExecutor:
             ok, drift_reason, snap = await self._verify_expect(verify_step, snap, abort_event, run_dry=run_dry)
             dur = int((time.perf_counter() - step_t0) * 1000)
 
-            if not ok and keep_committed_step(eff_risk, drift_reason):
+            if not ok and not verify_without_replay and keep_committed_step(eff_risk, drift_reason):
                 ok, detail = True, f"{detail} (no visible change to confirm)"
 
             if (
@@ -1538,6 +1560,23 @@ class SpeculativeExecutor:
                 detail = f'Click fallback @({resolved_node.cx},{resolved_node.cy}) {resolved_node.id} "{resolved_node.title}"'
                 ok, drift_reason, snap = await self._verify_expect(verify_step, snap, abort_event, run_dry=run_dry)
                 dur = int((time.perf_counter() - step_t0) * 1000)
+
+            if not ok and verify_without_replay and not abort_event.is_set():
+                if on_step:
+                    await on_step(step, "failed", NAVIGATION_UNVERIFIED, dur)
+                if not abort_event.is_set():
+                    raise ActionOutcomeUnverified(NAVIGATION_UNVERIFIED)
+
+            if abort_event.is_set():
+                if on_step:
+                    await on_step(step, "aborted", "Stopped by user", dur)
+                return ExecutionResult(
+                    completed_steps=completed,
+                    total_steps=len(plan.steps),
+                    aborted=True,
+                    total_ms=int((time.perf_counter() - t0) * 1000),
+                    step_logs=step_logs,
+                )
 
             if not ok:
                 if on_step:
