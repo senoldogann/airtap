@@ -1491,6 +1491,8 @@ class AgentOrchestrator:
                 current_snap = snap
                 first_snap = snap
                 final_status = "completed"
+                # Why a run that ended without the plan's done is not reported as completed (the phone shows it).
+                unfinished: str | None = None
                 saved_routine = False
                 ran_multi_turn = False
 
@@ -1607,6 +1609,10 @@ class AgentOrchestrator:
                             request_approval=request_approval,
                         )
                         total_cost += chk_cost
+                        if final_status == "completed" and (turn + 1) >= max_turns and not (exec_res.done_requested or current_plan.done):
+                            # The turn budget ran out mid-task: say so instead of "Tamamlandı" (2026-12-18).
+                            final_status = "failed"
+                            unfinished = f"{max_turns} turda bitiremedim; görev tamamlanmadı"
                         break
 
                     # Next visual observe -> act turn: wait for page/app render & bypass stale stream cache!
@@ -1667,7 +1673,8 @@ class AgentOrchestrator:
                                 "assistant_say",
                                 {"text": "Aynı adım tekrarlandığı için döngüyü durdurdum.", "audio_b64": None},
                             )
-                            final_status = "completed"
+                            final_status = "failed"
+                            unfinished = "Aynı adım tekrarlandı; görev tamamlanmadı"
                             break
 
                     current_plan = next_plan
@@ -1689,6 +1696,8 @@ class AgentOrchestrator:
                         break
 
                 total_ms = int((time.perf_counter() - t0) * 1000)
+                if unfinished is not None:
+                    await emit("assistant_say", {"text": unfinished + ".", "audio_b64": None})
                 await emit(
                     "run_finished",
                     {
@@ -1697,6 +1706,7 @@ class AgentOrchestrator:
                         "total_ms": total_ms,
                         "total_cost_usd": round(total_cost, 6),
                         "saved_routine": saved_routine,
+                        **({"error": unfinished} if unfinished is not None else {}),
                     },
                 )
                 return {
