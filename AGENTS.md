@@ -160,6 +160,10 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   the manifest's `start_url` carries the valid token and a page with no token asks for the pasted link.
 - The daemon walks only what is inside the focused window (off-window subtrees are skipped) and keeps
   up to 150 visible controls; every prompt shows a goal-ranked 40 of them (`airtap/engine/ui_select.py`).
+  The window's visible text comes back as `texts` (top to bottom) and reaches the planner as `PAGE_TEXT`
+  (1800 chars): a planner without a frame reads search results from it. Chromium browsers expose a page
+  only with `AXEnhancedUserInterface` on (they reject `AXManualAccessibility`), and a results page sits
+  20+ levels deep: before both fixes Chrome showed the planner its toolbar and bookmarks only.
 - `ax_hash` covers listed elements plus a digest of visible static text (`content_hash`), so
   `ax_changed` sees page-text changes; focus clicks and caret keys never expect a change.
 - Voice is push-to-talk (`airtap/engine/transcribe.py`, decision 0001): the Live transcription model

@@ -96,11 +96,18 @@ class DesktopSnapshot(BaseModel):
     frame_webp_b64: str | None = None
     frame_mime: str = "image/webp"
     captured_ms: int = 0
+    # Static text inside the window, top to bottom: what a planner without a frame reads results and answers from.
+    page_text: list[str] = Field(default_factory=list)
 
     @field_validator("window_title")
     @classmethod
     def _mask_window_title(cls, window_title: str) -> str:
         return redact_secrets(window_title)
+
+    @field_validator("page_text")
+    @classmethod
+    def _mask_page_text(cls, page_text: list[str]) -> list[str]:
+        return [redact_secrets(t) for t in page_text]
 
     def compact_ax_text(self) -> str:
         lines = [f"APP: {self.front_app} | WINDOW: {self.window_title or '(none)'} | SCREEN: {self.screen_w}x{self.screen_h}pt"]
