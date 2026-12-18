@@ -84,3 +84,59 @@ def test_owner_writes_a_profile_that_is_stored_and_a_secret_is_refused(server: t
         expect(status).to_contain_text("secret", timeout=5000)
         browser.close()
     assert profile_file.read_text(encoding="utf-8") == "Ada Lovelace, founder of Example Labs"
+
+
+# The control socket opens 1.5 s late, as on a phone that reconnects: the settings sheet is open by then.
+_LATE_CONTROL_SOCKET = """
+(() => {
+  const Real = window.WebSocket
+  class Late extends EventTarget {
+    constructor(url, protocols) {
+      super()
+      this.url = String(url)
+      this.binaryType = 'blob'
+      this.onopen = this.onmessage = this.onclose = this.onerror = null
+      this._ws = null
+      setTimeout(() => {
+        const ws = new Real(url, protocols)
+        ws.binaryType = this.binaryType
+        this._ws = ws
+        for (const name of ['open', 'message', 'close', 'error']) ws.addEventListener(name, (e) => this['on' + name]?.(e))
+      }, 1500)
+    }
+    get readyState() { return this._ws ? this._ws.readyState : 0 }
+    send(data) { this._ws.send(data) }
+    close(code, reason) { this._ws?.close(code, reason) }
+  }
+  window.WebSocket = function (url, protocols) {
+    return String(url).includes('/ws/control') ? new Late(url, protocols) : new Real(url, protocols)
+  }
+  Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })
+})()
+"""
+
+
+def test_the_profile_loads_when_the_sheet_opened_before_the_socket(server: tuple[str, Path]) -> None:
+    """The phone said "Yükleniyor…" forever: the sheet asked for the profile once, before the socket was open."""
+    from playwright.sync_api import expect, sync_playwright
+
+    url, profile_file = server
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        context = browser.new_context(**p.devices["iPhone 15 Pro"])
+        context.add_init_script(_LATE_CONTROL_SOCKET)
+        page = context.new_page()
+        page.goto(url)
+        page.get_by_label("Ayarlar").first.tap()
+        editor = page.get_by_test_id("profile-editor")
+        box = editor.get_by_label("Hakkımda")
+        expect(editor.get_by_test_id("profile-status")).to_contain_text("Yükleniyor")
+        expect(box).to_be_enabled(timeout=5000)
+
+        box.scroll_into_view_if_needed()
+        box.tap()  # a real tap, as the owner does: the keyboard then types into the box
+        page.keyboard.type("Grace Hopper")
+        editor.get_by_role("button", name="Kaydet").tap()
+        expect(editor.get_by_test_id("profile-status")).to_contain_text("Kaydedildi", timeout=5000)
+        browser.close()
+    assert profile_file.read_text(encoding="utf-8") == "Grace Hopper"

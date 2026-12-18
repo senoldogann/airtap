@@ -985,7 +985,7 @@ export function MobileApp() {
               </SheetSection>
 
               <SheetSection title="Hakkımda">
-                <ProfileEditor profile={air.profile} onLoad={air.loadProfile} onSave={air.saveProfile} />
+                <ProfileEditor profile={air.profile} onSave={air.saveProfile} />
               </SheetSection>
 
               <SheetSection title="Kontrol">
