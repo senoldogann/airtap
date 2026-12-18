@@ -396,6 +396,8 @@ class AirtapRuntime:
 
     def trigger_stop(self) -> None:
         self.release_direct_press()
+        if self.direct_input is not None and (dropped := self.direct_input.drop_queued_typing()):
+            logger.info("STOP dropped queued direct typing", extra={"dropped": dropped})
         self.orchestrator.abort()
         for fut in list(self._pending_approvals.values()):
             if not fut.done():

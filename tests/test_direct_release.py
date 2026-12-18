@@ -7,7 +7,7 @@ import asyncio
 from typing import cast
 
 from airtap.os.native_bridge import _IDEMPOTENT_OPS, NativeDaemonClient
-from airtap.server.direct_input import DirectInput, DirectInputError, DirectPointer
+from airtap.server.direct_input import DirectInput, DirectInputError, DirectKeys, DirectPointer, DirectText
 
 
 class _RecordingDaemon:
@@ -88,3 +88,18 @@ async def test_a_release_that_failed_is_sent_again_by_stop() -> None:
     await asyncio.sleep(0.01)
     assert daemon.calls == ["press", "release", "release"]
     assert direct.release_open_press() is False
+
+
+async def test_stop_drops_queued_typing_but_keeps_the_release() -> None:
+    """STOP must not let text or keys queued behind a slow daemon still reach the Mac; a release still goes."""
+    daemon = _RecordingDaemon()
+    direct = _direct(daemon)
+    direct._pending.extend(  # queued behind a busy daemon, not sent yet
+        [
+            DirectText(text="rm -rf ~"),
+            DirectKeys(keys=["return"]),
+            DirectPointer(phase="release", x_norm=0.4, y_norm=0.5, button="left", click_state=1),
+        ]
+    )
+    assert direct.drop_queued_typing() == 2
+    assert [type(ev).__name__ for ev in direct._pending] == ["DirectPointer"]

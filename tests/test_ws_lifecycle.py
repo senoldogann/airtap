@@ -28,6 +28,9 @@ class _SlowPointer:
     def release_open_press(self) -> bool:
         return False
 
+    def drop_queued_typing(self) -> int:
+        return 0
+
     async def close(self) -> None:
         return None
 
