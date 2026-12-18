@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from airtap.engine.cli_providers import CliProviderError
-from airtap.engine.codex_server import EMPTY_TURN, CodexAppServer, apply_notification, reply_of
+from airtap.engine.codex_server import EMPTY_TURN, CodexAppServer, SpareThread, apply_notification, pick_spare, reply_of
 
 PLAN = '{"steps":[{"op":"focus_app","app":"Notes"}],"done":true}'
 
@@ -24,6 +24,7 @@ import json, os, sys
 mode, log = os.environ["FAKE_MODE"], os.environ["FAKE_LOG"]
 def send(msg):
     sys.stdout.write(json.dumps(msg) + "\n"); sys.stdout.flush()
+threads = 0
 for line in sys.stdin:
     msg = json.loads(line)
     with open(log, "a") as f:
@@ -32,16 +33,20 @@ for line in sys.stdin:
     if method == "initialize":
         send({"id": rid, "result": {}})
     elif method == "thread/start":
-        send({"id": rid, "result": {"thread": {"id": "th1"}}})
+        threads += 1
+        send({"id": rid, "result": {"thread": {"id": f"th{threads}"}}})
+    elif method == "thread/unsubscribe":
+        send({"id": rid, "result": {"status": "unsubscribed"}})
     elif method == "turn/start":
+        thread = msg["params"]["threadId"]
         send({"id": rid, "result": {"turn": {"id": "tu1", "status": "inProgress"}}})
-        base = {"threadId": "th1", "turnId": "tu1"}
+        base = {"threadId": thread, "turnId": "tu1"}
         if mode == "ok":
             for part in (PLAN[:20], PLAN[20:]):
                 send({"method": "item/agentMessage/delta", "params": {**base, "itemId": "i1", "delta": part}})
             usage = {"last": {"inputTokens": 12700, "cachedInputTokens": 10240, "outputTokens": 81}}
             send({"method": "thread/tokenUsage/updated", "params": {**base, "tokenUsage": usage}})
-            send({"method": "turn/completed", "params": {"threadId": "th1", "turn": {"id": "tu1", "status": "completed"}}})
+            send({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "tu1", "status": "completed"}}})
         elif mode == "approval":
             send({"id": 99, "method": "item/commandExecution/requestApproval", "params": {**base, "command": "cat x"}})
         elif mode == "crash":
@@ -86,6 +91,41 @@ async def test_a_plan_comes_from_a_fresh_read_only_thread_with_airtap_instructio
     assert thread["baseInstructions"] == "SYSTEM" and thread["ephemeral"] is True and thread["sandbox"] == "read-only"
     argv = requests[0]["argv"]
     assert isinstance(argv, list) and "code_mode_host" in argv and "web_search=disabled" in argv
+
+
+async def test_the_next_plan_runs_on_a_spare_thread_opened_ahead_and_a_used_thread_is_let_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _fake_codex(tmp_path, monkeypatch, "ok")
+    server = CodexAppServer(tmp_path / "work")
+    try:
+        await server.reply("gpt-6.1-terra", "SYSTEM", "GOAL: one", 5.0)
+        for _ in range(200):  # the two spares are opened in the background
+            if [r["method"] for r in _requests(log)].count("thread/start") == 3:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        await server.reply("gpt-6.1-terra", "SYSTEM", "GOAL: two", 5.0)
+        for _ in range(200):
+            if [r["method"] for r in _requests(log)].count("thread/unsubscribe") == 2:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await server.aclose()
+    requests = _requests(log)
+    turns = [r["params"] for r in requests if r["method"] == "turn/start"]
+    assert [t["threadId"] for t in turns if isinstance(t, dict)] == ["th1", "th2"]  # th1 opened at the plan, th2 ahead of it
+    released = [r["params"] for r in requests if r["method"] == "thread/unsubscribe"]
+    assert released == [{"threadId": "th1"}, {"threadId": "th2"}]
+    argv = requests[0]["argv"]
+    assert isinstance(argv, list) and "thread_unload_delay_secs=0" in argv
+
+
+def test_the_oldest_spare_within_a_minute_is_used_and_older_ones_expire() -> None:
+    old, warm, new = SpareThread("a", 0.0), SpareThread("b", 50.0), SpareThread("c", 99.0)
+    pick = pick_spare((old, warm, new), now_s=100.0, max_age_s=60.0)
+    assert (pick.use, pick.keep, pick.expired) == (warm, (new,), (old,))
+    assert pick_spare((old,), now_s=100.0, max_age_s=60.0).use is None
 
 
 async def test_a_server_request_is_refused_and_fails_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
