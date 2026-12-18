@@ -58,8 +58,6 @@ function loadControl(): ControlMode {
     return 'ai'
   }
 }
-const SURFACE: Record<Theme, string> = { dark: '#202124', light: '#fafaf9' }
-
 /**
  * The composer's and the key strip's glass, tinted by the theme's --glass-tint (index.css): smoky warm glass
  * with a thin light line inside the rim on the dark theme, milky glass on the light one.
@@ -381,38 +379,38 @@ export function MobileApp() {
   // A zoomed view needs the whole height, and an open keyboard leaves no room.
   const showActivity = !zoomed && !air.keyboardOpen
 
-  // The keyboard opening shrinks the live view but not its scroll offset, so a zoomed view lost the input
-  // just tapped (it sat below the new bottom edge). Whenever the view changes size while zoomed, scroll
-  // the last pressed point back to its middle. The observer's first call only records the size, so
-  // zooming in itself (button or pinch) never jumps.
+  // A zoomed view keeps the last pressed point visible when its viewport shrinks. The shell's viewport listener
+  // has written the new CSS size by the time this listener runs, so we needn't wait for a later observer and frame.
   useEffect(() => {
     const stage = stageRef.current
     if (!stage || !zoomed) return
-    let last: { w: number; h: number } | null = null
-    let frame = 0
-    const recentre = () => {
+    let width = stage.clientWidth
+    let height = stage.clientHeight
+    const recentreAfterResize = () => {
+      if (stageRef.current !== stage) return
+      const w = stage.clientWidth
+      const h = stage.clientHeight
+      if (Math.abs(width - w) <= 1 && Math.abs(height - h) <= 1) return
+      width = w
+      height = h
+
       const focus = focusRef.current
       const canvas = canvasRef.current
       if (!focus || !canvas) return
-      const c = canvas.getBoundingClientRect()
       const v = stage.getBoundingClientRect()
-      stage.scrollLeft += c.left + focus.x * c.width - (v.left + v.width / 2)
-      stage.scrollTop += c.top + focus.y * c.height - (v.top + v.height / 2)
+      scrollToAnchor(stage, canvas, { u: focus.x, v: focus.y, clientX: v.left + v.width / 2, clientY: v.top + v.height / 2 })
     }
-    const ro = new ResizeObserver(([entry]) => {
-      const { width: w, height: h } = entry.contentRect
-      const changed = last !== null && (Math.abs(last.w - w) > 1 || Math.abs(last.h - h) > 1)
-      last = { w, h }
-      if (!changed) return
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(recentre)
-    })
-    ro.observe(stage)
+
+    // Stage-only changes (like restoring the header) can happen after the viewport event.
+    const observer = new ResizeObserver(recentreAfterResize)
+    const viewport = window.visualViewport ?? window
+    observer.observe(stage)
+    viewport.addEventListener('resize', recentreAfterResize)
     return () => {
-      ro.disconnect()
-      cancelAnimationFrame(frame)
+      observer.disconnect()
+      viewport.removeEventListener('resize', recentreAfterResize)
     }
-  }, [zoomed, canvasRef])
+  }, [zoomed, isLandscape, canvasRef])
   const activeMode: RunMode = air.hello.dryRun ? 'dry' : air.hello.yoloMode ? 'yolo' : 'live'
 
   useEffect(() => {
@@ -452,20 +450,13 @@ export function MobileApp() {
     return () => window.clearTimeout(id)
   }, [])
 
-  // Theme drives the page, Safari's bars and Tailwind's dark variant together.
+  // The document palette in mobile.html also paints the page before this bundle loads.
   useLayoutEffect(() => {
-    document.documentElement.classList.remove('phone-light-start')
-    document.documentElement.classList.toggle('dark', !light)
-    document.documentElement.style.colorScheme = theme
-    document.documentElement.style.backgroundColor = SURFACE[theme]
-    document.body.style.backgroundColor = SURFACE[theme]
-    let meta = document.querySelector('meta[name="theme-color"]')
-    if (!meta) {
-      meta = document.createElement('meta')
-      meta.setAttribute('name', 'theme-color')
-      document.head.appendChild(meta)
-    }
-    meta.setAttribute('content', SURFACE[theme])
+    const root = document.documentElement
+    root.classList.toggle('dark', !light)
+    root.dataset.phoneTheme = theme
+    const surface = getComputedStyle(root).getPropertyValue('--phone-surface').trim()
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', surface)
   }, [theme, light])
 
   useEffect(() => {
@@ -905,7 +896,7 @@ export function MobileApp() {
         ) : (
           <>
             {!air.keyboardOpen && (
-              <header className="relative z-20 flex shrink-0 items-center justify-between gap-3 px-4 pt-[calc(env(safe-area-inset-top)+12px)] pb-1">
+              <header className="phone-edge sticky top-0 z-20 flex shrink-0 items-center justify-between gap-3 px-4 pt-[calc(env(safe-area-inset-top)+12px)] pb-1">
                 {statusLine}
                 <div className="flex shrink-0 items-center gap-2">{topControls}</div>
               </header>
@@ -929,7 +920,7 @@ export function MobileApp() {
               )}
             </main>
 
-            <footer className="relative z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
+            <footer className="phone-edge sticky bottom-0 z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
               {directKeys}
               <div className="flex w-full max-w-[540px] items-center gap-2">
                 <div ref={air.voiceOrbRef} className="voice-anchor min-w-0 flex-1">

@@ -135,7 +135,9 @@ body,
   position: fixed;
   inset: 0;
   overflow: clip;
+  background-color: var(--phone-surface);
   color: var(--fg);
+  --bg: var(--phone-surface);
   /* The agent's colour: its cursor on the Mac and on the phone (AgentCursorOverlay) is this orange. */
   --accent: #ff7026;
   --danger: #ff453a;
@@ -143,8 +145,8 @@ body,
 
 /* These are surfaces, not images. Leave the live Mac canvas and its frames untouched. */
 html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height: 100%; }
-#root:has(.mobile-root) { background: #202124; }
-#root:has(.mobile-root[data-theme="light"]) { background: #fafaf9; }
+/* Safari can extend solid sticky surfaces behind its chrome without sampling a glass control. */
+.phone-edge { background-color: var(--phone-surface); }
 
 /* An ephemeral sheet under the controls, never a screenshot of the live view. A single
    translated gradient rolls the old surface away. No render loop, blur or work at rest. */
@@ -190,7 +192,6 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   --glass-tint: #303134;
   --glass-fill: rgba(50, 51, 54, 0.9);
   --glass-line: rgba(255, 255, 255, 0.16);
-  --bg: #202124;
   --fg: #f8f8f7;
   --panel: #303134;
   --line: rgba(255, 255, 255, 0.1);
@@ -205,7 +206,6 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   --glass-tint: #ffffff;
   --glass-fill: rgba(251, 248, 243, 0.62);
   --glass-line: rgba(255, 255, 255, 0.8);
-  --bg: #fafaf9;
   --fg: #202124;
   --panel: #ffffff;
   --line: rgba(29, 26, 23, 0.08);

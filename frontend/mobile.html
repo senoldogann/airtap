@@ -1,24 +1,31 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="tr" data-phone-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#202124" />
-  <!-- Match Safari chrome from the first paint, even before the React bundle loads. -->
-  <style>html, body { background: #202124; } html.phone-light-start body, html.phone-light-start #root { background: #fafaf9; }</style>
+  <!-- The phone's surface is available before the bundle and takes priority over the shared desktop CSS. -->
+  <style>
+    html, body { background: #202124; }
+    html[data-phone-theme] { color-scheme: dark; --phone-surface: #202124; }
+    html[data-phone-theme="light"] { color-scheme: light; --phone-surface: #fafaf9; }
+    html[data-phone-theme], html[data-phone-theme] :is(body, #root) { background-color: var(--phone-surface); }
+  </style>
   <link rel="manifest" href="/manifest.webmanifest?token=__AIRTAP_TOKEN__" />
   <title>Airtap</title>
   <script>
     try {
       if (localStorage.getItem('airtap_mobile_theme_v2') === 'light') {
-        document.documentElement.style.backgroundColor = '#fafaf9';
-        document.documentElement.style.colorScheme = 'light';
-        document.querySelector('meta[name="theme-color"]').content = '#fafaf9';
-        document.documentElement.classList.add('phone-light-start');
+        const root = document.documentElement;
+        root.dataset.phoneTheme = 'light';
+        document.querySelector('meta[name="theme-color"]').content =
+          getComputedStyle(root).getPropertyValue('--phone-surface').trim();
       }
     } catch { /* Use the default charcoal surface in private storage contexts. */ }
+  </script>
+  <script>
     window.__AIRTAP_TOKEN__ = "__AIRTAP_TOKEN__";
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.getRegistrations().then(function(rs) {
