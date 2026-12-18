@@ -127,6 +127,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
 - The phone uses a charcoal or near-white surface, not a wallpaper image. The theme button sweeps the
   previous surface away below the live stage; reduced motion swaps directly. Microphone feedback uses
   measured PCM intensity or a brief mark on a browser partial transcript, not simulated audio.
+- In portrait the phone shows the agent's activity under the live view (`components/ActivityPanel.tsx`): the run's
+  status, its last `assistant_say` (a question to the owner included) and that run's steps (`lib/activity.ts`).
+  Nothing the agent says may live only in the settings sheet or in speech.
 - The phone's controls are liquid glass (`frontend/src/components/liquid-glass`, WebGL2): clear glass pictures
   the page from the body down and leaves out fixed boxes' own backgrounds, so the phone's backdrop is painted
   on `#root`. Each glass draws on its own canvas: e2e tests find the live view as `.stage canvas`, its only canvas. Many small

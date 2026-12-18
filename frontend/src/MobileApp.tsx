@@ -38,6 +38,8 @@ import { AgentCursorOverlay } from '@/components/AgentCursorOverlay'
 import { VoiceButton, VoiceFeedback } from '@/components/VoiceControl'
 import { PlannerPicker } from '@/components/PlannerPicker'
 import { ProfileEditor } from '@/components/ProfileEditor'
+import { ActivityPanel } from '@/components/ActivityPanel'
+import { runSteps } from '@/lib/activity'
 
 type Theme = 'dark' | 'light'
 type RunMode = 'dry' | 'live' | 'yolo'
@@ -121,7 +123,8 @@ function loadTypeTarget(): TypeTarget {
   }
 }
 
-/** In Mac-control modes: whether the composer types on the Mac or writes to the assistant. */
+/** In Mac-control modes: whether the composer types on the Mac or writes to the assistant. The button looks
+ * the same either way (a plain glyph, like the composer's other icons); the glyph and the placeholder say which. */
 function TypeTargetButton({ target, onToggle }: { target: TypeTarget; onToggle: () => void }) {
   const toMac = target === 'mac'
   return (
@@ -130,7 +133,8 @@ function TypeTargetButton({ target, onToggle }: { target: TypeTarget; onToggle: 
       aria-label={toMac ? 'Yazı Mac’e gidiyor; ajana yazmak için dokun' : 'Yazı ajana gidiyor; Mac’e yazmak için dokun'}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onToggle}
-      className={`type-target flex size-10 shrink-0 items-center justify-center rounded-full ${toMac ? '' : 'is-agent'}`}
+      data-target={target}
+      className="type-target flex size-10 shrink-0 items-center justify-center rounded-full"
     >
       <HugeiconsIcon icon={toMac ? LaptopIcon : AiMagicIcon} className="size-5" strokeWidth={1.8} />
     </button>
@@ -374,6 +378,8 @@ export function MobileApp() {
 
   const light = theme === 'light'
   const zoomed = zoomScale > 1.05
+  // A zoomed view needs the whole height, and an open keyboard leaves no room.
+  const showActivity = !zoomed && !air.keyboardOpen
 
   // The keyboard opening shrinks the live view but not its scroll offset, so a zoomed view lost the input
   // just tapped (it sat below the new bottom edge). Whenever the view changes size while zoomed, scroll
@@ -639,6 +645,15 @@ export function MobileApp() {
   const zoomIcon = zoomed ? ZoomOutAreaIcon : ZoomInAreaIcon
   const zoomLabel = zoomed ? 'Ekrana sığdır' : 'Yakınlaştır'
 
+  const modeLabel: Record<RunMode, string> = { dry: 'Prova', live: 'Onaylı', yolo: 'Onaysız' }
+  const statusLine = (
+    <div className="status-line flex min-w-0 items-center gap-2">
+      <span className={`status-dot ${air.connected ? 'is-on' : 'is-off'}`} aria-hidden="true" />
+      <span className="min-w-0 truncate text-[15px] font-semibold">{air.hello.hostname || 'Mac'}</span>
+      <span className={`status-mode shrink-0 ${activeMode === 'yolo' ? 'is-yolo' : ''}`}>{modeLabel[activeMode]}</span>
+    </div>
+  )
+
   const topControls = (
     <>
       <IconButton icon={themeIcon} label={themeLabel} onClick={toggleTheme} badge={false} tint={BUTTON_TINT[theme]} />
@@ -669,9 +684,9 @@ export function MobileApp() {
 
   // One strip of glass holds the chips: a glass per chip would be 47 of them, all drawn on the phone.
   const directKeys = directMode && (
-    <div data-glass-host="" className="key-strip mb-2 w-full max-w-[540px] rounded-full p-1">
+    <div data-glass-host="" className="key-strip mb-2 w-full max-w-[540px] rounded-[18px] p-1">
       <BarGlass />
-      <div data-touch-controls="" className="key-bar flex gap-1 overflow-x-auto rounded-full">
+      <div data-touch-controls="" className="key-bar flex gap-1 overflow-x-auto rounded-[14px]">
       {MODIFIERS.map(({ mod, label }) => (
         <button
           key={mod}
@@ -864,7 +879,7 @@ export function MobileApp() {
                 <form
                   data-glass-host=""
                   onSubmit={handleSubmit}
-                  className={`composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1 rounded-full pr-1.5 ${directMode ? 'pl-1' : 'pl-5'}`}
+                  className={`composer absolute right-3 bottom-2 left-3 z-30 flex h-12 items-center gap-1 rounded-[20px] pr-1.5 ${directMode ? 'pl-1' : 'pl-5'}`}
                 >
                   <BarGlass />
                   {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}
@@ -890,13 +905,28 @@ export function MobileApp() {
         ) : (
           <>
             {!air.keyboardOpen && (
-              <header className="relative z-20 flex shrink-0 items-center justify-end gap-2 px-3 pt-[calc(env(safe-area-inset-top)+12px)] pb-1">
-                {topControls}
+              <header className="relative z-20 flex shrink-0 items-center justify-between gap-3 px-4 pt-[calc(env(safe-area-inset-top)+12px)] pb-1">
+                {statusLine}
+                <div className="flex shrink-0 items-center gap-2">{topControls}</div>
               </header>
             )}
 
-            <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center px-2 py-1.5">
+            <main
+              className={`relative z-10 flex min-h-0 flex-1 flex-col items-center px-2 py-1.5 ${
+                showActivity ? 'justify-start gap-4' : 'justify-center'
+              }`}
+            >
               {canvasViewport}
+              {showActivity && (
+                <ActivityPanel
+                  control={control}
+                  run={air.run}
+                  runActive={air.runActive}
+                  status={air.statusMessage}
+                  reply={air.reply}
+                  steps={runSteps(air.steps, air.run)}
+                />
+              )}
             </main>
 
             <footer className="relative z-20 flex shrink-0 flex-col items-center px-3 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
@@ -907,7 +937,7 @@ export function MobileApp() {
                   <form
                     data-glass-host=""
                     onSubmit={handleSubmit}
-                    className={`composer flex h-14 w-full items-center gap-1 rounded-full pr-2 ${directMode ? 'pl-2' : 'pl-5'}`}
+                    className={`composer flex h-14 w-full items-center gap-1 rounded-[22px] pr-2 ${directMode ? 'pl-2' : 'pl-5'}`}
                   >
                     <BarGlass />
                     {directMode && <TypeTargetButton target={typeTarget} onToggle={toggleTypeTarget} />}

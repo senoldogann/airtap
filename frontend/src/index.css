@@ -136,7 +136,8 @@ body,
   inset: 0;
   overflow: clip;
   color: var(--fg);
-  --accent: #0a84ff;
+  /* The agent's colour: its cursor on the Mac and on the phone (AgentCursorOverlay) is this orange. */
+  --accent: #ff7026;
   --danger: #ff453a;
 }
 
@@ -195,7 +196,8 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   --line: rgba(255, 255, 255, 0.1);
   --chip: rgba(255, 255, 255, 0.1);
   --raised: rgba(255, 255, 255, 0.2);
-  --shadow: 0 14px 36px rgba(52, 40, 28, 0.28);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  --muted: rgba(248, 248, 247, 0.62);
 }
 
 /* Frosted porcelain in light mode. */
@@ -209,7 +211,8 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   --line: rgba(29, 26, 23, 0.08);
   --chip: rgba(29, 26, 23, 0.07);
   --raised: rgba(255, 255, 255, 0.9);
-  --shadow: 0 14px 36px rgba(52, 40, 28, 0.16);
+  --shadow: 0 12px 32px rgba(16, 20, 28, 0.1);
+  --muted: rgba(32, 33, 36, 0.6);
 }
 
 .icon-button {
@@ -232,12 +235,12 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   transform: scale(0.94);
 }
 
-/* The Mac's screen lies on the backdrop like a photo on paper: a hairline and a soft warm shadow. */
+/* The Mac's screen: a black panel with a hairline edge and a short neutral shadow. */
 .stage {
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 14px;
+  border: 1px solid var(--line);
   background: #000;
-  box-shadow: 0 24px 60px rgba(52, 40, 28, 0.34), 0 2px 8px rgba(52, 40, 28, 0.18);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 
 /* The look before the glass draws, and without WebGL2: frosted CSS glass. */
@@ -307,7 +310,12 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   color: #fff;
 }
 
-.key-chip,
+.key-chip {
+  border-radius: 10px;
+  background: var(--chip);
+  color: var(--fg);
+}
+
 .sheet-button {
   border-radius: 999px;
   background: var(--chip);
@@ -318,16 +326,124 @@ html:has(.mobile-root), body:has(.mobile-root), #root:has(.mobile-root) { height
   scrollbar-width: none;
 }
 
-/* The composer's typing target in Mac-control modes: the Mac (plain) or the assistant (filled). */
+/* The composer's typing target in Mac-control modes: a plain glyph whichever way the text goes. */
 .type-target {
   color: var(--fg);
-  opacity: 0.7;
+  opacity: 0.72;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.type-target:active {
+  transform: scale(0.94);
 }
 
-.type-target.is-agent {
-  background: var(--fg);
-  color: var(--bg);
-  opacity: 1;
+/* The header: the Mac's name, whether it is connected, and the run mode. */
+.status-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 999px;
+}
+.status-dot.is-on { background: #30d158; }
+.status-dot.is-off { background: var(--danger); }
+.status-mode {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.status-mode.is-yolo { color: var(--accent); }
+
+/* Portrait, under the live view: what the agent is doing. Plain text on the page, no card. */
+.activity {
+  width: 100%;
+  max-width: 540px;
+  min-height: 0;
+  flex: 1 1 0;
+  overflow-y: auto;
+  padding: 0 10px 8px;
+  color: var(--fg);
+  user-select: text;
+  -webkit-user-select: text;
+  scrollbar-width: none;
+}
+.activity::-webkit-scrollbar { display: none; }
+.activity-hint {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.activity-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.activity-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.activity-dot.is-running {
+  background: var(--accent);
+  animation: activity-pulse 1.2s ease-in-out infinite;
+}
+@keyframes activity-pulse { 50% { opacity: 0.35; } }
+.activity-status {
+  margin: 0;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.activity-reply {
+  margin: 8px 0 0 20px;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.activity-steps {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.activity-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+  line-height: 1.3;
+}
+.activity-step-mark {
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.activity-step.is-running .activity-step-mark { background: var(--accent); }
+.activity-step.is-done .activity-step-mark { background: #30d158; }
+.activity-step.is-failed .activity-step-mark { background: var(--danger); }
+.activity-step.is-waiting .activity-step-text { color: var(--muted); }
+.activity-step-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.activity-step-ms {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-dot.is-running { animation: none; }
 }
 
 /* Sticky modifiers: armed for the next key, or locked (underlined) until tapped again. */

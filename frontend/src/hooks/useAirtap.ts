@@ -60,6 +60,8 @@ export interface StepItem {
   status: 'pending' | 'running' | 'done' | 'paused' | 'failed' | 'aborted' | 'skipped'
   detail: string
   ms: number
+  /** Which run the step belongs to: `run` of the hook's result at the time it arrived. */
+  run: number
 }
 
 export interface ApprovalItem {
@@ -137,6 +139,11 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
   const [streamStatus, setStreamStatus] = useState<'connecting' | 'live' | 'interrupted' | 'replaced' | 'unauthorized'>('connecting')
   const [streamCodec, setStreamCodec] = useState<StreamCodec>('jpeg')
   const [steps, setSteps] = useState<StepItem[]>([])
+  // Runs are numbered from 1 as the server accepts them; 0 means none yet on this page.
+  const [run, setRun] = useState(0)
+  const runRef = useRef(0)
+  // The assistant's last spoken answer in the current run; the result line replaces the status, not this.
+  const [reply, setReply] = useState('')
   const [profile, setProfile] = useState<ProfileState>({ text: null, maxChars: 4000, error: null })
   const [pinnedTouch, setPinnedTouch] = useState<TouchTarget | null>(null)
   // Where the Mac's pointer was when the phone last asked (trackpad mode starts from it).
@@ -338,10 +345,10 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
       const idx = prev.findIndex((s) => s.id === id)
       if (idx >= 0) {
         const next = [...prev]
-        next[idx] = { id, status: safeStatus, detail: detail || next[idx].detail, ms: ms || next[idx].ms }
+        next[idx] = { ...next[idx], status: safeStatus, detail: detail || next[idx].detail, ms: ms || next[idx].ms }
         return next
       }
-      return [{ id, status: safeStatus, detail, ms }, ...prev].slice(0, 60)
+      return [{ id, status: safeStatus, detail, ms, run: runRef.current }, ...prev].slice(0, 60)
     })
   }, [])
 
@@ -514,6 +521,9 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
             setTotalCost((c) => c + (p.cost_usd as number))
           }
         } else if (msg.type === 'run_accepted') {
+          runRef.current += 1
+          setRun(runRef.current)
+          setReply('')
           setRunActive(true)
           showRibbon(String(p.goal || 'Planlanıyor...').slice(0, 56), true)
         } else if (msg.type === 'plan_started') {
@@ -545,6 +555,7 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
           const hasServerAudio = typeof p.audio_b64 === 'string' && p.audio_b64.length > 0
           if (hasServerAudio) playPcm24k(p.audio_b64 as string)
           if (typeof p.text === 'string' && p.text) {
+            setReply(p.text)
             showRibbon(p.text, false)
             if (options.mode === 'mobile' && !hasServerAudio) {
               speakOnDevice(p.text, ttsEnabledRef.current)
@@ -1033,6 +1044,8 @@ export function useAirtap(options: { mode: 'desktop' | 'mobile'; enableStream: b
     streamStatus,
     hasFrame,
     steps,
+    run,
+    reply,
     pinnedTouch,
     approval,
     approvalRemain,
