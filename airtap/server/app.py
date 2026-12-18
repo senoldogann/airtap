@@ -805,14 +805,6 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
             raise HTTPException(status_code=404, detail="Backdrop not found")
         return FileResponse(str(img), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
-    @app.get("/backdrop-waves.jpg")
-    async def phone_backdrop() -> Response:
-        """The phone's wallpaper: a local file (git-ignored), so a checkout without it shows index.css's colours."""
-        img = UI_DIST_DIR / "backdrop-waves.jpg"
-        if not img.is_file():
-            raise HTTPException(status_code=404, detail="Backdrop not found")
-        return FileResponse(str(img), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
-
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
         resp = await call_next(request)
@@ -845,8 +837,8 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                 "name": "Airtap",
                 "short_name": "Airtap",
                 "display": "standalone",
-                "background_color": "#aa9d91",
-                "theme_color": "#aa9d91",
+                "background_color": "#202124",
+                "theme_color": "#202124",
                 "start_url": f"/m?token={quote(runtime.config.pair_token)}" if valid else "/m",
                 "scope": "/",
             },

@@ -124,9 +124,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   going on the phone (`lib/motion.ts`), and the key bar's sticky ⌃⌥⇧⌘ prefix the next key or typed
   character (`lib/modifiers.ts`). E2E tests drive multi-touch with synthetic PointerEvents and stub
   `setPointerCapture`, which throws for pointers the browser did not create.
-- The phone's backdrop (`frontend/public/backdrop-waves.jpg`) is a user-supplied photo kept out of git; `index.css`
-  draws its colours beneath it, and its bottom colour `#aa9d91` is the Home Screen strip's. The themes differ only in
-  `--glass-tint`, which colours every clear glass.
+- The phone uses a charcoal or near-white surface, not a wallpaper image. The theme button sweeps the
+  previous surface away below the live stage; reduced motion swaps directly. Microphone feedback uses
+  measured PCM intensity or a brief mark on a browser partial transcript, not simulated audio.
 - The phone's controls are liquid glass (`frontend/src/components/liquid-glass`, WebGL2): clear glass pictures
   the page from the body down and leaves out fixed boxes' own backgrounds, so the phone's backdrop is painted
   on `#root`. Each glass draws on its own canvas: e2e tests find the live view as `.stage canvas`, its only canvas. Many small

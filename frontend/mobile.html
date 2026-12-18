@@ -5,13 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#aa9d91" />
-  <!-- The page's colour from the first paint: iOS takes the colour of a Home Screen app's bottom strip from it
-       when the app starts (index.css explains). -->
-  <style>html, body { background: #aa9d91; }</style>
+  <meta name="theme-color" content="#202124" />
+  <!-- Match Safari chrome from the first paint, even before the React bundle loads. -->
+  <style>html, body { background: #202124; } html.phone-light-start body, html.phone-light-start #root { background: #fafaf9; }</style>
   <link rel="manifest" href="/manifest.webmanifest?token=__AIRTAP_TOKEN__" />
   <title>Airtap</title>
   <script>
+    try {
+      if (localStorage.getItem('airtap_mobile_theme_v2') === 'light') {
+        document.documentElement.style.backgroundColor = '#fafaf9';
+        document.documentElement.style.colorScheme = 'light';
+        document.querySelector('meta[name="theme-color"]').content = '#fafaf9';
+        document.documentElement.classList.add('phone-light-start');
+      }
+    } catch { /* Use the default charcoal surface in private storage contexts. */ }
     window.__AIRTAP_TOKEN__ = "__AIRTAP_TOKEN__";
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.getRegistrations().then(function(rs) {

@@ -110,3 +110,26 @@ The Live conversation model did more than transcription. These capabilities are 
 None of them served the priority order, and the planner already sees the screen. Removing the
 bridge also closes a privacy gap: it sent 1 fps screen frames to Gemini without the secure-field
 check that every other screenshot path has.
+
+### Phone web client follow-up (2026-12-18)
+
+The built phone UI is press-and-hold, not tap-to-toggle. It waits for the current Mac
+connection's hello before choosing PCM or browser speech recognition. Releasing during
+permission or capture startup discards that press; if permission is granted later, its
+tracks stop without opening an utterance. Nothing retries by silently starting a different
+recognition service after a permission refusal.
+
+The PCM worklet drains already captured packets, including its partial final block, before
+the client sends `audio_end`. A 251 ms synthetic vector at 16 kHz used to deliver only
+240 ms (below the server minimum); it now delivers 251 ms. This measures sample delivery,
+not real-device/network latency. If an open PCM hold is interrupted rather than released,
+the client closes **that control socket** so the Mac's existing disconnect handler discards
+the incomplete utterance; the screen stream is separate and control reconnects normally.
+No new wire messages, provider credentials or server time limits are introduced.
+
+In the browser-recognition path a final word is not permission to send: only normal release
+can submit, once, and only finalized text. `stop()` allows a last result; `abort()` discards a
+cancelled hold ([Web Speech API](https://webaudio.github.io/web-speech-api/)). Safari remote
+capture requires a secure origin and user permission ([WebKit](https://webkit.org/blog/7763/a-closer-look-into-webrtc/)).
+First-time permission, actual iPhone microphone hardware, browser recognition availability and
+spoken playback must still be checked on the target device.
