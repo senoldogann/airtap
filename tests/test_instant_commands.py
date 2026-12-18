@@ -411,6 +411,45 @@ def test_close_phrases_without_a_known_app_go_to_the_planner(phrase: str) -> Non
     assert _try_local_instant_plan(phrase, _apps_snap(["Finder", "Google Chrome"]), None, None) is None
 
 
+_WINDOW_APPS = ["Finder", "T3 Code (Nightly)", "Google Chrome", "Slack"]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "app", "keys"),
+    [
+        # live use, 2026-12-18: these two took the planner 4.3 s and 3.4 s
+        ("T3 code penceresini aşşağı al", "T3 Code (Nightly)", ["cmd", "m"]),
+        ("T3 code pencersini yukarı al", "T3 Code (Nightly)", None),
+        ("Chrome'u küçült", "Google Chrome", ["cmd", "m"]),
+        ("slack penceresini öne getir", "Slack", None),
+        ("Slack'i gizle", "Slack", ["cmd", "h"]),
+        ("minimize chrome", "Google Chrome", ["cmd", "m"]),
+        ("bring slack to front", "Slack", None),
+    ],
+)
+def test_window_commands_by_app_name_are_instant(phrase: str, app: str, keys: list[str] | None) -> None:
+    plan = _try_local_instant_plan(phrase, _apps_snap(_WINDOW_APPS), None, None)
+    assert plan is not None and plan.lane == "instant_1click", phrase
+    expected = [("focus_app", app, None)] + ([("hotkey", app, keys)] if keys else [])
+    assert [(s.op, s.app, s.keys) for s in plan.steps] == expected
+
+
+def test_minimizing_this_window_needs_no_app_name() -> None:
+    plan = _try_local_instant_plan("bu pencereyi küçült", _apps_snap(_WINDOW_APPS), None, None)
+    assert plan is not None and [(s.op, s.keys) for s in plan.steps] == [("hotkey", ["cmd", "m"])]
+
+
+def test_minimizing_an_app_that_is_not_running_only_says_so() -> None:
+    snap = _apps_snap(["Finder"]).model_copy(update={"installed_apps": ["Notes"]})
+    plan = _try_local_instant_plan("Notes penceresini küçült", snap, None, None)
+    assert plan is not None and [s.op for s in plan.steps] == ["say", "done"]
+
+
+@pytest.mark.parametrize("phrase", ["dosyayı küçült", "fotoğrafı küçült ve kaydet", "pencereyi yukarı al"])
+def test_window_phrases_without_a_known_app_go_to_the_planner(phrase: str) -> None:
+    assert _try_local_instant_plan(phrase, _apps_snap(_WINDOW_APPS), None, None) is None
+
+
 @pytest.mark.parametrize(("phrase", "app"), [("Safari aç", "Safari"), ("cheome aç", "Google Chrome")])
 def test_opening_an_app_tolerates_its_name_ending_and_a_typo(phrase: str, app: str) -> None:
     # "Safari aç" used to be read as "safar" + the suffix "i" and went to the planner.
