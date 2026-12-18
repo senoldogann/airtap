@@ -16,6 +16,7 @@ import contextlib
 import logging
 from collections import deque
 from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -45,19 +46,23 @@ class PacketSource(Protocol):
 MIN_BITRATE = 1_000_000
 """The lowest bitrate a client that keeps falling behind is lowered to: small text stays readable."""
 CLEAN_RUN_S = 60.0
-"""A stream that ran this long without falling behind earns its bitrate back, one doubling at a time."""
+"""A stream that ran this long without falling behind may earn a doubling, if it used its bitrate."""
+NEAR_CAP = 0.8
+"""A clean stream whose busiest second reached this share of its bitrate was held back by the cap."""
 
 
-def bitrate_after_run(current: int, ceiling: int, close_code: int | None, run_s: float) -> int:
+def bitrate_after_run(current: int, ceiling: int, close_code: int | None, run_s: float, peak_bps: float) -> int:
     """The bitrate for the client's next stream, from how its last one ended.
 
     A phone on a slow link (cellular, the Mac's home upload) owes more than a second of frames during
     motion and is closed with `CLOSE_BEHIND`; at the same bitrate it falls behind again on reconnect
-    (real use away from home, 2026-12-17). Halving after each such close and doubling back after a
-    clean minute keeps the picture live on the link it has."""
+    (real use away from home, 2026-12-17), so each such close halves it. A clean minute doubles it only
+    when the stream pressed against its cap (``peak_bps``, the busiest second of delta frames): on
+    2026-12-18 a 60 fps stream ran 110 s clean at 1.25 Mbit/s using 0.24 on average, was doubled anyway,
+    and fell behind again within seconds, so the phone kept reconnecting."""
     if close_code == CLOSE_BEHIND:
         return max(MIN_BITRATE, current // 2)
-    if run_s >= CLEAN_RUN_S:
+    if run_s >= CLEAN_RUN_S and peak_bps >= NEAR_CAP * current:
         return min(ceiling, current * 2)
     return current
 
@@ -69,6 +74,59 @@ START_GRACE_S = 4.0
 
 A count of 24 frames (0.8 s at 30 fps) closed streams 1.9-6.1 s after they started, at 5 down to 1 Mbit/s,
 each close costing a new capture process, a frozen picture and half the bitrate (server.log, 2026-12-17)."""
+
+
+@dataclass(frozen=True)
+class SentFrame:
+    """One access unit as it went to the client."""
+
+    at_s: float
+    size: int
+    key: bool
+
+
+@dataclass(frozen=True)
+class StreamSummary:
+    """How one client's stream went, for the server log and the next stream's bitrate."""
+
+    run_s: float
+    sent: int
+    acked: int
+    keyframes: int
+    mbit_per_s: float
+    peak_mbit_per_s: float
+    busiest_second_fps: int
+    ack_p50_ms: float
+    ack_p95_ms: float
+
+
+def _percentile(sorted_ms: list[float], q: float) -> float:
+    return sorted_ms[min(len(sorted_ms) - 1, int(q * len(sorted_ms)))] if sorted_ms else 0.0
+
+
+def summarize_stream(run_s: float, frames: list[SentFrame], ack_ms: list[float]) -> StreamSummary:
+    """The summary of one stream; pure. The busiest second counts frames as they went out (acks come in bursts
+    after a stall, so they would overstate the rate); the peak bitrate leaves keyframes out, since the opening
+    one alone (~130 kB) fills a second at a low bitrate. ``ack_ms`` is how long each frame took from send to
+    ack: network both ways plus the phone's decode."""
+    counts: dict[int, int] = {}
+    delta_bytes: dict[int, int] = {}
+    for f in frames:
+        counts[int(f.at_s)] = counts.get(int(f.at_s), 0) + 1
+        if not f.key:
+            delta_bytes[int(f.at_s)] = delta_bytes.get(int(f.at_s), 0) + f.size
+    ordered = sorted(ack_ms)
+    return StreamSummary(
+        run_s=round(run_s, 1),
+        sent=len(frames),
+        acked=len(ack_ms),
+        keyframes=sum(1 for f in frames if f.key),
+        mbit_per_s=round(sum(f.size for f in frames) * 8 / max(run_s, 1e-6) / 1e6, 2),
+        peak_mbit_per_s=round(max(delta_bytes.values(), default=0) * 8 / 1e6, 2),
+        busiest_second_fps=max(counts.values(), default=0),
+        ack_p50_ms=round(_percentile(ordered, 0.5), 1),
+        ack_p95_ms=round(_percentile(ordered, 0.95), 1),
+    )
 
 
 def ws_message(packet: H264Packet) -> bytes:
@@ -96,9 +154,22 @@ class H264Client:
         self._on_cache_jpeg = on_cache_jpeg
         self._sent_at: deque[float] = deque()
         self._acked_any = False
+        self._frames: list[SentFrame] = []
+        self._ack_ms: list[float] = []
+        self.summary: StreamSummary | None = None
+        """Set when `run` returns."""
 
     async def run(self) -> int | None:
         """Serve until the client leaves (None) or must be closed (the close code to send)."""
+        started = asyncio.get_running_loop().time()
+        try:
+            code = await self._serve()
+        finally:
+            self.summary = summarize_stream(asyncio.get_running_loop().time() - started, self._frames, self._ack_ms)
+        logger.info("H.264 stream summary", extra={**asdict(self.summary), "close_code": code})
+        return code
+
+    async def _serve(self) -> int | None:
         await self._source.start()
         pump = asyncio.create_task(self._pump())
         receive = asyncio.create_task(self._receive())
@@ -135,8 +206,10 @@ class H264Client:
                 )
                 return CLOSE_BEHIND
             self._sent_at.append(now)
+            message = ws_message(packet)
+            self._frames.append(SentFrame(at_s=now, size=len(message), key=packet.kind is H264PacketKind.KEY))
             try:
-                await asyncio.wait_for(self._ws.send_bytes(ws_message(packet)), timeout=SEND_TIMEOUT_S)
+                await asyncio.wait_for(self._ws.send_bytes(message), timeout=SEND_TIMEOUT_S)
             except TimeoutError:
                 logger.warning("H.264 send timed out", extra={"timeout_s": SEND_TIMEOUT_S})
                 return CLOSE_BEHIND
@@ -150,7 +223,7 @@ class H264Client:
                 if msg == "ping":
                     await self._ws.send_text("pong")
                 elif msg == "ack" and self._sent_at:
-                    self._sent_at.popleft()
+                    self._ack_ms.append((asyncio.get_running_loop().time() - self._sent_at.popleft()) * 1000)
                     self._acked_any = True
         except WebSocketDisconnect:
             return

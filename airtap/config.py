@@ -113,6 +113,13 @@ class AirtapConfig(BaseModel):
     stream_quality: int = 72
     # H.264 live view (decision 0002): a still screen costs almost nothing, so this caps motion only.
     stream_h264_bitrate: int = 5_000_000
+    # Where a stream starts; it doubles toward the cap only when a clean minute pressed against it. Measured on
+    # the phone away from home, 2026-12-18 at 60 fps: 5 and 2.5 Mbit/s fell behind within 6 s, 1.25 ran 110 s
+    # clean (ack p95 153 ms).
+    stream_h264_start_bitrate: int = 1_250_000
+    # The H.264 view's frame cap (the daemon allows 60). ScreenCaptureKit sends a frame only when the screen
+    # changes, so a still screen costs nothing at any cap; a 60 Hz panel (MacBook Air) never gives more than 60.
+    stream_h264_fps: int = 60
     # The phone zooms its H.264 view (fit to height in portrait), so it gets real pixels, not points: a 15" Air's
     # 2560 px panel. Measured 2026-12-17: +24 % edge energy at the phone's scale vs 1710, same keyframe size.
     stream_h264_max_width: int = 2560
