@@ -250,7 +250,7 @@ class AirtapRuntime:
 
     async def start_background_watchers(self) -> None:
         if not self.config.demo_mode and has_native_binary() and self._esc_watcher is None:
-            self._esc_watcher = GlobalEscWatcher(on_kill=self.trigger_stop)
+            self._esc_watcher = GlobalEscWatcher(on_kill=self.trigger_stop, on_armed=self._esc_armed_changed)
             await self._esc_watcher.start()
 
     async def shutdown(self) -> None:
@@ -393,6 +393,24 @@ class AirtapRuntime:
         """Let go of a mouse button the phone pressed and never released (see DirectInput.release_open_press)."""
         if self.direct_input is not None and self.direct_input.release_open_press():
             logger.info("released a held direct-control button")
+
+    def _esc_armed_changed(self, armed: bool) -> None:
+        """Tell every phone at once when the double-Esc kill switch comes or goes (hello carries `esc_armed`)."""
+        log = logger.info if armed else logger.warning
+        log("double-Esc kill switch armed" if armed else "double-Esc kill switch disarmed")
+        self._spawn_bg(self.broadcast("hello", self.hello_payload()))
+
+    def set_run_mode(self, dry_run: bool, yolo: bool) -> None:
+        """Switch dry run / YOLO. Going from live to dry run stops the running goal: its plan froze "live" when it
+        started, so it would keep posting input while the phone shows dry run."""
+        was_live = not self.executor.dry_run
+        self.config.dry_run = dry_run
+        self.executor.dry_run = dry_run or self.inspector.demo_mode
+        eff_yolo = yolo and (not self.executor.dry_run) and (not self.inspector.demo_mode)
+        self.config.yolo_mode = eff_yolo
+        self.executor.yolo_mode = eff_yolo
+        if was_live and self.executor.dry_run:
+            self.trigger_stop()
 
     def trigger_stop(self) -> None:
         self.release_direct_press()
@@ -668,13 +686,14 @@ class AirtapRuntime:
             lambda jpeg: self.screen.update_latest_frame(jpeg, "image/jpeg"),
         )
         started = time.monotonic()
-        close_code: int | None = None
         try:
             close_code = await client.run()
-            return close_code
         finally:
-            if self._h264_ws is ws:
+            # A stream another phone replaced says nothing about the new one's link: it leaves the bitrate alone.
+            replaced = self._h264_ws is not ws
+            if not replaced:
                 self._h264_ws = None
+        if not replaced:
             run_s = time.monotonic() - started
             peak_bps = client.summary.peak_mbit_per_s * 1e6 if client.summary is not None else 0.0
             self._h264_bitrate = bitrate_after_run(bitrate, self.config.stream_h264_bitrate, close_code, run_s, peak_bps)
@@ -683,6 +702,7 @@ class AirtapRuntime:
                     "H.264 bitrate changed",
                     extra={"from_bps": bitrate, "to_bps": self._h264_bitrate, "close_code": close_code, "run_s": round(run_s, 1)},
                 )
+        return close_code
 
     def ensure_stream_running(self) -> None:
         if self._stream_task is None or self._stream_task.done():
@@ -976,13 +996,7 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                                 ).model_dump_json()
                             )
                         else:
-                            runtime.config.dry_run = want_dry
-                            if want_dry:
-                                runtime.release_direct_press()
-                            runtime.executor.dry_run = want_dry or runtime.inspector.demo_mode
-                            eff_yolo = want_yolo and (not runtime.executor.dry_run) and (not runtime.inspector.demo_mode)
-                            runtime.config.yolo_mode = eff_yolo
-                            runtime.executor.yolo_mode = eff_yolo
+                            runtime.set_run_mode(want_dry, want_yolo)
                     if "fps" in payload:
                         with contextlib.suppress(TypeError, ValueError):
                             runtime.config.stream_fps = max(1, min(int(payload["fps"]), 24))
@@ -1075,10 +1089,10 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
                     if key_name:
                         from airtap.models import MacroStep
 
-                        step = MacroStep(op="key", name=key_name, risk=0)
-                        run_dry = runtime.executor.dry_run or runtime.inspector.demo_mode
+                        key_step = MacroStep(op="key", name=key_name, risk=0)
+                        key_dry = runtime.executor.dry_run or runtime.inspector.demo_mode
 
-                        async def _do_key(s: MacroStep = step, dry: bool = run_dry) -> None:
+                        async def _do_key(s: MacroStep = key_step, dry: bool = key_dry) -> None:
                             await runtime.executor._run_single_step(s, None, asyncio.Event(), run_dry=dry)
 
                         runtime._spawn_bg(_do_key())
