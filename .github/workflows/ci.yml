@@ -65,6 +65,9 @@ jobs:
         working-directory: frontend
         run: npm exec --yes --package=pnpm@10.32.0 -- pnpm exec tsc -b --noEmit
 
+      - name: Agent cursor motion
+        run: node --test frontend/tests/agentCursor.test.mjs
+
       - name: Build phone and desktop UI
         working-directory: frontend
         run: npm exec --yes --package=pnpm@10.32.0 -- pnpm build

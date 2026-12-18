@@ -99,68 +99,53 @@ struct AgentCursorMotion: Equatable {
 struct AgentCursorOverlay: View {
     let motion: AgentCursorMotion
     let size: CGSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settledStart: Date?
 
-    private static let accent = Color(red: 1.0, green: 0.42, blue: 0.10)
-    private static let rippleDuration = 0.46
+    private static let accent = Color(red: 1, green: 0.439, blue: 0.149)
+    private static let pulseDuration = 0.36
+
+    init(motion: AgentCursorMotion, size: CGSize) {
+        self.motion = motion
+        self.size = size
+    }
+
+    private var animationEnd: Date { motion.end.addingTimeInterval(motion.hasRipple ? Self.pulseDuration : 0) }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || settledStart == motion.start)) { timeline in
             Canvas { context, _ in
-                draw(in: &context, now: timeline.date)
+                draw(in: context, now: settledStart == motion.start ? animationEnd : timeline.date)
             }
+        }
+        .task(id: motion.start) {
+            do { try await Task.sleep(for: .seconds(max(0, animationEnd.timeIntervalSinceNow))) } catch { return }
+            settledStart = motion.start
         }
         .frame(width: size.width, height: size.height)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
-    private func draw(in context: inout GraphicsContext, now: Date) {
-        let n = motion.position(at: now)
-        let p = CGPoint(x: n.x * size.width, y: n.y * size.height)
-
-        if motion.hasRipple {
-            let starts = motion.kind == "double_click" ? [0.0, 0.1] : [0.0]
-            for offset in starts {
-                let age = now.timeIntervalSince(motion.flightEnd) - offset
-                guard age >= 0, age < Self.rippleDuration else { continue }
-                let u = age / Self.rippleDuration
-                let r = 4 + 18 * (1 - pow(1 - u, 3))
-                let center = CGPoint(x: motion.to.x * size.width, y: motion.to.y * size.height)
-                let color = motion.kind == "right_click" ? Color.white : Self.accent
-                context.stroke(
-                    Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
-                    with: .color(color.opacity(0.9 * (1 - u))),
-                    lineWidth: 2 * (1 - u) + 0.5
-                )
-            }
+    private func draw(in context: GraphicsContext, now: Date) {
+        let normalized = motion.position(at: reduceMotion ? motion.end : now)
+        let point = CGPoint(x: normalized.x * size.width, y: normalized.y * size.height)
+        let age = now.timeIntervalSince(motion.flightEnd)
+        if !reduceMotion, motion.hasRipple, age >= 0, age < Self.pulseDuration {
+            let progress = age / Self.pulseDuration
+            let radius = 6 + 20 * progress
+            let rect = CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius)
+            context.stroke(Path(ellipseIn: rect), with: .color(Self.accent.opacity(0.85 * (1 - progress))), lineWidth: 2)
         }
 
+        // Match the HUD and keep the tip on the event's exact pixel.
         var pointer = context
-        pointer.translateBy(x: p.x, y: p.y)
-        pointer.scaleBy(x: 0.8, y: 0.8)
-        var dart = Path()
-        dart.move(to: .zero)
-        dart.addLine(to: CGPoint(x: 4.0, y: 21.0))
-        dart.addQuadCurve(to: CGPoint(x: 9.6, y: 9.6), control: CGPoint(x: 7.0, y: 13.0))
-        dart.addQuadCurve(to: CGPoint(x: 21.0, y: 4.0), control: CGPoint(x: 13.0, y: 7.0))
-        dart.closeSubpath()
-        var shadowed = pointer
-        shadowed.addFilter(.shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1.5))
-        shadowed.fill(dart, with: .color(Self.accent))
-        pointer.stroke(dart, with: .color(.white), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
-
-        guard !motion.label.isEmpty, now.timeIntervalSince(motion.start) < 2.4 else { return }
-        let resolved = context.resolve(
-            Text(motion.label).font(.system(size: 10.5, weight: .semibold)).foregroundColor(.white)
-        )
-        let textSize = resolved.measure(in: CGSize(width: 180, height: 30))
-        let boxW = textSize.width + 12
-        let boxH = textSize.height + 6
-        // Keep the label inside the stream image.
-        let bx = min(max(p.x + 16, 2), max(2, size.width - boxW - 2))
-        let by = min(max(p.y + 16, 2), max(2, size.height - boxH - 2))
-        let box = CGRect(x: bx, y: by, width: boxW, height: boxH)
-        context.fill(Path(roundedRect: box, cornerRadius: 6), with: .color(Color(white: 0.08).opacity(0.84)))
-        context.stroke(Path(roundedRect: box, cornerRadius: 6), with: .color(Self.accent.opacity(0.7)), lineWidth: 0.8)
-        context.draw(resolved, at: CGPoint(x: box.midX, y: box.midY), anchor: .center)
+        pointer.translateBy(x: point.x, y: point.y)
+        var arrow = Path()
+        arrow.addLines([CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 25), CGPoint(x: 11, y: 17), CGPoint(x: 23, y: 12)])
+        arrow.closeSubpath()
+        pointer.stroke(arrow, with: .color(Color(white: 0.08)), style: StrokeStyle(lineWidth: 4, lineJoin: .round))
+        pointer.fill(arrow, with: .color(Self.accent))
+        pointer.stroke(arrow, with: .color(.white), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
     }
 }

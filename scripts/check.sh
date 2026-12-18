@@ -67,6 +67,7 @@ gate "pytest (h264, no capture)" h264_without_capture
 gate "frontend typecheck" pnpm -s -C frontend exec tsc -b --noEmit
 
 if frontend_changed; then
+  gate "cursor motion" node --test frontend/tests/agentCursor.test.mjs
   gate "frontend build" pnpm -s -C frontend build
   gate "phone e2e (WebKit)" webkit_e2e
 else
