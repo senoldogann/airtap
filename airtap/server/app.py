@@ -535,13 +535,17 @@ class AirtapRuntime:
             )
             return
         await self.broadcast("user_heard", {"text": text, "final": True})
-        if is_voice_cancel_phrase(text) and not self._pending_approvals:
+        await self.handle_heard_text(text, utterance.owner)
+
+    async def handle_heard_text(self, text: str, owner: WebSocket) -> None:
+        """A finished utterance: a cancel phrase stops the run (and denies a waiting approval), anything else is a goal."""
+        if is_voice_cancel_phrase(text):
             self.trigger_stop()
             await self.broadcast("assistant_say", {"text": "Durduruldu.", "audio_b64": None})
             return
         self._overlay_note = f"Running: {text[:72]}"
-        if not self.launch_command(text, self._get_fresh_touch(utterance.owner)):
-            await self.tell(utterance.owner, "assistant_say", {"text": _BUSY_TEXT, "audio_b64": None})
+        if not self.launch_command(text, self._get_fresh_touch(owner)):
+            await self.tell(owner, "assistant_say", {"text": _BUSY_TEXT, "audio_b64": None})
 
     async def _broadcast_frame(self, frame_bytes: bytes, mime: str = "image/jpeg") -> None:
         self.screen.update_latest_frame(frame_bytes, mime)

@@ -33,3 +33,21 @@ async def test_stop_during_the_approval_broadcast_leaves_nothing_pending(tmp_pat
     await asyncio.gather(task, return_exceptions=True)
     assert runtime._pending_approvals == {}
     assert runtime._pending_approval_reqs == {}
+
+
+async def test_voice_stop_denies_a_waiting_approval(tmp_path: Path) -> None:
+    """ "Dur" while the approval sheet is up is exactly when STOP matters: the approval is denied at once."""
+    cfg = AirtapConfig.load(dry_run=True, demo_mode=True)
+    cfg.data_dir = tmp_path
+    runtime = AirtapRuntime(cfg, public_base_url="http://127.0.0.1:8942")
+    said: list[str] = []
+
+    async def record(event_type: str, payload: dict[str, Any]) -> None:
+        said.append(str(payload.get("text", "")))
+
+    runtime.broadcast = record  # type: ignore[method-assign]  # no phones in this test
+    waiting: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+    runtime._pending_approvals["apr"] = waiting
+    await runtime.handle_heard_text("dur", cast(WebSocket, object()))
+    assert waiting.done() and waiting.result() is False
+    assert said == ["Durduruldu."]

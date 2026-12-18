@@ -66,6 +66,7 @@ from airtap.os.browser import (
     set_front_url,
 )
 from airtap.os.host import host_processes
+from airtap.os.native_bridge import outcome_unknown
 from airtap.os.perception import AXInspector, _redact_value
 from airtap.os.safety import EDITABLE_ROLES, PASSIVE_OPS, evaluate_step_risk, is_safe_url, stops_host, yolo_guard
 
@@ -718,6 +719,8 @@ class SpeculativeExecutor:
                             expected_title=resolved_node.title,
                             expected_role=resolved_node.role,
                         )
+                        if outcome_unknown(res):
+                            return False, f"AXPress {resolved_node.id} got no answer; not clicked again: {res.get('error')}"
                         pressed_bg = bool(res.get("ok"))
                         if pressed_bg and resolved_node.role in _MENU_ROLES:
                             self._menu_opened_t = time.perf_counter()
@@ -755,6 +758,8 @@ class SpeculativeExecutor:
                     if res.get("ok"):
                         await self._restore_pointer(saved, (float(xi), float(yi)))
                         return True, f"{op} @({xi},{yi})"
+                    if outcome_unknown(res):
+                        return False, f"{op} @({xi},{yi}) got no answer; not clicked again: {res.get('error')}"
                     if op != "click_xy":
                         return False, f"{op} failed: {res.get('reason', 'daemon error')}"
                 elif op != "click_xy":
@@ -824,6 +829,8 @@ class SpeculativeExecutor:
                     res = await self.daemon.type_fast(txt, enter=step.enter)
                     if res.get("ok"):
                         return True, f'Typed "{txt[:42]}"' + (" + Enter" if step.enter else "")
+                    if outcome_unknown(res):
+                        return False, f"Typing got no answer; not typed again: {res.get('error')}"
                 ok = await asyncio.to_thread(self._inject_text_interruptible, txt, step.enter, abort_event)
                 if not ok:
                     return False, "Typing interrupted by STOP"
@@ -851,6 +858,8 @@ class SpeculativeExecutor:
                     res = await self.daemon.hotkey(keys)
                     if res.get("ok"):
                         return True, f"Hotkey {'+'.join(keys)}"
+                    if outcome_unknown(res):
+                        return False, f"Hotkey {'+'.join(keys)} got no answer; not pressed again: {res.get('error')}"
                 ok = await asyncio.to_thread(self._inject_key, keys[-1], keys[:-1])
                 if not ok:
                     return False, f"Unsupported keycode in hotkey: {keys[-1]}"
@@ -864,6 +873,8 @@ class SpeculativeExecutor:
                     res = await self.daemon.hotkey([k])
                     if res.get("ok"):
                         return True, f"Key {k}"
+                    if outcome_unknown(res):
+                        return False, f"Key {k} got no answer; not pressed again: {res.get('error')}"
                 ok = await asyncio.to_thread(self._inject_key, k, None)
                 if not ok:
                     return False, f"Unsupported keycode: {k}"

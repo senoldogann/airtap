@@ -109,6 +109,15 @@ class _RequestNotDelivered(ConnectionError):
     """The request could not be written to the daemon, so it certainly did not run."""
 
 
+OUTCOME_UNKNOWN = "outcome_unknown"
+"""Key set (True) on the reply of an input op that reached the daemon but got no answer: it may have run."""
+
+
+def outcome_unknown(res: dict[str, Any]) -> bool:
+    """Whether an input op may have run although it reports failure (so it must not be repeated another way)."""
+    return res.get(OUTCOME_UNKNOWN) is True
+
+
 class NativeDaemonClient:
     """Persistent newline-delimited JSON-RPC client for `airtap-mac serve`."""
 
@@ -204,7 +213,9 @@ class NativeDaemonClient:
                 except (TimeoutError, EOFError, BrokenPipeError, ConnectionResetError) as exc:
                     logger.warning("Native daemon RPC '%s' failed (attempt %d): %s", op, attempt + 1, exc)
                     await self._kill_proc()
-                    if attempt == 1 or op not in _IDEMPOTENT_OPS:
+                    if op not in _IDEMPOTENT_OPS:
+                        return {"ok": False, "error": str(exc), OUTCOME_UNKNOWN: True}
+                    if attempt == 1:
                         return {"ok": False, "error": str(exc)}
         return {"ok": False, "error": "unreachable"}
 

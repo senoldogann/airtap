@@ -20,6 +20,7 @@ from airtap.os.executor import ExecutionResult, SpeculativeExecutor
 from airtap.os.native_bridge import _ocr_dicts_to_nodes
 from airtap.os.perception import AXInspector, ScreenCapture
 from airtap.os.safety import evaluate_step_risk
+from airtap.os.secure_input import secure_input_enabled
 
 if TYPE_CHECKING:
     from airtap.os.native_bridge import NativeDaemonClient
@@ -926,6 +927,10 @@ async def _discard_plan_task(task: asyncio.Task[MacroPlan]) -> None:
         logger.warning("discarded speculative plan failed", extra={"error": str(exc)})
 
 
+def _has_secure_field(snap: DesktopSnapshot) -> bool:
+    return any(el.role == "AXSecureTextField" for el in snap.elements)
+
+
 async def _await_reflex_bounded(
     reflex_task: asyncio.Task[ReflexDecision],
     plan_task: asyncio.Task[MacroPlan],
@@ -1065,7 +1070,8 @@ class AgentOrchestrator:
         ocr_snap = await self._ocr_snapshot(snap)
         if frame_task is not None:
             await frame_task
-        ocr_snap.frame_webp_b64, ocr_snap.frame_mime = framed.frame_webp_b64, framed.frame_mime
+        if not _has_secure_field(ocr_snap):  # a password field the fresher snapshot shows keeps the frame home
+            ocr_snap.frame_webp_b64, ocr_snap.frame_mime = framed.frame_webp_b64, framed.frame_mime
         return ocr_snap
 
     async def _ocr_snapshot(self, snap: DesktopSnapshot) -> DesktopSnapshot:
@@ -1087,10 +1093,15 @@ class AgentOrchestrator:
         fresh: bool = False,
         bypass_cache: bool = False,
     ) -> None:
-        # Privacy: NEVER send screenshots while a password/secure field is in the snapshot
-        if any(el.role == "AXSecureTextField" for el in snap.elements):
+        # Privacy: NEVER send screenshots while a password/secure field is in the snapshot or has focus
+        if _has_secure_field(snap) or secure_input_enabled():
             snap.frame_webp_b64 = None
             return
+        await self._capture_visual_frame(snap, fresh=fresh, bypass_cache=bypass_cache)
+        if secure_input_enabled():  # a password field took focus during the capture
+            snap.frame_webp_b64 = None
+
+    async def _capture_visual_frame(self, snap: DesktopSnapshot, *, fresh: bool, bypass_cache: bool) -> None:
         if not bypass_cache:
             max_age = 0.45 if fresh else 1.5
             cached = self.screen.get_cached_frame_b64(max_age_s=max_age)
