@@ -246,7 +246,11 @@ class CodexAppServer:
         )
 
     async def aclose(self) -> None:
-        """Stop the app server: its stdin closes, then it is killed if it does not exit."""
+        """Stop the app server: its stdin closes, then it is killed if it does not exit.
+
+        Spare-thread work still queued is cancelled first: it would only write to a server being stopped."""
+        for task in self._background:
+            task.cancel()
         proc = self._proc
         self._proc = None
         if proc is not None and proc.returncode is None:
@@ -257,7 +261,7 @@ class CodexAppServer:
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
-        for task in (*self._tasks, *self._background):
+        for task in self._tasks:
             task.cancel()
         self._tasks = []
         self._spares.clear()

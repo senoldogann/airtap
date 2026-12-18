@@ -121,6 +121,18 @@ async def test_the_next_plan_runs_on_a_spare_thread_opened_ahead_and_a_used_thre
     assert isinstance(argv, list) and "thread_unload_delay_secs=0" in argv
 
 
+async def test_closing_right_after_a_plan_logs_no_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _fake_codex(tmp_path, monkeypatch, "ok")
+    caplog.set_level("WARNING", logger="airtap.codex_server")
+    server = CodexAppServer(tmp_path / "work")
+    await server.reply("gpt-6.1-terra", "SYSTEM", "GOAL", 5.0)
+    await server.aclose()  # the used thread's release and the spare refill are still queued
+    await asyncio.sleep(0.05)
+    assert [r.getMessage() for r in caplog.records] == []
+
+
 def test_the_oldest_spare_within_a_minute_is_used_and_older_ones_expire() -> None:
     old, warm, new = SpareThread("a", 0.0), SpareThread("b", 50.0), SpareThread("c", 99.0)
     pick = pick_spare((old, warm, new), now_s=100.0, max_age_s=60.0)
