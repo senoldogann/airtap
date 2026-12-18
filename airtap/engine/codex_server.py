@@ -5,6 +5,13 @@
 instructions are Airtap's planner prompt, so plans stay stateless. On the same prompts the plan p50 fell from 3.2 s
 (``codex exec``) to 2.1 s, against 3.4 s for ``claude -p`` with Sonnet.
 
+A new thread first sends a warm-up request of its own, and that takes ~0.7 s; a turn started at once waits for it
+(first answer token p50 1.57 s on a thread opened at the turn, 0.79 s on one opened 1.5 s earlier, measured
+2026-12-18). So the adapter keeps two spare threads per planner prompt, opened ahead of the next plan, and uses
+the oldest one younger than a minute (a spare left 90 s was sometimes as slow as a new thread). A used thread is
+unsubscribed, and the server unloads it at once (``thread_unload_delay_secs=0``): threads no longer pile up in
+its memory.
+
 The model gets no callable tool, exactly as on the ``codex exec`` route (`cli_providers.codex_tool_flags`): code
 mode, Terra's only route to tools, fails closed, and web search is off. The app server reads the user's Codex
 config (it has no ``--ignore-user-config``), so MCP servers named there are known to it but unreachable for the
@@ -17,6 +24,8 @@ import asyncio
 import collections
 import json
 import logging
+import time
+from collections.abc import Coroutine
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -29,6 +38,8 @@ JsonObject = dict[str, object]
 _STDERR_TAIL_LINES = 20
 _ERROR_TAIL = 400
 _READ_LIMIT = 16 * 1024 * 1024
+SPARE_THREADS = 2
+SPARE_MAX_AGE_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -45,9 +56,33 @@ class TurnState:
 EMPTY_TURN = TurnState(text="", input_tokens=0, cached_tokens=0, output_tokens=0, finished=False)
 
 
+@dataclass(frozen=True)
+class SpareThread:
+    """A thread opened ahead of a plan, so its warm-up request is over when the plan starts."""
+
+    thread_id: str
+    opened_s: float  # time.monotonic() when it was opened
+
+
+@dataclass(frozen=True)
+class SparePick:
+    """The spare a plan uses (None: open a new thread), the spares kept for later and the expired ones."""
+
+    use: SpareThread | None
+    keep: tuple[SpareThread, ...]
+    expired: tuple[SpareThread, ...]
+
+
+def pick_spare(spares: tuple[SpareThread, ...], now_s: float, max_age_s: float) -> SparePick:
+    """The oldest spare not older than ``max_age_s`` (it had the longest to warm up); pure. ``spares`` is in opening order."""
+    fresh = tuple(sp for sp in spares if now_s - sp.opened_s <= max_age_s)
+    expired = tuple(sp for sp in spares if now_s - sp.opened_s > max_age_s)
+    return SparePick(use=fresh[0] if fresh else None, keep=fresh[1:], expired=expired)
+
+
 def server_argv() -> tuple[str, ...]:
-    """The app server's command line; pure."""
-    return ("codex", "app-server", *codex_tool_flags())
+    """The app server's command line; pure. A thread let go is unloaded at once, not after the default delay."""
+    return ("codex", "app-server", *codex_tool_flags(), "-c", "thread_unload_delay_secs=0")
 
 
 def thread_start_params(model: str, system_prompt: str, workdir: Path) -> JsonObject:
@@ -127,14 +162,21 @@ class CodexAppServer:
         self._threads: dict[str, asyncio.Queue[JsonObject]] = {}
         self._stderr_tail: collections.deque[str] = collections.deque(maxlen=_STDERR_TAIL_LINES)
         self._tasks: list[asyncio.Task[None]] = []
+        # Spare threads per (model, planner prompt), in opening order; refills running per key.
+        self._spares: dict[tuple[str, str], tuple[SpareThread, ...]] = {}
+        self._refilling: set[tuple[str, str]] = set()
+        self._background: set[asyncio.Task[None]] = set()
 
     async def reply(self, model: str, system_prompt: str, user_text: str, timeout_s: float) -> CliReply:
-        """One plan on a fresh ephemeral thread."""
+        """One plan on its own ephemeral thread: a warmed spare when one is ready, otherwise a new one."""
         await self._ensure_started()
-        thread = _object((await self._call("thread/start", thread_start_params(model, system_prompt, self._workdir))).get("thread"))
-        thread_id = thread.get("id")
-        if not isinstance(thread_id, str):
-            raise CliProviderError(f"codex thread/start returned no thread id: {json.dumps(thread)[:_ERROR_TAIL]}")
+        key = (model, system_prompt)
+        pick = pick_spare(self._spares.get(key, ()), time.monotonic(), SPARE_MAX_AGE_S)
+        self._spares[key] = pick.keep
+        for expired in pick.expired:
+            self._spawn(self._release(expired.thread_id))
+        thread_id = pick.use.thread_id if pick.use is not None else await self._open_thread(model, system_prompt)
+        self._spawn(self._refill(model, system_prompt))
         queue: asyncio.Queue[JsonObject] = asyncio.Queue()
         self._threads[thread_id] = queue
         turn_id: str | None = None
@@ -157,6 +199,42 @@ class CodexAppServer:
             if turn_id is not None:
                 # A discarded or timed-out plan: stop the model instead of letting it finish unread.
                 self._interrupt(thread_id, turn_id)
+            self._spawn(self._release(thread_id))
+
+    async def _open_thread(self, model: str, system_prompt: str) -> str:
+        thread = _object((await self._call("thread/start", thread_start_params(model, system_prompt, self._workdir))).get("thread"))
+        thread_id = thread.get("id")
+        if not isinstance(thread_id, str):
+            raise CliProviderError(f"codex thread/start returned no thread id: {json.dumps(thread)[:_ERROR_TAIL]}")
+        return thread_id
+
+    async def _refill(self, model: str, system_prompt: str) -> None:
+        """Open spare threads for this prompt until there are ``SPARE_THREADS``; one refill per prompt at a time."""
+        key = (model, system_prompt)
+        if key in self._refilling:
+            return
+        self._refilling.add(key)
+        try:
+            while len(self._spares.get(key, ())) < SPARE_THREADS:
+                thread_id = await self._open_thread(model, system_prompt)
+                self._spares[key] = (*self._spares.get(key, ()), SpareThread(thread_id=thread_id, opened_s=time.monotonic()))
+        except CliProviderError as exc:
+            # The next plan opens its own thread; the failure is reported, not hidden.
+            logger.warning("codex spare thread not opened", extra={"error": str(exc)})
+        finally:
+            self._refilling.discard(key)
+
+    async def _release(self, thread_id: str) -> None:
+        """Let the server unload a thread no plan will use again."""
+        try:
+            await self._call("thread/unsubscribe", {"threadId": thread_id})
+        except CliProviderError as exc:
+            logger.warning("codex thread not released", extra={"thread_id": thread_id, "error": str(exc)})
+
+    def _spawn(self, work: Coroutine[object, object, None]) -> None:
+        task = asyncio.create_task(work)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     def _interrupt(self, thread_id: str, turn_id: str) -> None:
         proc = self._proc
@@ -179,9 +257,10 @@ class CodexAppServer:
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
-        for task in self._tasks:
+        for task in (*self._tasks, *self._background):
             task.cancel()
         self._tasks = []
+        self._spares.clear()
 
     async def _ensure_started(self) -> None:
         async with self._start_lock:
@@ -200,6 +279,7 @@ class CodexAppServer:
             except FileNotFoundError as exc:
                 raise CliProviderError("codex is not installed or not on PATH (spec codex-cli)") from exc
             self._proc = proc
+            self._spares.clear()  # threads of an earlier process are gone with it
             self._tasks = [asyncio.create_task(self._read_stdout(proc)), asyncio.create_task(self._read_stderr(proc))]
             await self._call("initialize", {"clientInfo": {"name": "airtap", "version": "1"}})
             self._write({"jsonrpc": "2.0", "method": "initialized", "params": {}})
@@ -233,6 +313,7 @@ class CodexAppServer:
         error = CliProviderError(f"codex app-server exited {proc.returncode}; stderr={list(self._stderr_tail)!r}")
         if self._proc is proc:  # not stopped by aclose()
             logger.warning("codex app-server exited", extra={"returncode": proc.returncode, "stderr": list(self._stderr_tail)})
+            self._spares.clear()
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(error)
