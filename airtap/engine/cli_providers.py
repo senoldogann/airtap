@@ -9,6 +9,11 @@ already signed in on this Mac, in an empty working directory, and reads its answ
 - ``agy:<model>``: ``agy -p`` headless mode (Google Antigravity), which Terms section 6 permits for the
   unmodified runtime. ``--sandbox`` restricts its terminal. Antigravity's own system prompt stays in
   place, so Airtap's planner instructions travel inside the prompt.
+- ``codex-cli:<model>``: ``codex exec`` (ChatGPT plan) at low reasoning on the Fast service tier
+  (``priority``). Airtap's planner instructions replace Codex's own (``model_instructions_file``); the
+  user's config, rules and session files are not loaded, the sandbox is read-only, and web search and
+  code mode (the only way Terra reaches tools) are disabled, so a prompt injected through screen text has
+  no tool to call. Disabling the tool features also cut the prompt from ~19k to ~13k tokens (2026-12-18).
 - ``opencode-free:<model>``: ``opencode run`` with OpenCode's built-in read-only ``plan`` agent. Zen's
   free models answer only OpenCode's own agents (a custom agent gets "Free usage limit reached",
   measured 2026-12-17), so Airtap's instructions travel inside the message.
@@ -20,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -32,7 +38,38 @@ logger = logging.getLogger("airtap.cli_providers")
 CLAUDE_CLI = "claude-cli"
 ANTIGRAVITY_CLI = "agy"
 OPENCODE_FREE = "opencode-free"
-CLI_PROVIDERS: tuple[str, ...] = (CLAUDE_CLI, ANTIGRAVITY_CLI, OPENCODE_FREE)
+CODEX_CLI = "codex-cli"
+CLI_PROVIDERS: tuple[str, ...] = (CLAUDE_CLI, ANTIGRAVITY_CLI, OPENCODE_FREE, CODEX_CLI)
+# Codex features that give the model tools or context the planner never needs (``codex features list``, codex-cli
+# 0.177). Screen text reaches the planner, so the model must have no tool at all: with only the tool features off it
+# still ran a web search on request (probe on 2026-12-18), which could carry screen text off the Mac. Terra reaches
+# every tool through code mode, and with ``code_mode_host`` off code mode "will fail closed": the same probe then
+# read no file and reached no web page.
+_CODEX_FEATURES_OFF: tuple[str, ...] = (
+    "code_mode_host",
+    "collaboration_modes",
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "image_generation",
+    "multi_agent",
+    "plugins",
+    "goals",
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "hooks",
+    "model_catalog_in_context",
+    "tool_suggest",
+    "in_app_browser",
+    "sleep_tool",
+    "shell_snapshot",
+    "skill_mcp_dependency_install",
+)
+# Models whose tools were probed shut (all through code mode, which fails closed above). Another model may reach
+# tools directly, so it is refused until probed the same way.
+CODEX_TOOL_FREE_MODELS: frozenset[str] = frozenset({"gpt-6.1-terra"})
 
 _ERROR_TAIL = 400
 
@@ -67,6 +104,8 @@ def _split_spec(spec: str) -> tuple[str, str]:
         raise CliProviderError(f"Not a CLI provider spec: {spec!r} (expected one of {', '.join(CLI_PROVIDERS)})")
     if not model:
         raise CliProviderError(f"CLI provider spec {spec!r} names no model, e.g. {provider}:<model>")
+    if provider == CODEX_CLI and model not in CODEX_TOOL_FREE_MODELS:
+        raise CliProviderError(f"{spec!r}: only {', '.join(sorted(CODEX_TOOL_FREE_MODELS))} is verified to plan with no callable tool")
     return provider, model
 
 
@@ -75,9 +114,44 @@ def _inline_prompt(system_prompt: str, user_text: str) -> str:
     return f"{system_prompt}\n\n=== TASK ===\n{user_text}\n\nAnswer with the JSON object only. Do not use any tools."
 
 
-def build_cli_call(spec: str, system_prompt: str, user_text: str) -> CliCall:
-    """The command line for ``spec``; pure."""
+def codex_instructions_path(workdir: Path, system_prompt: str) -> Path:
+    """Where the planner instructions for ``codex exec`` live: one file per prompt version; pure."""
+    digest = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:12]
+    return workdir / f"codex-instructions-{digest}.md"
+
+
+def build_cli_call(spec: str, system_prompt: str, user_text: str, workdir: Path) -> CliCall:
+    """The command line for ``spec``; pure. ``workdir`` holds the instructions file of ``codex-cli``."""
     provider, model = _split_spec(spec)
+    if provider == CODEX_CLI:
+        instructions = codex_instructions_path(workdir, system_prompt)
+        disabled = tuple(arg for feature in _CODEX_FEATURES_OFF for arg in ("--disable", feature))
+        argv = (
+            "codex",
+            "exec",
+            "--json",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--sandbox",
+            "read-only",
+            "-C",
+            str(workdir),
+            "-m",
+            model,
+            "-c",
+            "model_reasoning_effort=low",
+            "-c",
+            "service_tier=priority",
+            "-c",
+            "web_search=disabled",
+            "-c",
+            f"model_instructions_file={json.dumps(str(instructions))}",
+            *disabled,
+            "-",
+        )
+        return CliCall(argv=argv, stdin_text=user_text)
     if provider == CLAUDE_CLI:
         argv = (
             "claude",
@@ -192,12 +266,44 @@ def parse_opencode_output(stdout: str) -> CliReply:
     return CliReply(text=text, input_tokens=input_tokens, cached_tokens=cached_tokens, output_tokens=output_tokens)
 
 
+def parse_codex_output(stdout: str) -> CliReply:
+    """``codex exec --json`` prints JSONL events: the reply is the last ``agent_message`` item, usage comes
+    with ``turn.completed``, failures as ``error`` / ``turn.failed``."""
+    text = ""
+    input_tokens = 0
+    cached_tokens = 0
+    output_tokens = 0
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        event = _json_value(line, CODEX_CLI)
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind in ("error", "turn.failed"):
+            raise CliProviderError(f"codex {kind}: {json.dumps(event)[:_ERROR_TAIL]}")
+        item = event.get("item")
+        if kind == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
+            item_text = item.get("text")
+            text = item_text if isinstance(item_text, str) else ""
+        usage = event.get("usage")
+        if kind == "turn.completed" and isinstance(usage, dict):
+            input_tokens = _as_int(usage.get("input_tokens"))
+            cached_tokens = _as_int(usage.get("cached_input_tokens"))
+            output_tokens = _as_int(usage.get("output_tokens"))
+    if not text.strip():
+        raise CliProviderError(f"codex returned no agent message: {stdout[-_ERROR_TAIL:]!r}")
+    return CliReply(text=text, input_tokens=input_tokens, cached_tokens=cached_tokens, output_tokens=output_tokens)
+
+
 def parse_cli_output(spec: str, stdout: str) -> CliReply:
     provider, _ = _split_spec(spec)
     if provider == CLAUDE_CLI:
         return parse_claude_output(stdout)
     if provider == ANTIGRAVITY_CLI:
         return parse_agy_output(stdout)
+    if provider == CODEX_CLI:
+        return parse_codex_output(stdout)
     return parse_opencode_output(stdout)
 
 
@@ -241,8 +347,12 @@ async def _run_once(call: CliCall, workdir: Path, timeout_s: float) -> str:
 
 async def call_cli_provider(spec: str, system_prompt: str, user_text: str, workdir: Path, timeout_s: float, attempts: int) -> CliReply:
     """Run the CLI for ``spec`` and parse its reply, retrying the same call with backoff."""
-    call = build_cli_call(spec, system_prompt, user_text)
+    call = build_cli_call(spec, system_prompt, user_text, workdir)
     workdir.mkdir(parents=True, exist_ok=True)
+    if _split_spec(spec)[0] == CODEX_CLI:
+        instructions = codex_instructions_path(workdir, system_prompt)
+        if not instructions.exists():
+            instructions.write_text(system_prompt, encoding="utf-8")
     last_error: CliProviderError | None = None
     for attempt in range(1, attempts + 1):
         try:
