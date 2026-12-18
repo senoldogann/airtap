@@ -7,7 +7,7 @@ Checked 2026-12-17. Every entry carries its source; re-check before relying on i
 
 | Product | What | Notes | Source |
 |---|---|---|---|
-| OpenAI Skydive | ChatGPT Mac app mode, live screen video, voice/text, clicks and types | Launched 2026-12-14. ChatGPT Pro (not EEA/UK/CH) and Business Premium only. Mac only, Windows "coming". Pauses for review before sending messages or deleting files | [MacRumors](https://www.macrumors.com/2026/12/14/openai-skydive-real-time-mac-control/), [OpenAI help](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) |
+| OpenAI Skydive | ChatGPT Mac app mode, live screen video, voice/text, clicks and types | Launched 2026-12-14. ChatGPT Pro (not EEA/UK/CH) and Business Premium only. Mac only, Windows "coming". Pauses for review before sending messages or deleting files. OpenAI: a live video feed of the whole desktop replaces the screenshot loop, voice goes in "as a stream of audio tokens", it often starts on the first step while the user is still talking; "17× faster" (Default tier) / "26×" (Fastest) than GPT-6.1 Terra on the Fast tier in ChatGPT computer use at seeing new information and clicking on it; OSWorld 2.1 ~2 min a task against 11, similar accuracy. Model unnamed ("GPT-6 family"), no API. Draws on ChatGPT/Codex limits while acting or listening: about 5 h a week on Pro 100. Frame rate, transport (WebRTC), a frame-queueing service and "31 ms" execution are not in OpenAI's text | [MacRumors](https://www.macrumors.com/2026/12/14/openai-skydive-real-time-mac-control/), [OpenAI help](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac), [Meet Skydive](https://openai.com/index/meet-skydive/) (read 2026-12-18) |
 | Freefall | Open-source (MIT) voice + screen agent, any model | 21.5k stars, 239 issues (210 open) and 500+ open PRs on 2026-12-17 (repo created 2026-12-15; v0.3.0 the same day). macOS 14+ (Apple silicon), Windows/Linux previews, unsigned DMG. Default mode plans from a screenshot per turn; the AX element table only in Private mode; acts by AX, else `postToPid`. Push to talk with cloud STT after release (`gpt-4o-mini-transcribe`), Apple/local fallback; Live voice preview. Speed tables are simulated (fixed 300 ms STT / 1.2 s model), planner success 67-87 % on 10 fixture tasks. MCP server without an approve tool. **Phone pairing is in review** (issue #154, PRs #666/#670/#673): text tasks and confirmations, loopback/LAN only, no screen, off by default | [GitHub](https://github.com/walidboulanouar/freefall), BENCHMARKS.md, `gh api` (2026-12-17) |
 | Agent S (Simular) | Open-source computer-use agent | ~13.2k stars; macOS, Windows, Linux | [GitHub](https://github.com/simular-ai/Agent-S) |
 | Agent! (AgentiLoop) | Native Mac agent via Accessibility, many providers | ~664 stars | [GitHub](https://github.com/macOS26/Agent) |
@@ -85,6 +85,24 @@ Can a user power Airtap with plans they already pay for? Live probes were run fr
 
 CLI-subprocess sources (`claude -p`, `agy -p`, `opencode run`, `codex exec`) add process start-up to every call; their speed and
 plan quality are measured with `airtap eval-plan` (evals/README.md) before any of them is routed by default.
+
+### Skydive's loop claims, tested on Airtap's Terra route (2026-12-18)
+
+A post went round claiming "the speed is in the loop, not the model": stream frames, keep one connection, no reasoning,
+cache, execute each command as it streams. Measured on `codex-cli:gpt-6.1-terra` through the codex app-server
+(39 planning tasks, scratch probes of the app-server's notifications and its debug log):
+
+- No reasoning: Terra at `low` effort wrote 0 reasoning tokens on every task; replies are ~67 output tokens.
+- Caching: 95-97 % of the ~11k input tokens were cached already.
+- Prompt size: first-token time stayed at ~1.4-1.7 s from a 6.6k to a 36k-token prompt; it is not the prompt.
+- Per-request overhead: each new codex thread sends a warm-up request first (~0.7 s) and the turn waits for it.
+  Opening threads ahead of the plan (PR #92) took the eval p50 from 1965 / 2092 ms to 1173 / 1098 ms, same 37/39.
+  With that, first token p50 856 ms, whole plan p50 1207 ms.
+- Executing each step as it streams would start the first step p50 74 ms (p95 300 ms, max 519 ms) earlier: Terra's
+  plans are short, so little is left after the first step closes.
+- Not tested: a model fed a live video stream and audio tokens. OpenAI offers no such API for Skydive's model, and the
+  Gemini Live route has no credits (HTTP 402). Acting on a partial voice transcript is a product decision (the
+  post's own "click A, no wait, click B" clicked A 15/15).
 
 ## What this means for us
 
