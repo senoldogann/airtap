@@ -1,13 +1,25 @@
 # Airtap
 
-**Control your computer from your phone by voice & touch — with live screen streaming.**
+**Your Mac, in your pocket.** Watch your Mac live on your phone, then drive it by voice or touch.
 
-Sub-second hybrid desktop agent powered by:
-- **Gemini Decision 2** (`~150ms`, `$0` output tokens) — single-prefill Reflex Gate, Safety Gate, and Checkpoint Verifier
-- **Gemini 3.5 Flash-Lite** (~0.6 s) for simple goals, routed to **Gemini 3.8 Flash** for complex goals and recovery — Byte-Identical Prompt-Cached Macro Planner (1 call → 4–8 steps), running in parallel with the reflex
-- **Own agent cursor** — the agent's pointer flies, clicks and draws on a click-through overlay (and over the phone stream) while your real pointer stays where you left it
-- **Push-to-talk voice** — hold the mic, release to run: the Live transcription model (`gemini-3.5-transcribe-live`, Turkish + English) turns speech into the goal ~270 ms after release
-- **Zero App Store** — scan a QR code from your iPhone or Android browser to watch your Mac live, tap/point on screen, talk, and approve critical actions
+<p align="center">
+  <a href="docs/media/airtap-demo.mp4"><img src="docs/media/airtap-demo.gif" width="320" alt="Saying 'open a canvas and draw me a Porsche' on the phone; the agent's cursor draws it on the Mac" /></a>
+  &nbsp;&nbsp;
+  <img src="docs/media/phone-live-view.jpg" width="250" alt="The phone page: the Mac's live screen, the agent cursor, a key strip and the voice button" />
+</p>
+<p align="center"><sub>Left: the demo video (the drawing is sped up; click for the MP4). Right: the phone page on an iPhone.</sub></p>
+
+- **Live screen** in the phone's browser (Safari PWA) or the native iOS app, as H.264 in the display's real pixels.
+- **Push-to-talk voice**: hold the mic, speak, release; the goal runs.
+- **Fast planning**: Gemini 3.5 Flash-Lite for simple goals and Gemini 4 Hydrogen for harder ones, or a CLI you are
+  already signed in to (Codex, Claude, Antigravity, OpenCode). On the Codex route `gpt-6.1-terra` plans in about
+  1.1 s (p50 over a 39-task eval, [evals/](evals/README.md)).
+- **Its own cursor**: the agent's pointer flies, clicks and draws on an overlay while your real pointer stays put.
+- **Drawing**: "draw an orchid" makes the model write line art as SVG from what it knows (or a Gemini image model
+  draws it), and the mouse redraws it stroke by stroke.
+- **Direct control**: tap, drag, a trackpad mode, three-finger swipes and a key strip with ⌃⌥⇧⌘.
+- **Safety in code**: risky actions (send, delete, pay, credentials, destructive shell) wait for approval on the
+  phone; STOP or Esc twice halts. No screenshot leaves the Mac while a password field is on screen.
 
 ## Quick Start
 
@@ -17,15 +29,15 @@ Requires macOS, Xcode, and [uv](https://docs.astral.sh/uv/).
 uv sync --all-extras          # Python env + dependencies
 make native hud               # Swift input/AX daemon and HUD with the agent cursor
 
-# Try immediately with zero API keys (live screen + phone QR + scripted demo)
+# Try immediately with zero API keys (live screen + phone link + scripted demo)
 .venv/bin/airtap demo
 
 # Check permissions, API keys & model readiness
 .venv/bin/airtap doctor
 
-# Live mode with HTTPS tunnel (enables iOS Safari microphone over Wi-Fi/5G)
-export GEMINI_API_KEY=...
-.venv/bin/airtap start --live --tunnel --hud
+# Live mode over Tailscale HTTPS (the phone's microphone needs HTTPS)
+export GEMINI_API_KEY=...     # or: --planner codex-cli:gpt-6.1-terra with a signed-in Codex CLI
+.venv/bin/airtap start --live --tailscale --hud
 ```
 
 Native iOS app: copy `ios/Airtap/Config/Local.xcconfig.example` to `Local.xcconfig`, set your Team ID,
