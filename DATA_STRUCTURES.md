@@ -166,6 +166,10 @@ All messages over `/ws/control` use a typed envelope:
 - `set_planner`: `{"choice": str}`, one of the ids in `hello.planner_choices`. Every following
   planning call uses that model; the server answers with `planner_changed` to all clients, or
   `assistant_say` to the sender when this Mac does not offer the id.
+- `profile_get`: `{}`. The server answers the sender with `profile`.
+- `profile_set`: `{"text": str}`. Stores the owner's profile (`~/.airtap/profile.md`, 0600), which
+  leads every planner prompt as `USER_PROFILE`. The sender gets `profile` with the stored text, or
+  `profile_error` when it is longer than `max_chars` or holds a secret (`airtap/engine/profile.py`).
 - `voice_start`: `{}`. Mic button pressed: opens one push-to-talk utterance owned by this
   connection. A second connection pressing while one is recording gets `voice_state` error.
 - `audio_chunk`: `{"pcm_b64": "str", "sample_rate": 16000}`. 16 kHz 16-bit mono PCM, ~40 ms per
@@ -182,6 +186,8 @@ All messages over `/ws/control` use a typed envelope:
   planners it cannot run (no Gemini key, CLI not installed), for display only; `planner_choice` is
   the running one's id, or null for a planner pinned with `--planner`.
 - `planner_changed`: `{"planner_choice", "planner_model", "smart_planner_model"}`, after `set_planner`.
+- `profile`: `{"text": str, "max_chars": int}`, after `profile_get` or a stored `profile_set`.
+- `profile_error`: `{"message": str}`, when `profile_set` was refused; nothing was stored.
 - `run_accepted`: `{"goal": str}` (instant acknowledgment before snapshot/reflex)
 - `touch_resolved`: `{"x_norm", "y_norm", "ax_id", "label", "role"}`
 - `telemetry`: `{"phase": "reflex|plan|replan|exec|checkpoint|cache|live", "latency_ms": int, "cache_hit_pct": float, "model": str, "cost_usd": float}`

@@ -39,6 +39,7 @@ from airtap.engine.planner_choices import (
     spec_model,
     unavailable_choices,
 )
+from airtap.engine.profile import PROFILE_MAX_CHARS, ProfileError, ProfileStore
 from airtap.engine.transcribe import (
     MIN_UTTERANCE_MS,
     SAMPLE_RATE,
@@ -131,6 +132,8 @@ class AirtapRuntime:
             demo_mode=config.demo_mode,
         )
         self.planner = MacroPlanner(config)
+        self.profile_store = ProfileStore(config.data_dir / "profile.md")
+        self.planner.user_profile = self.profile_store.load()
         # The demo planner never calls a provider (`MacroPlanner.plan`), so the demo lists the same choices.
         installed_clis = frozenset(b for b in cli_binaries() if shutil.which(b) is not None)
         self.planner_choices: tuple[PlannerChoice, ...] = available_choices(bool(config.gemini_api_key), installed_clis)
@@ -631,6 +634,10 @@ class AirtapRuntime:
     def stream_fps(self) -> int:
         return min(self.config.stream_fps, 12) if self.config.use_tunnel else self.config.stream_fps
 
+    def profile_payload(self) -> dict[str, Any]:
+        """The owner's profile as `profile` carries it."""
+        return {"text": self.planner.user_profile, "max_chars": PROFILE_MAX_CHARS}
+
     def h264_fps(self) -> int:
         """The H.264 view's frame cap: its own setting, not the JPEG stream's (the phone's fps choice)."""
         return min(self.config.stream_h264_fps, 12) if self.config.use_tunnel else self.config.stream_h264_fps
@@ -1011,6 +1018,21 @@ def create_app(runtime: AirtapRuntime) -> FastAPI:
 
                 elif etype == "audio_end":
                     runtime.voice_end(ws)
+
+                elif etype == "profile_get":
+                    await ws.send_text(WSEnvelope(type="profile", payload=runtime.profile_payload()).model_dump_json())
+
+                elif etype == "profile_set":
+                    text = payload.get("text")
+                    if not isinstance(text, str):
+                        await ws.send_text(WSEnvelope(type="profile_error", payload={"message": "text must be a string"}).model_dump_json())
+                        continue
+                    try:
+                        runtime.planner.user_profile = await asyncio.to_thread(runtime.profile_store.save, text)
+                    except ProfileError as exc:
+                        await ws.send_text(WSEnvelope(type="profile_error", payload={"message": str(exc)}).model_dump_json())
+                        continue
+                    await ws.send_text(WSEnvelope(type="profile", payload=runtime.profile_payload()).model_dump_json())
 
                 elif etype == "type_direct":
                     txt = str(payload.get("text", ""))

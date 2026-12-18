@@ -67,6 +67,8 @@ class PlanTask(BaseModel):
     goal: str
     snapshot: DesktopSnapshot
     touch: TouchPoint | None = None
+    # What the owner wrote about themselves (airtap/engine/profile.py); empty for most tasks.
+    profile: str = ""
     checks: PlanChecks
     # A reference plan that must pass the checks: keeps the suite solvable (tests/test_plan_eval.py).
     golden_steps: list[MacroStep]
@@ -224,6 +226,7 @@ def _compact_step(step: MacroStep) -> dict[str, JsonValue]:
 async def run_task(planner: MacroPlanner, task: PlanTask, spec: str, repeat: int) -> PlanRunRecord:
     t0 = time.perf_counter()
     try:
+        planner.user_profile = task.profile
         plan = await planner.plan(goal=task.goal, snapshot=task.snapshot, touch=task.touch)
     except PlannerError as exc:
         return PlanRunRecord(

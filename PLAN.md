@@ -68,8 +68,19 @@ simple; take the harder path only when the simple one is measurably not good eno
 13. Signed and notarized Mac app, TestFlight, one-line installer with checksum.
     Exit: a new user pairs and completes 5 tasks from the phone in < 3 min, measured.
 
+### E. Knows you, finishes long tasks (owner's call, 2026-12-18)
+14. **Profile.** The owner writes about themselves from the phone (`~/.airtap/profile.md`, never in
+    git); the planner sees it, fills forms from it and asks instead of inventing a missing fact.
+    Exit: eval tasks that need a profile fact pass, with 0 invented facts, and the suite stays at its baseline.
+15. **Long tasks with one approval.** A multi-page form ("apply to the Cloudflare startup program
+    for me") runs past today's 10 turns, keeps its progress, asks for missing facts on the phone and
+    shows the whole submission for approval before Submit. The owner signs in; the agent never types
+    a password. Exit: that application reaches its approval screen from one spoken goal.
+16. **Fast control loop demo** (later): a local 60 Hz loop (screen → track → steering) under a slow
+    model that sets strategy, for one single-player browser racing game. Exit: a lap completed.
+
 ## Not now
 
-Windows/Linux clients, more model providers, MCP server, memory/skills: none moves a number above.
+Windows/Linux clients, more model providers, MCP server, skills: none moves a number above.
 The Freefall-via-MCP engine spike is dropped: its MCP has no approve tool and its default mode
 plans from screenshots, while our engine already has measured real-Mac numbers.

@@ -143,6 +143,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   ends a turn with `generationComplete`, never `turnComplete`; it needs `languageCodes` (without
   them Turkish is misheard) and closes idle sessions after ~60 s, which the transcriber survives by
   replaying the utterance on a fresh session. Nothing is spoken back and no frame goes to Gemini.
+- The owner's profile (`~/.airtap/profile.md`, 0600, edited from the phone's settings, `airtap/engine/profile.py`) leads every
+  planner prompt as `USER_PROFILE`, after the frozen prefix; a secret in it is refused, never stored. Eval tasks can
+  carry a `profile`. Tests that start a server must set `data_dir` to a temp dir, or they read the real profile.
 - Secrets in screen text (API keys, tokens, private keys, credentialed URLs, Luhn-valid card numbers) are masked by
   `AXNode` / `DesktopSnapshot` validators (`airtap/redact.py`), so every snapshot is masked however it was built; a
   field changed by assignment after construction is not re-checked. Screenshots are not masked.

@@ -37,6 +37,7 @@ import {
 import { LiveKeyboard } from './LiveKeyboard'
 import { AgentCursorGlass } from '@/components/AgentCursorGlass'
 import { PlannerPicker } from '@/components/PlannerPicker'
+import { ProfileEditor } from '@/components/ProfileEditor'
 
 type Theme = 'dark' | 'light'
 type RunMode = 'dry' | 'live' | 'yolo'
@@ -981,6 +982,10 @@ export function MobileApp() {
                   voiceModel={air.hello.liveVoiceAvailable ? air.hello.liveModel : 'Tarayıcının konuşma tanıması'}
                   onPick={air.setPlanner}
                 />
+              </SheetSection>
+
+              <SheetSection title="Hakkımda">
+                <ProfileEditor profile={air.profile} onLoad={air.loadProfile} onSave={air.saveProfile} />
               </SheetSection>
 
               <SheetSection title="Kontrol">

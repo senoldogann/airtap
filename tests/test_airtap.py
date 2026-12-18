@@ -59,15 +59,20 @@ def test_prompt_cache_prefix_is_byte_identical_and_isolates_untrusted_ui() -> No
         goal="Open GitHub PR #42",
         snapshot=_make_snapshot("Google Chrome", "Tab A"),
         touch=TouchPoint(x_norm=0.2, y_norm=0.3, screen_x=288, screen_y=270, resolved_ax_id="#1", resolved_label="Search"),
+        profile="I am Ada, founder of Example Labs.",
     )
     p2 = builder.build(
         goal="Reply to Sam's email",
         snapshot=_make_snapshot("Mail", "Inbox (12)"),
         touch=None,
         drift_context="Popup blocked previous step",
+        profile=None,
     )
 
     assert p1.prefix_sha256 == p2.prefix_sha256
+    # The owner's profile leads the dynamic message (stable across goals, so prefix caches keep it).
+    assert p1.dynamic_user_message.startswith("USER_PROFILE (written by the user about themselves):\nI am Ada")
+    assert p2.dynamic_user_message.startswith("USER_GOAL: ")
     assert p1.frozen_system_prompt == p2.frozen_system_prompt
     assert "Tab A" not in p1.frozen_system_prompt
     assert "Inbox (12)" not in p2.frozen_system_prompt

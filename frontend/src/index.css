@@ -513,6 +513,17 @@ body:has(.mobile-root) {
   }
 }
 
+/* The owner's profile text in the settings sheet. */
+.profile-input {
+  background: var(--chip);
+  border: 1px solid var(--glass-line);
+  color: var(--fg);
+  outline: none;
+}
+.profile-input:focus {
+  border-color: currentColor;
+}
+
 /* Paste-link pairing: a Home Screen app after a server restart. */
 .mobile-root .pair-input {
   background: var(--glass-fill);
