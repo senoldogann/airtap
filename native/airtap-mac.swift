@@ -27,13 +27,24 @@ signal(SIGPIPE, SIG_IGN)
 
 private let ioLock = NSLock()
 
+/// Writes to stdout. With SIGPIPE ignored, `FileHandle.write(_:)` raises an Objective-C exception (SIGABRT) when
+/// the server has closed the pipe; the throwing `write(contentsOf:)` lets the process end cleanly instead.
+func writeStdout(_ data: Data) {
+    do {
+        try FileHandle.standardOutput.write(contentsOf: data)
+    } catch {
+        fputs("{\"error\":\"stdout closed: \(error.localizedDescription)\"}\n", stderr)
+        exit(1)
+    }
+}
+
 func jsonOut(_ obj: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []) else { return }
     var lineData = Data(capacity: data.count + 1)
     lineData.append(data)
     lineData.append(0x0A)
     ioLock.lock()
-    FileHandle.standardOutput.write(lineData)
+    writeStdout(lineData)
     ioLock.unlock()
 }
 
@@ -190,7 +201,7 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         var packet = Data(capacity: 4 + jpegData.count)
         withUnsafeBytes(of: &lenBE) { packet.append(contentsOf: $0) }
         packet.append(jpegData)
-        FileHandle.standardOutput.write(packet)
+        writeStdout(packet)
         lastJpegData = jpegData
         lastEmitTime = Date()
     }
@@ -341,10 +352,13 @@ final class LiveStreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         fputs("{\"warning\":\"capture stopped, restarting: \(error.localizedDescription)\"}\n", stderr)
         captureQueue.async { [self] in
+            // Only the live capture restarts, and once: a late stop from a replaced stream must not start a second one.
+            guard stream === self.stream else { return }
             guard let filter = captureFilter, let cfg = captureConfig else { exit(1) }
+            self.stream = nil
             restartAttempt += 1
             restartCapture(filter: filter, config: cfg, owner: self, queue: captureQueue, attempt: restartAttempt) { [weak self] s in
-                self?.stream = s
+                self?.captureQueue.async { self?.stream = s }
             }
         }
     }
@@ -485,10 +499,13 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         fputs("{\"warning\":\"capture stopped, restarting: \(error.localizedDescription)\"}\n", stderr)
         encodeQueue.async { [self] in
+            // Only the live capture restarts, and once: a late stop from a replaced stream must not start a second one.
+            guard stream === self.stream else { return }
             guard let filter = captureFilter, let cfg = captureConfig else { exit(1) }
+            self.stream = nil
             restartAttempt += 1
             restartCapture(filter: filter, config: cfg, owner: self, queue: encodeQueue, attempt: restartAttempt) { [weak self] s in
-                self?.stream = s
+                self?.encodeQueue.async { self?.stream = s }
             }
         }
     }
@@ -566,11 +583,16 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             }
         }
         guard let bb = sb.dataBuffer else { return }
-        var total = 0
-        var raw: UnsafeMutablePointer<CChar>?
-        guard CMBlockBufferGetDataPointer(bb, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &raw) == noErr,
-              let raw else { return }
-        raw.withMemoryRebound(to: UInt8.self, capacity: total) { p in
+        // Copied out, not read through CMBlockBufferGetDataPointer: that pointer covers only the first
+        // segment of a non-contiguous buffer, so reading `total` bytes from it ran past its end.
+        let total = CMBlockBufferGetDataLength(bb)
+        var bytes = Data(count: total)
+        let copied = bytes.withUnsafeMutableBytes { dst in
+            CMBlockBufferCopyDataBytes(bb, atOffset: 0, dataLength: total, destination: dst.baseAddress!)
+        }
+        guard copied == kCMBlockBufferNoErr else { return }
+        bytes.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+            let p = buf.bindMemory(to: UInt8.self).baseAddress!
             var off = 0
             // AVCC: 4-byte big-endian NAL lengths -> Annex B start codes.
             while off + 4 <= total {
@@ -591,7 +613,7 @@ final class H264StreamRunner: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         packet.append(kind)
         packet.append(payload)
         writeLock.lock()
-        FileHandle.standardOutput.write(packet)
+        writeStdout(packet)
         writeLock.unlock()
     }
 }
@@ -1483,6 +1505,8 @@ func captureFreshScreenshot(maxWidth: Int = 1152, quality: Int = 68) -> [String:
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     proc.arguments = ["-x", "-C", "-t", "jpg", tmpPath]
+    proc.standardInput = FileHandle.nullDevice
+    proc.standardOutput = FileHandle.nullDevice
     do {
         try proc.run()
         proc.waitUntilExit()
@@ -1602,6 +1626,8 @@ func openApp(_ app: String) throws -> Int32 {
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
     proc.arguments = ["-a", app]
+    proc.standardInput = FileHandle.nullDevice
+    proc.standardOutput = FileHandle.nullDevice
     try proc.run()
     proc.waitUntilExit()
     return proc.terminationStatus
