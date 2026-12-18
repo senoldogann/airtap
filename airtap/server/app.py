@@ -146,6 +146,7 @@ class AirtapRuntime:
                 else None
             ),
             cursor_sink=self.push_cursor,
+            line_art_writer=self.planner.write_text,
         )
         self.orchestrator = AgentOrchestrator(
             config=config,

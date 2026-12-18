@@ -214,6 +214,21 @@ class MacroPlanner:
             )
         return self._client
 
+    async def write_text(self, system_prompt: str, user_text: str) -> str:
+        """A free-text answer from the running fast-lane model, with no tool (line art as SVG).
+
+        Only codex and the subscription CLIs answer here; with a Gemini key the image model draws instead."""
+        spec = self.config.planner_spec
+        try:
+            if spec.partition(":")[0] == CODEX_CLI:
+                return (await self._codex_reply(spec, system_prompt, user_text)).text
+            if is_cli_spec(spec):
+                workdir = self.config.data_dir / "cli-workdir"
+                return (await call_cli_provider(spec, system_prompt, user_text, workdir, _CLI_TIMEOUT_S, _CLI_ATTEMPTS)).text
+        except CliProviderError as exc:
+            raise PlannerError(f"{spec}: {exc}") from exc
+        raise PlannerError(f"{spec}: writing line art needs a codex or CLI planner")
+
     async def close(self) -> None:
         if self._client and not self._client.is_closed:
             await self._client.aclose()

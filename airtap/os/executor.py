@@ -32,12 +32,15 @@ from airtap.engine.imagegen import (
 )
 from airtap.engine.linetrace import (
     LineTraceError,
+    TracedDrawing,
     TraceSettings,
     catmull_rom,
     fit_into_box,
     stroke_length,
     trace_line_art,
 )
+from airtap.engine.planner import PlannerError
+from airtap.engine.svg_lineart import SVG_LINE_ART_SYSTEM_PROMPT, LineArtError, line_art_request, svg_line_art
 from airtap.models import (
     AgentCursorEvent,
     AgentCursorKind,
@@ -75,6 +78,8 @@ StepCallback = Callable[[MacroStep, str, str, int], Awaitable[None]]
 ApprovalCallback = Callable[[ApprovalRequest], Awaitable[bool]]
 # Display-only and fire-and-forget: the sink must never block the action it describes.
 CursorSink = Callable[[AgentCursorEvent], None]
+# (system prompt, user text) -> the planner model's free-text answer; raises PlannerError.
+LineArtWriter = Callable[[str, str], Awaitable[str]]
 
 
 def _has_secure_text_field(snap: DesktopSnapshot) -> bool:
@@ -403,11 +408,14 @@ class SpeculativeExecutor:
         daemon: NativeDaemonClient | None = None,
         image_client: GeminiImageClient | None = None,
         cursor_sink: CursorSink | None = None,
+        line_art_writer: LineArtWriter | None = None,
     ):
         self.inspector = inspector
         self.cursor_sink = cursor_sink
         self._cursor_seq = 0
         self.image_client = image_client
+        # Without an image model, sketch_image asks the planner's own model for SVG line art (no tool, no image).
+        self.line_art_writer = line_art_writer
         # Belt-and-braces: demo inspector can NEVER run live OS injection or YOLO
         self.dry_run = dry_run or inspector.demo_mode
         self.yolo_mode = yolo_mode and (not self.dry_run) and (not inspector.demo_mode)
@@ -930,24 +938,21 @@ class SpeculativeExecutor:
         run_dry: bool,
         use_daemon: bool,
     ) -> tuple[bool, str]:
-        """Generate realistic line art for ``step.prompt``, trace it, and re-draw it stroke by stroke."""
+        """Get line art for ``step.prompt`` (an image model's picture traced, or the planner model's SVG), then
+        re-draw it stroke by stroke."""
         subject = (step.prompt or step.text or step.label or "").strip()
         if not subject:
             return False, "sketch_image requires a 'prompt' describing what to draw"
         if run_dry:
             return True, f"[DRY-RUN] Would sketch '{subject[:60]}'"
-        if self.image_client is None:
-            return False, "sketch_image needs GEMINI_API_KEY (image model unavailable)"
+        if self.image_client is None and self.line_art_writer is None:
+            return False, "sketch_image needs GEMINI_API_KEY or a CLI planner (no line art source)"
         if not use_daemon or self.daemon is None:
             return False, "sketch_image needs the native airtap-mac daemon for mouse drawing"
-        try:
-            image = await self.image_client.generate(line_art_prompt(subject), normalize_aspect(step.aspect))
-            drawing = await asyncio.to_thread(trace_line_art, image.data, _SKETCH_TRACE)
-        except (ImageGenerationError, LineTraceError) as exc:
-            return False, f"sketch_image failed: {exc}"
-        reference = output_path(GENERATED_IMAGE_DIR, f"{subject}-lineart", image.mime)
-        await asyncio.to_thread(reference.parent.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(reference.write_bytes, image.data)
+        source = await self._line_art(subject, step.aspect)
+        if isinstance(source, str):
+            return False, source
+        drawing, art_ms, reference = source
         if abort_event.is_set():
             return False, "Sketch stopped by user"
         # Generation takes seconds: re-read the screen so the box matches the window as it is
@@ -960,11 +965,33 @@ class SpeculativeExecutor:
         strokes = fit_into_box(drawing, *sketch_target_box(fresh))
         saved = await self._pointer_position()
         try:
-            return await self._draw_sketch_strokes(strokes, subject, image.latency_ms, str(reference), target_bundle, fresh, abort_event)
+            return await self._draw_sketch_strokes(strokes, subject, art_ms, str(reference), target_bundle, fresh, abort_event)
         finally:
             last = next((st[-1] for st in reversed(strokes) if len(st) >= 2), None)
             if last is not None:
                 await self._restore_pointer(saved, (last[0], last[1]))
+
+    async def _line_art(self, subject: str, aspect: str | None) -> tuple[TracedDrawing, int, Path] | str:
+        """The drawing, how long getting it took, and the saved reference; or why there is none."""
+        await asyncio.to_thread(GENERATED_IMAGE_DIR.mkdir, parents=True, exist_ok=True)
+        if self.image_client is not None:
+            try:
+                image = await self.image_client.generate(line_art_prompt(subject), normalize_aspect(aspect))
+                drawing = await asyncio.to_thread(trace_line_art, image.data, _SKETCH_TRACE)
+            except (ImageGenerationError, LineTraceError) as exc:
+                return f"sketch_image failed: {exc}"
+            reference = output_path(GENERATED_IMAGE_DIR, f"{subject}-lineart", image.mime)
+            await asyncio.to_thread(reference.write_bytes, image.data)
+            return drawing, image.latency_ms, reference
+        assert self.line_art_writer is not None
+        t0 = time.perf_counter()
+        try:
+            art = svg_line_art(await self.line_art_writer(SVG_LINE_ART_SYSTEM_PROMPT, line_art_request(subject)))
+        except (LineArtError, PlannerError) as exc:
+            return f"sketch_image failed: {exc}"
+        reference = output_path(GENERATED_IMAGE_DIR, f"{subject}-lineart", "image/svg+xml").with_suffix(".svg")
+        await asyncio.to_thread(reference.write_text, art.svg, encoding="utf-8")
+        return art.drawing, int((time.perf_counter() - t0) * 1000), reference
 
     async def _draw_sketch_strokes(
         self,
@@ -1001,7 +1028,7 @@ class SpeculativeExecutor:
             await self._interruptible_sleep(_SKETCH_STROKE_GAP_S, abort_event)
         return True, (
             f"Sketched '{subject[:50]}' with {drawn} strokes "
-            f"(image {image_latency_ms}ms, drawing {int((time.perf_counter() - t0) * 1000)}ms, reference {reference})"
+            f"(line art {image_latency_ms}ms, drawing {int((time.perf_counter() - t0) * 1000)}ms, reference {reference})"
         )
 
     async def _generate_image(self, step: MacroStep, *, run_dry: bool) -> tuple[bool, str]:
