@@ -73,7 +73,7 @@ simple; take the harder path only when the simple one is measurably not good eno
     git); the planner sees it, fills forms from it and asks instead of inventing a missing fact.
     Exit: eval tasks that need a profile fact pass, with 0 invented facts, and the suite stays at its baseline.
 15. **Long tasks with one approval.** A multi-page form ("apply to the Cloudflare startup program
-    for me") runs past today's 10 turns, keeps its progress, asks for missing facts on the phone and
+    for me") runs with no turn limit (done 2026-12-18), keeps its progress, asks for missing facts on the phone and
     shows the whole submission for approval before Submit. The owner signs in; the agent never types
     a password. Exit: that application reaches its approval screen from one spoken goal.
 16. **Fast control loop demo** (later): a local 60 Hz loop (screen → track → steering) under a slow
