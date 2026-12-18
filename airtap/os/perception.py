@@ -506,6 +506,7 @@ class AXInspector:
             elements=elements,
             frame_webp_b64=include_webp_b64,
             captured_ms=elapsed_ms,
+            page_text=texts,
         )
 
     async def snapshot_async(
@@ -579,6 +580,7 @@ class AXInspector:
                     elements=elements,
                     canvas_bounds=canvas_bounds,
                     captured_ms=int((time.perf_counter() - t0) * 1000),
+                    page_text=[t for t in res.get("texts", []) if isinstance(t, str)],
                 )
 
         return await asyncio.to_thread(self.snapshot, screen_size, None, allow_ocr=allow_ocr)

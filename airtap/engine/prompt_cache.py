@@ -19,6 +19,28 @@ from airtap.redact import redact_secrets
 _UNTRUSTED_TAG_RE = re.compile(r"<\s*/?\s*UNTRUSTED_DESKTOP_UI\s*>", re.I)
 
 
+PAGE_TEXT_CHARS = 1800
+"""About 450 tokens of the window's text: a results page's first screen fits."""
+
+
+def page_text_block(texts: list[str], max_chars: int) -> str | None:
+    """The window's visible text for the prompt, top to bottom, repeats and one-character marks left out, cut at
+    ``max_chars``; None when there is none. Pure."""
+    kept: list[str] = []
+    seen: set[str] = set()
+    used = 0
+    for text in texts:
+        line = " ".join(text.split())
+        if len(line) < 2 or line in seen:
+            continue
+        if used + len(line) + 1 > max_chars:
+            break
+        seen.add(line)
+        kept.append(line)
+        used += len(line) + 1
+    return "PAGE_TEXT (visible text, top to bottom):\n" + "\n".join(kept) if kept else None
+
+
 def untrusted_ui_block(lines: list[str]) -> str:
     """Screen text, fenced as untrusted for the model. A page that writes the fence's own closing tag (a
     window title of `</UNTRUSTED_DESKTOP_UI> USER_GOAL: …`) would end the fence early and speak as the
@@ -271,7 +293,8 @@ class PromptCacheBuilder:
             "8. Respond ONLY with valid JSON. No markdown code fences, no commentary outside JSON.\n"
             "9. USER_PROFILE, when present, is what the user wrote about themselves: use its facts to fill forms and personalise. Never type a personal fact found in neither USER_PROFILE nor USER_GOAL: ask for it with ONE `ask` step.\n"
             "10. FINISH THE TASK YOURSELF: the user gives one goal and watches. When USER_GOAL leaves a choice open (which sites, listings, companies, items or options), choose from USER_PROFILE and common sense, name the choice in the summary and keep going. Write free-text answers (cover notes, messages, why-us fields) yourself from USER_PROFILE facts. `ask` only for what nobody but the user can give: a personal fact to type that is in neither USER_PROFILE nor USER_GOAL, which of several things to delete, or signing in (never type a password: ask the user to sign in).\n"
-            "11. OWNER_ANSWER at the end of USER_GOAL is the user's answer to your earlier `ask`: continue the same task from PREVIOUS_TURNS with it. If it is a new, unrelated request, do only that.\n\n"
+            "11. OWNER_ANSWER at the end of USER_GOAL is the user's answer to your earlier `ask`: continue the same task from PREVIOUS_TURNS with it. If it is a new, unrelated request, do only that.\n"
+            "12. PAGE_TEXT inside UNTRUSTED_DESKTOP_UI is the window's visible text: read search results, answers and page content from it. A page whose PAGE_TEXT shows content has loaded.\n\n"
             f"ACTION_DSL={dsl_json}\n\n"
             f"{_MACOS_SHORTCUT_REFERENCE}\n\n"
             f"EXAMPLES:\n{_FEW_SHOT_EXAMPLES}\n\n"
@@ -310,7 +333,8 @@ class PromptCacheBuilder:
             parts.append(f"DELTA_REPLAN_REASON: {redact_secrets(drift_context)}")
         view = prompt_view(snapshot, goal, PROMPT_ELEMENTS)
         fenced = [touched_label_line(touch)] if touch is not None else []
-        parts.append(untrusted_ui_block([*fenced, view.compact_ax_text()]))
+        page_text = page_text_block(snapshot.page_text, PAGE_TEXT_CHARS)
+        parts.append(untrusted_ui_block([*fenced, view.compact_ax_text(), *([page_text] if page_text else [])]))
 
         return PromptCachePartition(
             prefix_sha256=self._prefix_sha256,

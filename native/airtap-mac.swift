@@ -674,6 +674,11 @@ private let enhancedAppHints: [String] = [
     "chrome", "chromium", "electron", "code", "cursor", "windsurf", "arc", "brave", "edge", "slack", "discord", "notion"
 ]
 
+// Chromium browsers ignore AXManualAccessibility (kAXErrorAttributeUnsupported, Chrome 2026-12-18) and expose a
+// page only once AXEnhancedUserInterface is on, as VoiceOver sets it: before that, Google's results page showed the
+// planner Chrome's own buttons and bookmarks and no part of the page.
+private let browserHints: [String] = ["google.chrome", "chromium", "brave", "microsoft.edge", "company.thebrowser", "vivaldi", "opera"]
+
 final class AXService {
     private var enhancedPids: Set<pid_t> = []
 
@@ -710,6 +715,9 @@ final class AXService {
         let hay = (name + " " + bundleId).lowercased()
         if enhancedAppHints.contains(where: { hay.contains($0) }) {
             AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
+        if browserHints.contains(where: { bundleId.lowercased().contains($0) }) {
+            AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
     }
 
@@ -807,6 +815,8 @@ final class AXService {
 
         var elements: [[String: Any]] = []
         var contentTexts: [String] = []
+        // Text inside the window, for models that get no frame: search results and answers are text, not controls.
+        var visibleTexts: [(y: Int, x: Int, text: String)] = []
         var bestCanvas: (area: Int, x: Int, y: Int, w: Int, h: Int)? = nil
         let canvasRoles: Set<String> = ["AXScrollArea", "AXGroup", "AXLayoutArea", "AXImage", "AXWebArea"]
         var queue: [(AXUIElement, Int)] = [(focusedWin, 0)]
@@ -820,7 +830,9 @@ final class AXService {
             let (el, depth) = queue[qHead]
             qHead += 1
             seen += 1
-            if depth > 12 { continue }
+            // A page's results sit 20+ levels down (Chrome's web area alone starts at 8); the visit and time budgets
+            // bound the walk, not the depth.
+            if depth > 40 { continue }
 
             let info = batchAttributes(el)
             if depth > 0, canvasRoles.contains(info.role), info.w >= 260, info.h >= 180 {
@@ -834,6 +846,10 @@ final class AXService {
                 if !text.isEmpty { contentTexts.append(String(text.prefix(200))) }
             }
             let onScreen = winRect.width <= 0 || winRect.intersects(CGRect(x: info.x, y: info.y, width: info.w, height: info.h))
+            if contentRoles.contains(info.role), onScreen, visibleTexts.count < 160 {
+                let text = (info.value ?? info.title).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { visibleTexts.append((info.y, info.x, String(text.prefix(200)))) }
+            }
             if interactiveRoles.contains(info.role), info.w > 4, info.h > 4, onScreen {
                 let isTextInput = (info.role == "AXTextField" || info.role == "AXTextArea" || info.role == "AXSearchField" || info.role == "AXSecureTextField")
                 if !info.title.isEmpty || info.value != nil || isTextInput {
@@ -874,6 +890,7 @@ final class AXService {
             "screen_h": sh,
             "elements": elements,
             "content_hash": contentHash(contentTexts),
+            "texts": visibleTexts.sorted { ($0.y, $0.x) < ($1.y, $1.x) }.map { $0.text },
             "ms": Int(Date().timeIntervalSince(t0) * 1000)
         ]
         if let c = bestCanvas {
