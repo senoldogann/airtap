@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from airtap.engine.account_routes import visible_account_routes
 from airtap.engine.dictation import fold
 from airtap.models import AXNode, DesktopSnapshot
 
@@ -37,6 +38,13 @@ def elements_for_prompt(elements: list[AXNode], goal: str, limit: int) -> list[A
     scored = [(relevance(el, goal_stems), idx, el) for idx, el in enumerate(elements)]
     named = sorted((s for s in scored if s[0] > 0), key=lambda s: (-s[0], s[1]))
     picked = {idx for _, idx, _ in named[:limit]}
+    # Ordinary task wording ("prepare my application") rarely names the sign-in form it encounters.
+    # After owner-named controls, retain the available entry methods, not an arbitrary extra toolbar row.
+    if len(picked) < limit:
+        for idx in visible_account_routes(elements):
+            picked.add(idx)
+            if len(picked) == limit:
+                break
     for _, idx, _ in scored:
         if len(picked) >= limit:
             break
