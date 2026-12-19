@@ -134,7 +134,9 @@ Goals and phase order: [PLAN.md](PLAN.md). Market and model facts with dates: [d
   give (a personal fact in neither profile nor goal, which item to delete, a sign-in) with an `ask` step, always the
   plan's last (`airtap/engine/ask.py`). The run then ends as `needs_input` ("Yanıtını bekliyor"), and the owner's next
   goal is its answer: it reaches the planner as `OWNER_ANSWER` with the task's earlier turns, skipping the reflex and
-  local fast paths. STOP drops the waiting task. A question in a `say` step would end the run as completed.
+  local fast paths. On a login wall, use the visible methods and the owner's instructions, not an assumption that
+  no account exists. Showing a Google or registration button grants no permission to link an identity or register.
+  Identity selection, credentials and consent stay with the owner. STOP drops the waiting task. A question in a `say` step would end the run as completed.
 - The phone's controls are liquid glass (`frontend/src/components/liquid-glass`, WebGL2): clear glass pictures
   the page from the body down and leaves out fixed boxes' own backgrounds, so the phone's backdrop is painted
   on `#root`. Each glass draws on its own canvas: e2e tests find the live view as `.stage canvas`, its only canvas. Many small
