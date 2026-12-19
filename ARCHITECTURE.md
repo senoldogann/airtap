@@ -60,6 +60,15 @@ On **OpenCode DeepSeek V4.1 Flash Ultra Fast**, cached input is **$0.024 / 1M** 
 
 ---
 
+## Empty continuation recovery
+
+An empty planner response is not a completion receipt, even with `done: true`. The planner
+requests one schema repair using the same snapshot, goal and prior-turn history. The repaired
+plan goes through the ordinary loop and approval checks. It can supply a next action, explicitly
+finish, or ask for missing input. If it is empty again, the phone gets a failure instead of a
+success and no previous action is replayed. A plan with no steps from another caller is also
+not run. This does not verify claims in nonempty plans.
+
 ## App activation evidence (macOS)
 
 `focus_app` and `launch_app` distinguish an accepted open request from a foreground observation.

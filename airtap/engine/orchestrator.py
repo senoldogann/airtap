@@ -1587,6 +1587,11 @@ class AgentOrchestrator:
                     return "|".join(_step_sig(s) for s in p.steps if s.op not in ("observe", "say", "ask", "wait_ui"))
 
                 for turn in itertools.count():
+                    # Neither a cached plan nor another caller may turn an absent action into success.
+                    if not current_plan.steps:
+                        final_status = "failed"
+                        unfinished = "Planlayıcı sonraki adımı üretemedi; görev tamamlanmadı"
+                        break
                     sig = loop_key(_plan_signature(current_plan), current_plan, current_snap)
                     if sig:
                         seen_turn_sigs.add(sig)
@@ -1769,9 +1774,6 @@ class AgentOrchestrator:
                             "prefix_sha": current_plan.cache_prefix_sha256[:8],
                         },
                     )
-                    if not current_plan.steps:
-                        final_status = "completed"
-                        break
 
                 total_ms = int((time.perf_counter() - t0) * 1000)
                 if unfinished is not None:
