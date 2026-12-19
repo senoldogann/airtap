@@ -901,6 +901,9 @@ final class AirtapHUDAppDelegate: NSObject, NSApplicationDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
+        // The cell shows the pairing QR, whose link carries the token: never in a capture the phone stream,
+        // the planner's frames or a screen recording could carry. The phone scans it off the physical screen.
+        panel.sharingType = .none
 
         // Anchor gracefully centered right below the top menu bar / notch
         if let screen = NSScreen.main {
@@ -984,5 +987,8 @@ MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AirtapHUDAppDelegate()
     app.delegate = delegate
-    app.run()
+    // NSApplication holds its delegate weakly: keep it alive for the whole run, whatever -O does to locals.
+    withExtendedLifetime(delegate) {
+        app.run()
+    }
 }
